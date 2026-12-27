@@ -56,9 +56,15 @@ if modal.is_local():
     image = (image.add_local_dir(HERE, CODE, ignore=_skip)
              .add_local_file(HERE.parent / "00-set-the-table" / "data" / "common.py",
                              "/opt/opi/stages/00-set-the-table/data/common.py"))
+    for f in ("02-base-vla/fast_record.py", "02-base-vla/wrong_text.py", "00-set-the-table/data/fd_lru.py",   # what v2_frames
+              "00-set-the-table/data/loader.py", "00-set-the-table/data/latents.py"):                    # imports, for finish
+        image = image.add_local_file(HERE.parent / f, f"/opt/opi/stages/{f}")
 
 
 def _code():
+    """On every call: a warm container keeps the volume as it was at its last job, so read what other containers committed. Modal reloads a volume
+    only where it is mounted and none of its files is open, so every function here mounts it."""
+    vol.reload()
     if CODE not in sys.path:
         sys.path.insert(0, CODE)
 
@@ -76,7 +82,6 @@ def fetch(job: str, k: int, pilot: bool, sets: str = "", accept: str = "") -> di
     _code()
     import habit as H
     from bimanual_modal import _save
-    vol.reload()                                 # a warm container has the volume as it was at its last job
     store, root, t0, size = _root(pilot) / H.NAME, f"{RAW}/{job}-{k}", time.time(), 0
 
     def download(names) -> int:                  # one after the other: this container is one download
@@ -169,7 +174,7 @@ def _sheets(out: str, sets: str, pilot: bool):
     print(f"{len(names)} sheets in {d}; index.csv has a line for each, with a column to fill in", flush=True)
 
 
-@app.function(image=image, cpu=1.0, memory=2048, timeout=300)
+@app.function(image=image, volumes={DATA: vol}, cpu=1.0, memory=2048, timeout=300)
 def index_remote(names: list[str]) -> str:
     _code()                                      # here and not on the machine that starts the job: that one has no numpy
     import habit as H

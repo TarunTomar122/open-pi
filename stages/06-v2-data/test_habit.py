@@ -27,6 +27,8 @@ Run from the repo root:
   sheets      a sheet for each scenario with our text, and a stop when one has nothing packed
   outside     no sheet and no store inside a git repository
   modal       habit_modal.py with a stand-in for modal: no GPU, one downloader, at most four of it, the pilot end to end
+  image       only the files that habit_modal.py puts into its image, in a process that cannot see the repo: every function runs, twice, and reads
+              the volume again first
   real        the plan of the source's own lists (only with OPI_HABIT_META)
 """
 from __future__ import annotations
@@ -726,6 +728,7 @@ def test_modal():
         # who reads the Hub, and how many at once
         assert [n for n, kw in seen.items() if kw.get("secrets")] == ["fetch"] and seen["fetch"]["max_containers"] == M.HF_WORKERS == 4 and seen["fetch"]["retries"] == 1
         assert not any("gpu" in kw for kw in seen.values()) and all(kw.get("timeout") for kw in seen.values())
+        assert all(list(kw.get("volumes", {}).values()) == [M.vol] for kw in seen.values()), "_code() reloads the volume, so it must be mounted"
         code = (HERE / "habit_modal.py").read_text()
         assert "gpu=" not in code and "ThreadPool" not in code and "concurrent" not in code and "upload" not in code.split('"""', 2)[2]
         users = {f.name for f in ast.walk(ast.parse(code)) if isinstance(f, ast.FunctionDef) for n in ast.walk(f) if isinstance(n, ast.Name) and n.id in ("_save", "_get", "HfApi")}
@@ -785,6 +788,143 @@ def test_modal():
     assert not any((tmp / "raw").iterdir()), "the downloads are deleted after each shard"
     # each file once: three lists, a table for each planned episode, three videos for each one that stays
     assert len(first) == len(set(first)) == 3 + 6 + 3 * 5 and not any(f"{JUMPS:06d}.mp4" in n for n in first)
+
+
+IN_IMAGE = r'''
+"""One warm container: habit_modal.py's own functions, one after the other. The volume is out of sight before each call and only reload() brings it back."""
+import contextlib, fcntl, importlib, io, json, os, shutil, sys, types
+from pathlib import Path
+
+image, raw, repo = (Path(a) for a in sys.argv[1:])
+mount, committed, seen, now, reloads = image / "data", image / "committed", {}, [], []
+
+
+def open_files():
+    for fd in os.listdir("/dev/fd"):
+        with contextlib.suppress(OSError):
+            yield os.readlink(f"/proc/self/fd/{fd}") if sys.platform == "linux" else fcntl.fcntl(int(fd), fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0").decode()
+
+
+class Volume:
+    def reload(self):
+        assert self in seen["open-pi-habit"][now[-1]].get("volumes", {}).values(), f"{now[-1]} does not mount the volume"
+        left = [p for p in open_files() if p.startswith((str(mount), str(committed)))]
+        assert not left, f"{now[-1]}: there are open files preventing the operation: {left}"
+        if committed.exists():
+            committed.rename(mount)
+        reloads.append(now[-1])
+
+    def commit(self):
+        pass
+
+
+class Any:                                       # Image, Secret: whatever is asked of them
+    def __getattr__(self, name):
+        return lambda *a, **kw: self
+
+
+class App:
+    def __init__(self, name):
+        self.seen = seen.setdefault(name, {})
+
+    def function(self, **kw):
+        return lambda f: self.seen.update({f.__name__: kw}) or f
+
+    def local_entrypoint(self):
+        return lambda f: f
+
+
+volume = Volume()
+sys.modules["modal"] = types.SimpleNamespace(App=App, Image=Any(), Secret=Any(), is_local=lambda: False, Volume=types.SimpleNamespace(from_name=lambda *a, **kw: volume))
+sys.path.insert(0, str(image / "root"))
+import habit_modal as M
+assert not any(Path(p).resolve().is_relative_to(repo) for p in sys.path if p), sys.path
+M.CODE, M.WORK, M.RAW, M.WORKERS = str(image) + M.CODE, str(mount) + M.WORK.removeprefix(M.DATA), str(image / "tmp"), 1
+
+
+def call(f, *a):
+    if mount.exists():
+        mount.rename(committed)
+    now.append(f.__name__)
+    n = len(reloads)
+    with contextlib.redirect_stdout(io.StringIO()):
+        out = f(*a)
+    assert len(reloads) == n + 1, f"{f.__name__} read the volume {len(reloads) - n} times"
+    return out
+
+
+def save(source, name, root):
+    (Path(root) / name).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(raw / name, Path(root) / name)
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, M.CODE)
+    import bimanual_modal, habit
+    sys.path.remove(M.CODE)
+    bimanual_modal._save, habit.check_plan = save, lambda eps, names, whole: None
+    call(M.fetch, "plan", 0, True)
+    ks = call(M.names_remote, "shards", "", True)
+    for k in ks:
+        assert "error" not in call(M.fetch, "pack", k, True), k
+    for _ in range(2):                           # the second time as in a container that has done it before
+        assert call(M.names_remote, "shards", "", True) == []
+        stats = call(M.finish_remote, True, "")
+        names = call(M.names_remote, "sheets", "", True)
+        jpegs = [call(M.sheet_remote, s, True)[0][:2] for s in names]
+        index = call(M.index_remote, names)
+    assert set(reloads) == set(seen["open-pi-habit"]), "a function was not run"
+    files = {n: str(Path(m.__file__).resolve()) for n, m in list(sys.modules.items()) if getattr(m, "__file__", None)}
+    assert not [f for f in files.values() if f.startswith(str(repo))], files
+    print(json.dumps(dict(shards=len(ks), packed=stats["packed"], names=names, jpegs=[j.hex() for j in jpegs], index=len(index.splitlines()),
+                          modules=sorted(n for n, f in files.items() if f.startswith(str(image))))))
+'''
+
+
+def test_image():
+    """A container has what the image definition ships and nothing else of the repo. So the definition is read with a stand-in for modal, those files alone are
+    laid out as in the image, and an isolated Python (-I: no PYTHONPATH, no current folder) runs every function there, finish and its imports included."""
+    code, shipped, pips = (HERE / "habit_modal.py").read_text(), [], []
+
+    class Image:
+        def debian_slim(self, **kw):
+            assert kw == {"python_version": "3.12"}
+            return self
+
+        def pip_install(self, *names):
+            pips.extend(names)
+            return self
+
+        def env(self, kw):
+            return self
+
+        def add_local_dir(self, src, dst, ignore):
+            shipped.extend((f, f"{dst}/{f.relative_to(src)}") for f in sorted(Path(src).rglob("*")) if f.is_file() and not ignore(f.relative_to(src)))
+            return self
+
+        def add_local_file(self, src, dst):
+            shipped.append((Path(src), dst))
+            return self
+    stub = mock.MagicMock(Image=Image())
+    stub.is_local.return_value = True
+    with mock.patch.dict(sys.modules, modal=stub):
+        exec(compile(code, "habit_modal.py", "exec"), {"__name__": "x", "__file__": str(HERE / "habit_modal.py")})
+    # this test's own packages are ones of the image, so an import that works below works there too
+    here = json.loads(next(x for x in Path(__file__).read_text().splitlines() if x.startswith("# dependencies = ")).split(" = ", 1)[1])
+    assert set(here) <= set(pips), set(here) - set(pips)
+    tmp = Path(tempfile.mkdtemp(prefix="opi-habit-image-")).resolve()
+    for src, dst in [*shipped, (HERE / "habit_modal.py", "/root/habit_modal.py")]:           # Modal itself puts the file it runs into /root
+        to = tmp / "image" / dst.lstrip("/")
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, to)
+    (tmp / "run.py").write_text(IN_IMAGE)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPI_", "PYTHON"))}
+    p = subprocess.run([sys.executable, "-I", str(tmp / "run.py"), str(tmp / "image"), str(raw_files().resolve()), str(REPO)], env=env, cwd=tmp, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-3000:]
+    out = json.loads(p.stdout.splitlines()[-1])
+    assert out["shards"] == 2 and out["packed"] == 5 and out["names"] == ["S6759", "S9876"] and out["jpegs"] == ["ffd8"] * 2 and out["index"] == 3, out
+    assert {"habit", "habit_modal", "bimanual_modal", "v2_frames", "stats_v2", "pack_v2", "common", "fast_record", "wrong_text", "fd_lru", "loader", "latents"} <= set(out["modules"]), out
+    print(f"  {len(shipped)} files in the image, {len(out['modules'])} of our modules imported from there", flush=True)
 
 
 def test_real():
