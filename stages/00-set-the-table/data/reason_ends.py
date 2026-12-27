@@ -630,9 +630,15 @@ NEW_ONLY = ("droid", "fractal")      # sources that train on labels made with th
 ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
 
 
+# Sources whose reasoning is left out by decision; their actions and video stay
+NO_REASONING = {"yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate"}
+
+
 def old_request(source: str, path) -> str | None:
-    """Why a source's table gives no reasoning: labels of an older request, where only new ones count. Its `mismatched` episodes still leave the mix."""
+    """Why a source's table gives no reasoning: NO_REASONING, or labels of an older request, where only new ones count. Its `mismatched` episodes still leave the mix."""
     import pyarrow.parquet as pq
+    if source in NO_REASONING:
+        return NO_REASONING[source]
     if source not in NEW_ONLY or (pq.read_schema(path).metadata or {}).get(ASKED):
         return None
     return "labels of an older request, or not written by reason_more.py publish"

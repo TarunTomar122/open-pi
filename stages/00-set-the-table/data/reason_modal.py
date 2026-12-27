@@ -34,7 +34,8 @@ REPO, DATA, ROOT = "/opt/open-pi", "/data", "/opi/data"
 BASE, GATES = f"{DATA}/open-pi-data", f"{DATA}/open-pi-data/v2-gates"        # as v2_gates.py
 IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_v3": "datasets/v2/so100_v3",
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
-SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc,yam_molmoact"
+SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc"
+NO_REASONING = "yam_molmoact"                  # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
 NEW_ONLY = "droid,fractal"                    # reason_ends.NEW_ONLY: the sources that `publish` takes from sensors9, and the ones to plan again
 LONG = ("off", "sensors9")                    # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
@@ -57,7 +58,7 @@ def view() -> str:
     """A data root of links into the volume; the new chains' own root sees the same stores."""
     root = Path(ROOT)
     (root / "datasets" / "v2").mkdir(parents=True, exist_ok=True)
-    for s in f"{SOURCES},{FIRST_ONLY}".split(","):
+    for s in f"{SOURCES},{FIRST_ONLY},{NO_REASONING}".split(","):
         at = root / "datasets" / "v2" / s
         if not at.is_symlink():
             at.symlink_to(f"{BASE}/{IN_VOLUME[s]}" if s in IN_VOLUME else f"{GATES}/datasets/v2/{s}")

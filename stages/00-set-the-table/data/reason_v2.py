@@ -25,7 +25,7 @@ not fit the two-core limit (about 270,000 keyframes), so the labeller's {name} m
 names, and every row says hints = "none". The text is otherwise the same format as Bridge's.
 
 Chains: the v2 sets have no recording-session table, so every chain is one episode (chain_len 1).
-The plan has one step for a single-part task and two to five for a task with several parts
+The plan has one step for a single-part task and two to five (long episodes: to ten, plan_most) for a task with several parts
 ("pick up the marker and put it in the cup", "open the drawer, then ..."), ticked off in order; the
 memory carries the plan flags and the object states across the episode's task steps.
 
@@ -195,12 +195,12 @@ SIDES = ("left", "right")
 # from the sensors' whole-episode reading (reason_sensors.Jaws), not from the command alone. timeline: when the jaws closed and opened, in the
 # header. lift_note: a line after the jaws closed, until the arm has risen. wrist: the wrist view at task keyframes, where there is one. between: the
 # main view halfway to the next keyframe. cycles: match the closings of the timeline to the objects, and no filler steps before the last one. arm_obs: the reply first says what each arm does at every task keyframe.
-# push: a line where shut jaws hold nothing, so they can only push. look: a short question before the labels (reason_look.py).
+# push: a line where shut jaws hold nothing, so they can only push. start: a line where the arm is still at its starting pose. look: a short question before the labels (reason_look.py).
 ASKS = {
-    "so100": dict(grip=True, wrist=True, push=True, look="end"),
+    "so100": dict(grip=True, wrist=True, push=True, start=True, look="end"),
     "franka_droid": dict(temperature=0.25, timeline=True, lift_note=True),
     "google_fractal": dict(temperature=0.25, timeline=True, lift_note=True),
-    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True),
+    "yam_bimanual": dict(temperature=0.2, timeline=True, wrist=True, between=True, arm_obs=True, cycles=True, start=True),
 }
 SOURCE_ASKS = {"yam_molmoact": dict(look="alike")}           # its scenes have several plates, bowls or blocks
 
@@ -777,6 +777,11 @@ NOTE_RULE = ("\n10. Some keyframes carry the step an annotator marked there (\"a
              "steps into one (\"put the chess pieces on the board\"), and leave out \"adjust\" and \"reset\" steps.")
 
 
+# With the sensors' additions the plan may be longer (plan_most): (text of the rules, its replacement)
+SENSOR_PLAN = (("Give one step per part of the task. Two to five steps when it has more than one part:", "Give one step per part of the task. Two steps or more (at most the number in the request) when it has more than one part:"),
+               ("The plan still has at most five steps: put repeated steps into one (\"put the chess pieces on the board\"), and leave out", "The plan still has at most the number of steps in the request: leave out"))
+
+
 def two_arm_example() -> dict:
     """EXAMPLE done by the right arm while the left one holds still."""
     y = json.loads(json.dumps(EXAMPLE).replace("{gripper}", "{right gripper}"))
@@ -812,12 +817,22 @@ CYCLE_RULE = ("Before you write the task steps, go through the gripper timeline 
 WORDS_RULE = "Never write about the request itself: no \"hint\", \"keyframe\", \"sensor\", \"timeline\" or \"prompt\" in any field, no frame numbers, and no Chinese."
 
 
+START_RULE = ("Do not say reached, above, around or between the fingers while the arm is still at its starting pose. Where a keyframe says that an arm is still there, it has not come nearer to "
+              "anything: say that it rests at its start or is about to move, and in the memory leave each object where it lies.")
+PLAN_RULE = ("The plan has one object or one container per step, up to the number of steps that the request gives for this episode. Only where an episode has more objects than that may a step name two "
+             "of them, and it becomes true only when both are in their place, never when the first one is picked up or placed. The same goes for every step that puts something somewhere: it is "
+             "true once the object is let go there, not while it is held. Where the steps are many, sum up like ones in \"chain_task\" to keep to its words.")
+WHOLE_RULE = ("Watch what the robot really does, also where the instruction does not say it. Every tool and container it touches or opens (tongs, a spoon, a drawer, a bin, a lid) belongs in "
+              "\"objects\" and is named where it is used (\"take the tongs\", \"open the drawer\"). Every repeat of the task is a plan step of its own: a second piece of bread or a next block "
+              "after the first gets its own step (\"put the second piece of bread on the plate\"), and the task goes on until the last one is done.")
+
+
 def ask_rules(ask: dict, two: bool) -> str:
     """The rules that go with a request's additions, one line each, numbered after rule 9 (two arms: rule 10)."""
     got = [TIMELINE_RULE] * bool(ask.get("timeline")) + [LIFT_RULE] * bool(ask.get("lift_note")) + [UNHELD_RULE] * bool(ask.get("push"))
     got += [WRIST_RULE.format(two="two more, \"Left wrist\" from the camera on the left arm's wrist and \"Right wrist\" from the right arm's" if two else
                               "a second picture from the camera on the wrist")] * bool(ask.get("wrist"))
-    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [WORDS_RULE]
+    got += [BETWEEN_RULE] * bool(ask.get("between")) + [CYCLE_RULE] * bool(ask.get("cycles")) + [OBS_RULE] * bool(ask.get("arm_obs")) + [START_RULE] * bool(ask.get("start")) + [PLAN_RULE, WHOLE_RULE, WORDS_RULE]
     return "".join(f"\n{k}. {x}" for k, x in enumerate(got, 11 if two else 10))
 
 
@@ -846,6 +861,9 @@ def system_prompt(embodiment: str, ask: dict | None = None) -> str:
             rules = rules.replace(a, b)
         rules = rules.replace("\n\nTASK STEPS", NOTE_RULE + "\n\nTASK STEPS", 1)
     if ask is not None:
+        for a, b in SENSOR_PLAN[:2 if two else 1]:
+            assert rules.count(a) == 1, a
+            rules = rules.replace(a, b)
         push = "(drawers, doors, buttons, switches, lids)."
         assert rules.count(push) == 1
         rules = rules.replace(push, push + PUSH_RULE).replace("\n\nTASK STEPS", ask_rules(ask, two).replace("{", "{{").replace("}", "}}") + "\n\nTASK STEPS", 1)
@@ -978,6 +996,14 @@ def before_last_close(krs) -> dict[str, list[str]]:
     return {r["step_id"]: busy(r) for r in krs if r["is_task"] and r["frame"] < last}
 
 
+PLAN_STEPS = ((30, 10), (15, 8), (0, 5))          # an episode of this many keyframes or more: at most so many plan steps
+
+
+def plan_most(krs) -> int:
+    """The most plan steps of a chain in a request with the sensors' additions. With five for every episode, a step of a long one named two objects and was ticked at the first (yam_abc 25851)."""
+    return next(most for least, most in PLAN_STEPS if len(krs) >= least)
+
+
 def expect_for(krs, ask: dict | None = None) -> dict:
     """What a reply must have (reason_format.validate), and what check() needs: the instruction's parts and
     the task steps whose gripper hint says the jaws are open."""
@@ -996,7 +1022,7 @@ def expect_for(krs, ask: dict | None = None) -> dict:
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
     return dict(task_ids=[r["step_id"] for r in krs if r["is_task"]], motion_ids=[r["step_id"] for r in krs],
-                episodes=1, names=[], plan_range=[1, 5], ordered=True,
+                episodes=1, names=[], plan_range=[1, 5 if ask is None else plan_most(krs)], ordered=True, ticks=ask is not None,
                 parts=max(instruction_parts(t) for t in [krs[0]["instruction"], *(krs[0].get("instructions") or [])]),
                 open_rows={r["step_id"]: (CLOSING if CLOSING in r["gripper"] else "open") if two else r["gripper"]
                            for r in krs if r["is_task"] and holds_nothing(r["gripper"])}, **more)
@@ -1114,6 +1140,41 @@ def filler_errors(reply: dict, expect: dict) -> list[str]:
     return err
 
 
+_PUTS = re.compile(r"^\W*(?:place|put|drop|insert|set|stack|store|load|pack|throw|deposit|hang)\b(.*?)(?:\b(?:in|into|inside|on|onto|to|under|next|beside|over|at|back|with|using)\b|$)", re.I)
+_IN_HAND = re.compile(r"\b(?:held|gripped|grasped|carried)\b|\b(?:in|between)\s+(?:the\s+)?(?:(?:left|right|closed|shut|open)\s+)*(?:gripper|fingers|jaws)\b", re.I)
+
+
+def tick_errors(reply: dict) -> list[str]:
+    """Plan steps that put something somewhere and are ticked too early (PLAN_RULE): at the task step that ticks one, the memory still has one of its objects in the gripper, or, where the step
+    names two, one of them is as it was at the start."""
+    err, seen, start, was = [], {}, {}, []
+    listed = sorted({rf.norm_name(str(n)) for n in reply.get("objects") or []}, key=len, reverse=True)
+    for st in reply.get("task_steps") or []:
+        mem = st.get("memory") or {}
+        for o in mem.get("objects") or []:
+            if isinstance(o, dict) and isinstance(o.get("state"), str):
+                n, x = rf.norm_name(str(o.get("name"))), rf.norm_step(o["state"])
+                seen[n] = x
+                start.setdefault(n, x)
+        done = mem.get("done") if isinstance(mem.get("done"), list) else []
+        for t, now, before in zip(reply.get("plan") or [], done, was or [False] * len(done)):
+            if now is not True or before is True or not (m := _PUTS.match(str(t))):
+                continue
+            part, mine = rf.norm_name(m[1]), []
+            for n in listed:                                          # "small white bottle" before "white bottle"
+                if n and re.search(rf"\b{re.escape(n)}\b", part):
+                    mine.append(n)
+                    part = re.sub(rf"\b{re.escape(n)}\b", " ", part)
+            for n in mine:
+                x = seen.get(n, "")
+                if _IN_HAND.search(x) and not re.search(r"\b(?:not|no longer|released)\b", x) or len(mine) > 1 and (not x or x == start[n]):
+                    err.append(f"{st.get('id')} memory done: {str(t)!r} is true here, but {n!r} is not in its place yet ({x or 'not mentioned so far'}). A step is true only once every object it names is let go in its place"
+                               + ("; better give each object its own plan step" if len(mine) > 1 else ""))
+                    break
+        was = done
+    return err
+
+
 def v2_errors(reply: dict, expect: dict) -> list[str]:
     """Run v2's checks on top of reason_format.validate: a task with several parts gets a plan of several
     steps that name their objects, a single-part task does not split a pick-up from the place, and "think" never says the gripper holds something on a keyframe
@@ -1123,15 +1184,17 @@ def v2_errors(reply: dict, expect: dict) -> list[str]:
     parts = expect.get("parts", 1)
     if parts >= 2 and len(plan) < 2:
         err.append(f"plan: the instruction names {parts} actions in sequence, so the plan needs one step per part "
-                   f"(two to five steps), in order")
+                   f"({'two to five' if (expect.get('plan_range') or (1, 5))[1] == 5 else 'two or more'} steps), in order")
     if parts == 1:          # a single-part task: picking an object up to put it somewhere is not a step of its own
         for a, b in zip(plan, plan[1:]):
             m = _PICK.match(str(a).strip())
             obj = rf.content_words(str(a).strip()[m.end():]) if m else set()
-            if obj and obj <= rf.content_words(str(b)):
+            tool = re.search(r"\b(?:with|using)\b(.*)", str(b), re.I)                    # "take the tongs", "move the bread with the tongs": not the thing that is moved
+            if obj and obj <= rf.content_words(str(b)) and not (tool and obj <= rf.content_words(tool[1])):
                 err.append(f"plan steps {a!r} and {b!r}: the instruction is a single action, so picking the object up "
                            f"is part of the next step (its grasp is a subtask); merge them into one step that names the object "
                            f"(\"put the bowl on the stack\", not \"pick up the bowl and place it on the stack\")")
+    err += tick_errors(reply) if expect.get("ticks") else []
     for t in plan:
         if re.search(r"\b(?:it|them|there)\b", str(t), re.I):
             err.append(f"plan step {t!r}: name the object instead of 'it', 'them' or 'there'")
@@ -1274,6 +1337,13 @@ UNHELD = dict(start="have been shut since the episode began, so they have picked
 NOT_LIFTED = "it has not moved up yet since the jaws closed"
 
 
+def start_line(arms: str) -> str:
+    """reason_ask's at_start in words."""
+    who = arms.split(",")
+    return ("still at its starting pose, it has not reached anything" if who == ["arm"] else
+            "both arms are still at their starting pose, they have not reached anything" if len(who) == 2 else f"the {who[0]} arm is still at its starting pose, it has not reached anything")
+
+
 def end_line(ids: list[str]) -> str:
     """Rule 9 with this chain's own ids, at the end of the request: with the rule alone, 34 of 48 first replies broke it."""
     if len(ids) < 2:
@@ -1324,6 +1394,8 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
         head.append(f"Gripper timeline (sensors): {r0['timeline']}")
     if seen:
         head.append(seen)
+    if "timeline" in r0:
+        head.append(f"Plan: at most {plan_most(krs)} steps for this episode, one object or container per step.")
     head.append("Known objects: none from the hints; name the task-relevant objects you see.")
     content = [{"type": "text", "text": "\n".join(head)}]
     for r in krs:
@@ -1334,6 +1406,7 @@ def build_messages(cid: str, krs, frames: Frames, system: str, wrist: dict | Non
                 f"- gripper: {grip_line(r['gripper'])}\n- move (robot frame), over the next second: {move}"
                 + (f"\n- arm: {NOT_LIFTED}" if r.get("not_lifted") else "")
                 + (f"\n- jaws: they {UNHELD[r['unheld']]}" if r.get("unheld") else "")
+                + (f"\n- arm: {start_line(r['at_start'])}" if r.get("at_start") else "")
                 + (f"\n- annotated step: {r['note']}" if r.get("note") and not HIDE_NOTES else ""))
         content.append({"type": "text", "text": text})
         content.append(picture(frames, r["shard"], r["image_offset"], r["image_size"]))
@@ -1820,7 +1893,7 @@ def build_rows(root: Path, source: str, run: str):
                 if (key := (r["episode_index"], r["frame"])) not in grips:
                     raise SystemExit(f"{source} {cid}: {reason_ask.FILE} has no frame {r['frame']}")
                 r.update({k: grips[key][k] for k in ("gripper", "jaws")})
-            if rep["ask"] != reason_ask.RULE:    # its repairs could turn "move clear of the bin" back into the step before
+            if rep["ask"] in reason_ask.MENDS:   # its repairs could turn "move clear of the bin" back into the step before
                 if tried is None:
                     tried = collections.defaultdict(list)
                     for a in read_jsonl(base / f"label-{run}" / "attempts.jsonl"):

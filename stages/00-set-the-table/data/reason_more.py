@@ -51,7 +51,6 @@ TARGET_ROWS = {
     "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     "so100_v3": dict(rows=310_000, min_s=3.0, max_s=60.0, by="set"),
     "yam_abc": dict(rows=700_000, min_s=5.0, max_s=40.0, by="instruction"),
-    "yam_molmoact": dict(rows=120_000, min_s=5.0, max_s=45.0, by="instruction"),
 }
 
 
@@ -182,7 +181,9 @@ def join(first: pa.Table | None, new: pa.Table) -> pa.Table:
 
 
 def cmd_publish(a):
-    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, old_request
+    from reason_ends import ASKED, MISMATCHED, NEW_ONLY, NO_REASONING, old_request
+    if bad := [f"{s}: {NO_REASONING[s]}" for s in a.sources.split(",") if s in NO_REASONING]:
+        raise SystemExit("nothing published. " + "; ".join(bad))
     base, built = more_root(a.root), {}
     for s in a.sources.split(","):                      # every refusal comes before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
@@ -265,18 +266,19 @@ def cmd_export(a):
     instruction, nothing else): the loaders leave their plain samples out too, and the table no longer says which they are.
     The steps of a DROPPED file (reasoning that the sensors contradict) have no rows either; the copy's own names each by its frame and the
     kind of contradiction, without the sentence."""
-    from reason_ends import ASKED, DROPPED, MISMATCHED, drop_steps, dropped, mismatched, old_request, refused
+    from reason_ends import ASKED, DROPPED, MISMATCHED, NO_REASONING, drop_steps, dropped, mismatched, old_request, refused
     src, out = Path(a.root) / "derived" / "reason-v2", Path(a.root) / "derived" / "reason-v2-clean"
-    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if (why := old_request(p.parents[1].name, p))]:
+    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if p.parents[1].name not in NO_REASONING and (why := old_request(p.parents[1].name, p))]:
         raise SystemExit("nothing exported: " + "; ".join(bad) + ". Publish the new ones first")
-    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if (why := refused(p))]:
+    if bad := [f"{p.parents[1].name}: {why}" for p in sorted(src.glob("*/label-off/reasoning.parquet")) if p.parents[1].name not in NO_REASONING and (why := refused(p))]:
         raise SystemExit("nothing exported, the sensors contradict too many labels: " + "; ".join(bad))
     shutil.rmtree(out, ignore_errors=True)
     for p in sorted(src.glob("*/label-off/reasoning.parquet")):
         s, dst = p.parents[1].name, out / "derived" / "reason-v2" / p.parents[1].name
         (dst / "label-off").mkdir(parents=True)
         t, count = pq.read_table(p), collections.Counter()
-        drops, rows = dropped(p), clean_rows(t.to_pylist(), count)
+        out_ = s in NO_REASONING                        # an empty table: beside it the loader still finds the episodes to leave out
+        drops, rows = ({}, []) if out_ else (dropped(p), clean_rows(t.to_pylist(), count))
         key = lambda r: (r["episode_index"], r["frame"])
         had, rows = {key(r) for r in rows}, drop_steps(rows, drops, count)
         t = pa.Table.from_pylist(rows, schema=t.schema.remove_metadata())

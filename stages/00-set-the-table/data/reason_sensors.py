@@ -44,6 +44,8 @@ THICK, WIDEST = 0.12, 0.9                      # a thing this wide cannot sit in
 OFF = 0.15                                     # where an arm's offset is not known, only jaws this much wider than their command (and GAP) are held
 AT, NEAR = dict(joint=12.0, eef=0.015), dict(joint=30.0, eef=0.05)       # how far the arm is from a spot: degrees of the joint that differs most, metres
 LATE_S = 0.8                                   # let go this long ago is over
+RESTS, AWAY, SIDEWAYS = dict(joint=5.0, eef=0.015), dict(joint=30.0, eef=0.1), dict(joint=12.0, eef=0.25)    # an arm at its starting pose: moved less than this; this far, and this far sideways (a joint robot: its base), from where its jaws first close
+DRIVES = ("google_fractal",)                    # their base drives too, and the arm's pose does not show it: the arm itself must have SIDEWAYS to go
 RISE = 0.02                                    # metres: a gripper that rose less than this since it closed has lifted nothing
 ALARM = 0.3                                    # a list that drops more of a source's episodes than this is not written unasked
 MANY, MOST = 2, 0.25                           # an episode of up to LONG steps with this many contradicted ones, or this share of them, gives no reasoning at all
@@ -233,6 +235,49 @@ def risen(S: np.ndarray, c: dict | None, r: int) -> float | None:
     return float((z - np.minimum.accumulate(z)).max())
 
 
+def first_close(j) -> int | None:
+    """The row at which jaws first begin to close after the start (Jaws, or ArmJaws with swings), None where they never do."""
+    if isinstance(j, ArmJaws):
+        from reason_ask import swings
+        return next((a for a, _, way in swings(j.o) if way < 0), None)
+    return next((c["a"] for c in j.cs if c["a"] > 0), None) if j.known and not j.fixed else None
+
+
+def at_start(S: np.ndarray, kind: str, close: int | None, r: int, drives: bool = False) -> str | None:
+    """Is an arm still at its starting pose at row r? None: it has moved. "still": it has not, and no more is known. "far": nor has it begun to reach what it takes
+    first, which is AWAY from here (drives: SIDEWAYS); "aside": that lies SIDEWAYS too, so the gripper is not above it either. S: this arm's part of the state."""
+    n, unit = (3, "eef") if kind == "eef" else (4, "joint")
+    size = (lambda d: np.linalg.norm(d, axis=-1)) if unit == "eef" else (lambda d: np.abs(d).max(axis=-1))
+    if size(S[:r + 1, :n] - S[0, :n]).max() > RESTS[unit]:
+        return None
+    if close is None or close <= r or size(S[close, :n] - S[r, :n]) < (SIDEWAYS if drives else AWAY)[unit]:
+        return "still"
+    d = S[close, :n] - S[r, :n]
+    return "aside" if (np.linalg.norm(d[:2]) if unit == "eef" else abs(d[0])) >= SIDEWAYS[unit] else "far"
+
+
+_ME = r"\{?(?:left |right )?(?:gripper|fingers|jaws|arm|hand)\}?"
+_THERE = re.compile(rf"\breached\b|\bbetween\s+(?:the\s+|its\s+)?(?:(?:open|partly|two|wide|{_ME})\s+)*\{{?(?:left |right )?(?:fingers|jaws)|{_ME}\s+(?:(?:is|are|now|already|positioned)\s+)*(?:around|surrounds?)\b", re.I)
+_ABOVE = re.compile(rf"{_ME}[^.;,]*?\b(?P<just>(?:just|directly|right|straight|now)\s+)?above\s+(?!(?:the\s+)?(?:table|counter|desk|surface|floor|mat|scene|workspace|robot)\b)", re.I)
+_NOT_THERE = re.compile(r"\b(?:toward|towards|to\s+reach|not|never|yet|nearly|almost|approach\w*|near(?:s|ing)|start\w*|high\s+above|far\s+above|image|picture|view|camera)\b|n't", re.I)
+
+
+def reached_early(text: str | None, rests: dict[str, str | None], first: bool) -> str | None:
+    """The first sentence that says the gripper is at the object while the arm has not left its starting pose (at_start of each arm, by the side's name; one arm: ""). A sentence is
+    about the arms it names, else about all of them. "Above" alone may only say that the gripper is higher up: it counts from the second keyframe on (first: this is the
+    first), and only where the object lies to the side."""
+    for x in sentences(text):
+        if _MAYBE.search(x) or _NOT_THERE.search(x):
+            continue
+        mine = [w for side, w in rests.items() if not side or re.search(rf"\b{side}\b", x, re.I)] or list(rests.values())
+        if None in mine or not {"far", "aside"} & set(mine):
+            continue
+        above = _ABOVE.search(x)
+        if _THERE.search(x) or above and "aside" in mine and "far" not in mine and (above["just"] or not first):
+            return x
+    return None
+
+
 class ArmJaws:
     """One YAM gripper over an episode. Its operators set the jaws to any opening, so reason_v2.aperture_text reads them: "open", "held" (stopped
     wider than the command), "shut", or None in between and near a change."""
@@ -373,6 +418,13 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         """A subtask is an order ("open the left gripper", "turn off the table lamp"): only what it says about a held thing counts."""
         return [x for x in found if col != "subtask" or x[0].startswith(("held", "empty"))][:1]
 
+    def early(r, rests):
+        """What a task step says too early of the gripper at the object (reached_early). A motion's goal and move are of what comes."""
+        for col, text in texts(r) if r["is_task"] else ():
+            if x := reached_early(re.split(r"\bGoal\s*:", text or "", flags=re.I)[0] if col == "motion" else text, rests, r["frame"] == 0):
+                flag(r, col, EARLY, x, "", 0)
+                break
+
     beside = path.with_name(repair.FLIPPED)              # the steps whose text a repair left wrong (reason_repair)
     flipped = json.loads(beside.read_text()) if beside.exists() else {}
     said_ = {(str(x["episode_index"]), str(x["frame"])): x["think_raw"] for x in pq.read_table(path, columns=["episode_index", "frame", "think_raw"]).to_pylist()} if flipped else {}
@@ -392,9 +444,11 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         if two:
             arms = {side: ArmJaws(V, S[:, k:k + 7], A[:, k:k + 7]) for side, k in zip(V.SIDES, (0, 7))}
             tasks = [r["frame"] for r in rs if r["is_task"]]
+            closes = {side: first_close(arm) for side, arm in arms.items()}
             for r in rs:
                 f = r["frame"]
                 jaws = {side: arm.at(f) for side, arm in arms.items()}
+                early(r, {side: at_start(S[:, k:k + 7], "joint", closes[side], f) for side, k in zip(V.SIDES, (0, 7))})
                 count["rows"] += 1
                 count["steps"] += bool(r["is_task"])
                 count["steps checked"] += bool(r["is_task"]) and any(jaws.values())
@@ -416,8 +470,10 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
         if kind == "joint":
             for k, x in enumerate((*j.gaps(), len(o))):
                 sets[m.get("stats_key") or source][k] += x
+        close = first_close(j)
         for r in rs:
             f = r["frame"]
+            early(r, {"": at_start(S, kind, close, f, robot in DRIVES)})
             jaws, now = j.at(f), j.now(f)
             if jaws is None and kind == "eef" and now and now["a"] and f <= now["settle"] + 1 and o[now["a"] - 1] >= j.wide:
                 jaws = "closing"                             # nothing can be lifted yet, whatever they close on
@@ -437,7 +493,7 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
                 for what, x in agrees(col, against(text, jaws, moved, since if col == "think" else None, kind, V.held_claims, rise)):
                     flag(r, col, what, x, jaws, o[f])
     # A wrong sentence of the memory is read by every step that still has it, also where the jaws no longer speak against it
-    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] != ODD and serious(x)]:
+    for x in [x for x in out if x["column"].startswith("memory") and x["kind"] not in (ODD, EARLY) and serious(x)]:
         for r in sorted((r for r in by[x["episode"]] if r["is_task"] and r["frame"] > x["frame"]), key=lambda r: r["frame"]):
             if x["sentence"] not in (r["memory_out"] or ""):
                 break
@@ -453,7 +509,8 @@ def check(V, source: str, root, path: Path, count: collections.Counter, steps: d
 
 ODD = "not plain words"
 CARRIED = "memory of a wrong step"
-SERIOUS = (CARRIED, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
+EARLY = "reached, arm at its start"             # the arm may be there a moment later, so the memories after it are not wrong, and it says nothing of the episode's other steps
+SERIOUS = (CARRIED, EARLY, "lifted too early", "held, jaws empty", "empty, jaws hold", "shut, said open", "open, said shut", "released, not opened")
 
 
 FLIPS = "left wrong by a repair"
@@ -482,10 +539,10 @@ def drop_list(flags: list[dict], steps: dict | None = None) -> dict:
     """The flags as the DROPPED file of reason_ends: {episode: {frame: {"kind", "says"}}}. steps (check's): with them, an episode whose texts go
     against the sensors on too many steps (gone_whole) is listed whole."""
     out, hit = {}, collections.defaultdict(set)
-    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in (ODD, CARRIED, FLIPS))):
+    for x in sorted(filter(serious, flags), key=lambda x: (x["episode"], x["frame"], x["kind"] in (ODD, CARRIED, FLIPS, EARLY))):
         kind = "open, jaws hold" if x["kind"] == "shut, said open" and x["jaws"].endswith("held") else x["kind"]
         out.setdefault(str(x["episode"]), {}).setdefault(str(x["frame"]), {"kind": kind, "says": x["sentence"]})
-        if x["kind"] not in (ODD, CARRIED, FLIPS):
+        if x["kind"] not in (ODD, CARRIED, FLIPS, EARLY):
             hit[x["episode"]].add(x["frame"])
     for e, frames in hit.items():
         thinks = (steps or {}).get(e) or {}

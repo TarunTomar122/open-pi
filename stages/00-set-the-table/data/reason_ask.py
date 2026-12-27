@@ -14,6 +14,10 @@ gets). All of it comes from the packed store: the numbers of data/, and the plac
   unheld       SO-100: why shut jaws hold nothing here: they have been shut since the start (never(); so100_v1 8541 pushes a card and was told as a hold),
                or they shut on nothing. The request says it, and check() refuses a reply that says something is held or lifted there
   mid          the main picture halfway to the next keyframe
+  at_start     SO-100 and YAM: the arms that are still at their starting pose, with what they take first well away from it (reason_sensors.at_start). The request
+               says it: SO-100 and YAM labels said "reached" or "above" at 1.6 s of an arm that had not moved (the pilots of 27 December)
+  back         SO-100: jaws that shut after the last release on the way back to the starting pose, and stay shut there (way_back). Not in the request: "wait" is a
+               valid subtask from there on (reason_repair.freed; 4 of 7 failed chains)
 
 The file also holds a fingerprint of the keyframes and the store it was made from: a restart, or a build, on others is refused.
 `add` puts these into the keyframe rows of a run and keeps them in the run's folder (asks.parquet), so that a restart asks the same and
@@ -34,16 +38,17 @@ import pyarrow.parquet as pq
 import reason_sensors as R
 from common import write_parquet
 
-RULE = "sensors-10"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
-BUILDS = ("sensors-6",)         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
+RULE = "sensors-11"            # one more whenever what is added can change, or how a repair turn is judged (9 put back the wrong end steps)
+BUILDS = ("sensors-10", "sensors-6")         # older rules whose replies this code can still build: the rows need only the gripper hints, which the run's FILE keeps
+MENDS = ("sensors-6",)          # of these, the ones whose repairs could undo an end step: build puts it back (reason_repair.restore)
 FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
-FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
+FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, back=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 NOT_SURE = "not sure"
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
-SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()),
+SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("back", pa.bool_()),
                     ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
 
@@ -82,6 +87,18 @@ def unheld(j: R.Jaws, cmd: np.ndarray, r: int) -> str | None:
     if cmd[0] < 0.5 and j.o[0] < R.EMPTY and np.ptp(j.o[:r + 1]) < R.GAP:
         return START
     return NOTHING if j.at(r) == "empty" else None
+
+
+def way_back(j: R.Jaws, S: np.ndarray) -> int | None:
+    """The row from which a SO-100 arm's jaws are shut on nothing on its way back: their last closing comes after they let go of something, they get less than half as
+    wide as that was, they stay shut to the end, and the arm ends where it started. Whether shut jaws hold a thin thing, their readings alone do not say."""
+    if not j.known or j.fixed or len(j.cs) < 2 or j.cs[-1]["z"] < len(S) or j.cs[-1]["held"]:
+        return None
+    took = [c for c in j.cs[:-1] if c["held"]]
+    a = j.cs[-1]["a"]
+    if not took or R.far(S[-1], S[0], j.kind) > R.AT[j.kind] or np.median(j.c[-3:]) >= took[-1]["width"] / 2:
+        return None
+    return a
 
 
 def _before(ids, r: int) -> str:
@@ -196,6 +213,9 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
             if j is not None and j.kind == "joint":
                 for k, n in enumerate((*j.gaps(), len(S))):
                     sets[m.get("stats_key") or source][k] += n
+            closes = {side: R.first_close(arm) for side, arm in arms.items()} if two else {"arm": R.first_close(j)}
+            parts = {side: S[:, k:k + 7] for side, k in zip(V.SIDES, (0, 7))} if two else {"arm": S}
+            back = way_back(j, S) if ask.get("push") and not two else None
             line = None
             if ask.get("timeline"):
                 line = " ".join(f"{side} gripper {arm_line(arm, ids)}." for side, arm in arms.items()) if two else (
@@ -207,6 +227,9 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                     x["gripper"] = jaw_hint(V, j, cmd, f)
                 if ask.get("push") and not two:
                     x["unheld"] = unheld(j, cmd, f)
+                if ask.get("start"):
+                    x["at_start"] = ",".join(side for side, X in parts.items() if R.at_start(X, "joint" if two else j.kind, closes[side], f) in ("far", "aside")) or None
+                x["back"] = back is not None and f >= back
                 if ask.get("lift_note") and not two and (c := j.now(f)) and (c["held"] or robot in R.ONLY_OPEN_OR_SHUT) and (up := R.risen(S, c, f)) is not None:
                     x["not_lifted"] = bool(up < R.RISE and (f - c["a"]) / rate <= JUST_S and not V.holds_nothing(r["gripper"]))
                 if (e, f) in seen.get("wrist", {}):

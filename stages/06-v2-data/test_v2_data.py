@@ -495,7 +495,7 @@ def test_reasoning_mix():
     assert abs(w["bridge+reason"] / w["fractal+reason"] - 0.27 / 0.154) < 1e-9
     w = F.with_reasoning(base, list(F.REASON_MIX))                  # Bridge's 27% does not fit
     assert abs(w["bridge+reason"] - 0.75 * base["bridge"]) < 1e-12
-    assert w["droid+reason"] > 0.192 * 0.25 and abs(w["yam_abc+reason"] / w["fractal+reason"] - 0.142 / 0.154) < 1e-9
+    assert w["droid+reason"] > 0.192 * 0.25 and abs(w["yam_abc+reason"] / w["fractal+reason"] - 0.153 / 0.154) < 1e-9
     w = F.with_reasoning({"droid": 0.5, "fractal": 0.5}, ["droid", "fractal"], 0.9)      # no room for 0.9
     assert abs(w["droid+reason"] - 0.375) < 1e-9 and abs(w["fractal+reason"] - 0.375) < 1e-9
     assert F.with_reasoning(base, ["bc_z"]) == base
@@ -556,7 +556,7 @@ def test_reason_families():
     their draws."""
     import v2_frames as F
     rows = dict(bridge=806_211, droid=940_279, hydra=157_873, fmb=99_939, molmoact_household=15_313, molmoact_tabletop=4_942, fractal=739_614,
-                so100_v1=158_100, so100_v2=158_100, so100_v3=272_800, armnetbench=59_334, yam_abc=490_000, yam_molmoact=52_115)
+                so100_v1=158_100, so100_v2=158_100, so100_v3=272_800, armnetbench=59_334, yam_abc=490_000)
     family = {g: list(F.MIX_GROUPS[g]) for g in ("Franka", "Google", "SO-100/101")} | {"YAM": ["yam_abc", "yam_molmoact"]}
     env = {"OPI_V2_REASON_SHARE": "0.19", "OPI_V2_REASON_SHARE_COOLDOWN": "0.24"}
     for setting, lo, hi in (({}, 0.26, 0.34), (env, 0.23, 0.26)):
@@ -572,7 +572,8 @@ def test_reason_families():
         assert all(F.view_passes(main[s + "+reason"], cool[s + "+reason"], n, **F.REASON_RUN) < 12 + 1e-9 for s, n in rows.items())
         for g, names in family.items():
             part = sum(both(main, cool, s + "+reason") for s in names) / sum(both(F.DEFAULT_MIX, F.COOLDOWN_MIX, s) for s in names)
-            assert lo < part < hi, (setting, g, part)
+            # YAM: yam_molmoact gives no reasoning since 27 December, and yam_abc's rows are at the limit of 12 passes
+            assert (min(lo, 0.24) if g == "YAM" else lo) < part < hi, (setting, g, part)
 
 
 def test_reason_passes():

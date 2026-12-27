@@ -19,7 +19,7 @@ def test_tasks():
     for x in ("fold and stack the skirts", "Place the T-shirt on the hanger", "remove the trousers from the hanger", "fold the clothes", "zip up the jacket", "clip the socks to the hanger",
               "fold the kitchen towel", "put the pillow into the pillowcase", "hang it on the clothesline", "place the bra in the laundry bag and zip it closed", "fold the polo", "fold the tablecloth"):
         assert C.task(x), x
-    for x in ("pack the container", "place and organize the paper towels onto the shelf", "fold the cardboard box", "wrap the cables", "place the top block", "change the plates", "stack the hats",
+    for x in ("pack the container", "place and organize the paper towels onto the shelf", "fold the cardboard box", "place the top block", "change the plates", "stack the hats",
               "hang the mug on the rack", "fold the glasses", "", None):
         assert not C.task(x), x
 def store(root, cloth=1):

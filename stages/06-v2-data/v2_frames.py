@@ -207,10 +207,10 @@ REASON_MIX = {"bridge": 0.27,
               "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
               "fractal": 0.154,
               "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
-              "yam_abc": 0.142, "yam_molmoact": 0.011}                                                                   # 15.3
+              "yam_abc": 0.153}                                      # 15.3; yam_molmoact gives none (reason_ends.NO_REASONING)
 REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
                 "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",
-                "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam", "yam_molmoact": "yam"}
+                "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam"}
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
