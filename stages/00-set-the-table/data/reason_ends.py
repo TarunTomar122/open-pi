@@ -946,7 +946,7 @@ def old_request(source: str, path) -> str | None:
 DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, "labels": the table's file_hash, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict
 # One more whenever the steps that reason_sensors.py lists can change, or the texts that load_clean makes (a step goes only while its text has the listed sentence): a list by
 # other rules is refused, and has to be written anew. test_reason_audit6.test_drop_rules_are_counted fails when the code of either changes.
-DROP_RULES = "drops-5"
+DROP_RULES = "drops-6"
 
 
 def refused(path) -> str | None:
@@ -1103,14 +1103,30 @@ def one_long_step(instruction: str | None, plan) -> bool:
     return acts == 1 or len(plan or ()) == 1 and _LONG_ACT.search(instruction or "") is not None
 
 
+# SO-100 tasks that give no reasoning (audit #6 of 27 December: 44% wrong steps of them in so100_v1 and 71% in so100_v2, against 23% and 14% of the others): to push, sweep or pull a thing over the table,
+# to rotate, turn, flip or align one, to work with a tool, and all cloth (reason_cloth: also folding, socks and rags). What the jaws read says next to nothing there. Not "roll of tape", "the flipped cup",
+# "with rotation offset", nor a screwdriver or a brush that is only put somewhere
+_SO100_LEFT = re.compile(r"\b(?:push(?:es|ing)?|sweep(?:s|ing)?|slid(?:e|es|ing)|nudg(?:e|es|ing)|drag(?:s|ging)?|pull(?:s|ing)?(?![^.,;|]*\b(?:drawer|door|open|handle)\b)|rotat(?:e|es|ing)|flip(?:s|ping)?|align(?:s|ing)?|"
+                         r"turn(?:s|ing)?(?!\s+(?:\w+\s+){0,3}(?:on|off)\b)|solder(?:s|ing)?|unscrew|wip(?:e|es|ing)|scrub|stir(?:s|ring)?|scoop(?:s|ing)?|hammering|sawing|(?:by|with|using)\s+(?:the\s+|a\s+)?tool|"
+                         r"insert\s+(?:the\s+|a\s+)?screwdriver)\b(?!\s+(?:buttons?|switch|pin)\b)", re.I)
+
+
+def so100_left(instruction: str | None, plan) -> bool:
+    """Is this SO-100 task, by its instruction or a step of its plan, one that gives no reasoning?"""
+    import reason_cloth as cloth
+    return any(_SO100_LEFT.search(x or "") or cloth.task(x or "") for x in (instruction, *(plan or ())))
+
+
 def pick_rows(rows: list[dict], count: collections.Counter | None = None) -> list[dict]:
-    """The rows without the episodes of articulated tasks, for a source that is `pick_only`, and for SO-100 without those of one_long_step; other rows as they are. An episode goes by
+    """The rows without the episodes of articulated tasks, for a source that is `pick_only`, and for SO-100 without those of one_long_step and so100_left; other rows as they are. An episode goes by
     its instruction, plan or objects."""
     import reason_articulated as art
     if rows and str(rows[0].get("source") or "").startswith("so100"):
-        gone = {r["episode_index"] for r in rows if one_long_step(r["instruction"], r["plan"])}
+        long = {r["episode_index"] for r in rows if one_long_step(r["instruction"], r["plan"])}
+        gone = long | {r["episode_index"] for r in rows if so100_left(r["instruction"], r["plan"])}
         if count is not None:
-            count["episodes of one long step"] += len(gone)
+            count["episodes of one long step"] += len(long)
+            count["episodes that push, turn, use a tool or handle cloth"] += len(gone - long)
         return [r for r in rows if r["episode_index"] not in gone] if gone else rows
     if not rows or not pick_only(rows[0].get("source")):                         # a table is of one source
         return rows
@@ -1144,6 +1160,8 @@ def load_clean(path, columns, optional=(), count: collections.Counter | None = N
         print(f"reasoning labels: {path}: {n:,} episodes that open, close, press or turn something give no reasoning; their actions and video stay", flush=True)
     if n := count["episodes of one long step"]:
         print(f"reasoning labels: {path}: {n:,} episodes that draw or pour in one step of their plan give no reasoning; their actions and video stay", flush=True)
+    if n := count["episodes that push, turn, use a tool or handle cloth"]:
+        print(f"reasoning labels: {path}: {n:,} episodes that push, turn, use a tool or handle cloth give no reasoning; their actions and video stay", flush=True)
     rows = clear_points(clean_ends(own_episodes(matching(rows, count), count), count), count, listed_grip(have) if grip else None)
     rows = clear_empty(rows, count) if "source" in have else rows                # not Bridge's own labels
     rows = clear_clear(rows, count) if {"source", "gripper", "episode_index", "frame"} <= set(have) else rows
