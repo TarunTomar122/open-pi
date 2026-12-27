@@ -80,6 +80,7 @@ class Dist:
         self.on, self.main = self.world > 1, self.rank == 0
         self.dev = torch.device("cpu")
         self.talk = None          # the group for numbers and objects from the CPU
+        self.stepping = False     # train() is past its checks: a stop from here on is no refusal (train.refusals)
 
     def start(self, device, timeout_min):
         """nccl on GPUs, gloo on the CPU (the laptop test). The timeout covers GPU 0's validation and

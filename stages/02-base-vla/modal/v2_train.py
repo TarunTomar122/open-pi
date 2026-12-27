@@ -7,12 +7,14 @@ Modal's limit for one call. The deployed app keeps itself going; no laptop has t
   MODAL_ENVIRONMENT=tarun modal run stages/02-base-vla/modal/v2_train.py::halt          # save, stop, and start nothing more; launch goes on
 
 launch --gpu B200 takes B200s, with an image of its own (torch for CUDA 13.0). --extra="<flags>" adds train.py flags, section 6c's for example.
-All attempts of a run need the same number of GPUs, and launch must be given the same arguments each time: train.py refuses others.
+launch keeps its arguments and refuses other ones for the same run: a typing error would copy the data to 8 GPUs before train.py refuses it.
+--change takes them all the same (B200s for the rest of the run, a flag in --extra); train.py still checks what its checkpoint allows.
 
 How it works:
 - *keeper* (a small CPU function) starts one attempt after another until <out>/final.pt is on the volume, and hands over to a new keeper
-  before its own 24 hours are over. It goes by final.pt and never by an exit code: a stop at --max-hours exits with 0 too. Three attempts in
-  a row without a new checkpoint end it, so an error that comes back does not burn GPU hours for ever.
+  before its own 24 hours are over. It goes by final.pt and never by an exit code: a stop at --max-hours exits with 0 too. So that an error that
+  comes back does not burn GPU hours for ever, three attempts in a row that bring the checkpoint to no higher step end it, and so do 60 in all (a
+  run needs about 24). It ends at once when train.py refuses the command. A new launch counts from nothing again.
 - *An attempt* takes the run's lock (keep_running.Lock; one writer for <out>, and a dead one's lock falls after three minutes), copies the
   stores to the local disk, and starts train.py with --max-hours 23, less what the copying took: it saves, commits and ends before Modal
   would kill it.
@@ -47,11 +49,14 @@ import v2_preflight as Pf  # noqa: E402
 APP = "open-pi-v2-train"
 HOME = f"{Pf.RUNS}/v2-train"                     # a run's folder is HOME/<run id>
 RUN_ID, STEPS, GPUS, MAX_HOURS = "v2-qwen3-4b-1", 750_000, 8, 23.0
+ARGS = ("init", "steps", "gpu", "gpus", "max_hours", "data", "extra")      # of launch, and in this order of keeper after the run's name
+OURS = ("--steps", "--gpus", "--init", "--run-id", "--out", "--page-out", "--max-hours")      # train.py flags that the launcher sets and goes by
 DAY = 24 * 3600                                  # Modal's limit for one call
 DISK = 3 * 1024 * 1024                           # MiB of local disk, the most Modal gives: the stores are about 2 TB [est]
 app = modal.App(APP)
 runs_vol, vols = Pf.runs_vol, Pf.vols
-table = modal.Dict.from_name("open-pi-v2-train", create_if_missing=True)      # the locks, the attempt under way, a wish to stop
+table = modal.Dict.from_name("open-pi-v2-train", create_if_missing=True)      # the locks, the attempt under way, a wish to stop, launch's
+#                                                arguments and the count of the attempts; Modal drops an entry that nobody touched for 7 days
 secrets = [modal.Secret.from_name("opi-hf"), modal.Secret.from_name("opi-private")]
 image = Gt.image
 # The cu126 build of the script's torch does not know the B200 (it needs CUDA 12.8 or later); cu130 has the same version (tried on one, 26 December).
@@ -70,6 +75,30 @@ def train_cmd(run_id: str, init: str, steps: int, gpus: int, max_hours: float, e
             *extra.split(), "--out", out, "--page-out", f"{out}/page", "--no-publish", "--max-hours", f"{max_hours:.2f}"]
 
 
+def bad_extra(extra: str) -> list[str]:
+    """What --extra may not hold: --stop-at, with which every attempt would train one step and end well, and what the launcher sets itself.
+    train.py also takes the beginning of a flag's name."""
+    flags = [w.split("=")[0] for w in extra.split() if w.startswith("--")]
+    return [f"--extra may not hold {w} ({f}: " + ("every attempt would end there)" if f == "--stop-at" else "the launcher sets it)")
+            for w in flags for f in ("--stop-at", *OURS) if len(w) > 3 and f.startswith(w)][:3]
+
+
+def other_args(was: dict | None, now: dict) -> list[str]:
+    """How launch's arguments differ from those the run was launched with."""
+    return [f"--{k.replace('_', '-')} was {was.get(k)!r}, now {now[k]!r}" for k in ARGS if was.get(k) != now[k]] if was else []
+
+
+def keep_cache(local: Path, at: Path):
+    """A mix cache that this attempt had to build (the loader's code or the data changed since the one on the volume) goes to the volume, for the
+    next attempts: 6 minutes of 8 GPUs each time."""
+    for f in local.glob("*.mix"):
+        if not (at / f.name).exists():
+            at.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, at / f"{f.name}.tmp")
+            (at / f"{f.name}.tmp").replace(at / f.name)
+            K.say(f"kept the new mix cache {f.name}")
+
+
 def data_links(root: Path) -> list[Path]:
     """What the steps read: the stores, Bridge's pictures, the image-text records and the grounding pool. The rest is read at the start only."""
     links = [*(root / "datasets" / "v2").iterdir(), *(root / x for x in ("datasets/bridge_jpeg", "derived/imagetext", "derived/grounding"))]
@@ -79,7 +108,7 @@ def data_links(root: Path) -> list[Path]:
 def problems(out: Path, init: str, cache: Path) -> list[str]:
     """What would stop an attempt on its first minutes, found on the keeper's CPU."""
     bad = []
-    if K.saved(out) is None and init != "none" and not (Path(Pf.RUNS) / init).is_file():
+    if K.saved(out) < 0 and init != "none" and not (Path(Pf.RUNS) / init).is_file():
         bad.append(f"no checkpoint yet, and no {init} in opi-runs to start from (--init: a 4B stage 2a's final.pt)")
     if not any(cache.glob("train-*.mix")):
         bad.append(f"no mix cache in {cache}: v2_preflight.py::cache makes it on a CPU in 6 minutes, the GPUs would wait for it")
@@ -98,29 +127,42 @@ def guarded(*a) -> dict:
 
 def attempt(run_id: str, init: str, steps: int, gpus: int, max_hours: float, data: str, extra: str) -> dict:
     t0, out = time.time(), Path(HOME) / run_id
+    halt = lambda: table.get(f"{run_id} halt", False)
     lock = K.Lock(table, run_id, modal.current_function_call_id())
     if not lock.acquire():
-        K.say("refused: " + lock.why)
-        return dict(refused=lock.why, holder=(lock.last()[1] or {}).get("call"))
+        K.say("not this one: " + lock.why)
+        return dict(busy=lock.why, holder=(lock.last()[1] or {}).get("call"))
     log = Path(Pf.WORK) / "log" / f"attempt-{lock.n:04d}.log"      # on the local disk: an append a line is no work for a volume
+    mixes = Path(Pf.WORK) / "mix-cache"
 
     def commit():
         if log.exists():
             (out / "log").mkdir(parents=True, exist_ok=True)
             shutil.copy(log, out / "log" / log.name)
+        try:
+            keep_cache(mixes, Path(Pf.LAUNCH_CACHE))
+        except OSError as x:                       # the next attempt builds it again
+            K.say(f"the mix cache was not kept: {x}")
         runs_vol.commit()
     try:
         runs_vol.reload()
         if K.finished(out, steps):
             return dict(exit=0, why="final.pt was there already")
-        e = dict(Gt.view(), OPI_V2_MIX_CACHE=f"{Pf.WORK}/mix-cache", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
+        if K.wanted(halt):
+            raise K.Halted("asked to stop before the start")
+        e = dict(Gt.view(), OPI_V2_MIX_CACHE=str(mixes), PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True", TORCH_ELASTIC_SHUTDOWN_TIMEOUT=str(K.SAVE))
         if Path(Pf.LAUNCH_CACHE).is_dir():
-            shutil.copytree(Pf.LAUNCH_CACHE, e["OPI_V2_MIX_CACHE"], copy_function=shutil.copyfile, dirs_exist_ok=True)
+            shutil.copytree(Pf.LAUNCH_CACHE, mixes, copy_function=shutil.copyfile, dirs_exist_ok=True)
         if data == "local":
-            K.copy_local(data_links(Path(Gt.ROOT)), Path(Gt.ROOT), Path(Pf.WORK) / "disk")
+            K.copy_local(data_links(Path(Gt.ROOT)), Path(Gt.ROOT), Path(Pf.WORK) / "disk", halt=halt)
+        if K.wanted(halt):
+            raise K.Halted("asked to stop before the training")
         left = max(0.25, max_hours - (time.time() - t0) / 3600)      # Modal's 24 hours began with the call, not with train.py; 0 is no limit
-        r = K.run(train_cmd(run_id, init, steps, gpus, left, extra), e, REPO, log, lock, halt=lambda: table.get(f"{run_id} halt", False), every=commit)
+        r = K.run(train_cmd(run_id, init, steps, gpus, left, extra), e, REPO, log, lock, halt=halt, every=commit)
         return dict(r, final=K.finished(out, steps), hours=round((time.time() - t0) / 3600, 2), attempt=lock.n)
+    except K.Halted as x:
+        K.say(str(x))
+        return dict(exit=None, why=str(x), attempt=lock.n)
     finally:
         try:
             if not lock.lost.is_set():
@@ -144,8 +186,14 @@ def train_b200(*a) -> dict:
 
 
 # ---------- attempt after attempt ----------
+# Errors of the question, not of the call it asks about: what an attempt raises comes back as a dict (guarded), and one that Modal lost is a
+# RemoteError or an InternalFailure. By name: Modal has a ConnectionError of its own, and lets grpclib's through (read in modal 1.7.0).
+AWAY = {"ConnectionError", "ServiceError", "InternalError", "ResourceExhaustedError", "StreamTerminatedError", "RetryTimeoutError"}
+
+
 def wait(call: str, seconds: float = 60.0) -> dict | None:
-    """What this call gave back; None while it runs (or waits for its GPUs); dict(error=...) when it failed or Modal ended it."""
+    """What this call gave back; None while it runs (or waits for its GPUs), or while Modal cannot be asked; dict(error=...) when it failed or
+    Modal ended it."""
     from modal.exception import FunctionTimeoutError
     try:
         return modal.FunctionCall.from_id(call).get(timeout=seconds)
@@ -153,13 +201,18 @@ def wait(call: str, seconds: float = 60.0) -> dict | None:
         return dict(error=f"FunctionTimeoutError: {x}")
     except TimeoutError:
         return None
-    except Exception as x:                         # noqa: BLE001 (whatever the attempt died of)
+    except Exception as x:                         # noqa: BLE001
+        if AWAY & {c.__name__ for c in type(x).__mro__}:
+            K.say(f"could not ask about {call}, so it counts as running: {type(x).__name__}: {x}")
+            time.sleep(seconds)
+            return None
         return dict(error=f"{type(x).__name__}: {str(x)[-1500:]}")
 
 
 @app.function(image=image, volumes=vols, cpu=0.25, memory=1024, timeout=DAY, retries=3, single_use_containers=True)
 def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: float, data: str, extra: str) -> dict:
     t0, out, args = time.time(), Path(HOME) / run_id, (run_id, init, steps, gpu, gpus, max_hours, data, extra)
+    key = lambda what: f"{run_id} {what}"
     lock = K.Lock(table, f"{run_id} keeper", modal.current_function_call_id())
     if not lock.acquire():
         K.say("refused: " + lock.why)
@@ -175,9 +228,11 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
         bad = [] if K.finished(out, steps) else problems(out, init, Path(Pf.LAUNCH_CACHE))
         if bad:
             return dict(done=False, why="; ".join(bad))
+        table.put(key("args"), dict(zip(ARGS, args[1:])))      # launch wrote them; once a day here, so that Modal does not drop them
         f = (train_b200 if gpu.startswith("B200") else train_remote).with_options(gpu=f"{gpu}:{gpus}")
         r = K.respawn(lambda: f.spawn(run_id, init, steps, gpus, max_hours, data, extra).object_id, wait, fresh(K.finished, steps), fresh(K.saved),
-                      call=table.get(f"{run_id} call"), note=lambda c: table.put(f"{run_id} call", c), halt=lambda: table.get(f"{run_id} halt", False),
+                      call=table.get(key("call")), note=lambda c: table.put(key("call"), c), halt=lambda: table.get(key("halt"), False),
+                      holder=K.Lock(table, run_id, None).holder, tally=table.get(key("tally")), keep=lambda t: table.put(key("tally"), t),
                       until=t0 + 23.5 * 3600)
     finally:
         lock.release()
@@ -190,17 +245,27 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
 # ---------- by hand ----------
 @app.local_entrypoint()
 def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = "H100", gpus: int = GPUS, max_hours: float = MAX_HOURS,
-           data: str = "local", extra: str = ""):
-    """Starts the deployed app's keeper, which starts or resumes the run. A second launch of the same run is refused."""
+           data: str = "local", extra: str = "", change: bool = False):
+    """Starts the deployed app's keeper, which starts or resumes the run. Refused: a second launch while a keeper lives, and arguments other than
+    the run's first ones (--change takes them)."""
     if data not in ("local", "volume"):
         raise SystemExit("--data: local or volume")
     if not 0 < max_hours <= 23.5:
         raise SystemExit("--max-hours: up to 23.5, since Modal ends the call at 24 and the last validation, the save and the commit come after it")
     if not init:
         raise SystemExit("--init: the 4B stage 2a's final.pt, as a path in the opi-runs volume, or none (random weights, a test)")
+    if bad_extra(extra):
+        raise SystemExit("; ".join(bad_extra(extra)))
     e = K.Lock(table, f"{run_id} keeper", None).last()[1]
     if K.Lock(table, run_id, None).alive(e):
         raise SystemExit(f"{run_id} has a keeper already ({e['call']}). To change something: halt, wait for the save, launch again")
+    now = dict(zip(ARGS, (init, steps, gpu, gpus, max_hours, data, extra)))
+    other = other_args(table.get(f"{run_id} args"), now)
+    if other and not change:
+        raise SystemExit(f"{run_id} was launched with other arguments: {'; '.join(other)}. Give the same ones, or --change if the new ones are meant "
+                         "(right when nothing was trained yet)")
+    table.put(f"{run_id} args", now)
+    table.put(f"{run_id} tally", None)             # the attempts are counted from this launch
     table.put(f"{run_id} halt", False)
     call = modal.Function.from_name(APP, "keeper").spawn(run_id, init, steps, gpu, gpus, max_hours, data, extra)
     print(f"{run_id}: keeper {call.object_id} started; the logs: modal app logs {APP}")
@@ -221,6 +286,10 @@ def status(run_id: str = RUN_ID):
         print(f"{name}: " + ("never started" if e is None else f"number {n} ({e['call']}), " + (
             f"alive, last sign of life {time.time() - e['beat']:.0f} s ago" if lock.alive(e) else "ended" if e["done"] else "dead")))
     print("asked to stop: " + ("yes" if table.get(f"{run_id} halt", False) else "no"))
+    t = table.get(f"{run_id} tally")
+    print("attempts since the launch: " + (f"{t['attempts']}, of which {t['stuck']} in a row at the end without a new step; the checkpoint after the "
+                                           f"last one: step {t['step']}" if t else "none"))
+    print(f"launched with: {json.dumps(table.get(f'{run_id} args'))}")
     for d in ("", "/ckpt/sharded", "/weights"):
         try:
             for f in runs_vol.iterdir(f"v2-train/{run_id}{d}", recursive=False):

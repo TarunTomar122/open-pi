@@ -49,7 +49,7 @@ Checks (architecture.md, sections 3.5 and 6.6, where they can run without the re
   overfit    the losses fall when training on 4 fixed examples (2a: answers; 2b: flow and FAST)
   resume     a run stopped at step 4 and resumed gives the same losses at steps 5 to 8, to every
              logged digit, as a run that never stopped (2a and 2b)
-  continue   a finished run started again exits at once; with a larger --steps (and --allow-resume-changes) it continues
+  continue   a finished run started again exits at once; with a larger --steps (and --allow-more-steps) it continues
   end to end train.py --smoke for 2a (which writes the projector-only baseline), gate.py on its
              checkpoint against that baseline, then 2b from that checkpoint
 The results go to outputs/smoke/smoke_test.json.
@@ -335,14 +335,14 @@ def check_resume(lm, stage, init):
 
 
 def check_continue(lm, init):
-    """A finished run exits at once when started again; a larger --steps continues it (with --allow-resume-changes), and the
+    """A finished run exits at once when started again; a larger --steps continues it (with --allow-more-steps), and the
     final checkpoint of the first length keeps its own name."""
     rid = f"s2b-{lm}-continue"
     fresh(rid)
     base = ["train.py", "--smoke", "--stage", "2b", "--lm", lm, "--run-id", rid, "--init", init]
     run(base)
     again = run(base)
-    run(base + ["--steps", 10, "--allow-resume-changes"])
+    run(base + ["--steps", 10, "--allow-more-steps"])
     m = metrics(rid)
     files = sorted(f.name for f in (OUT / rid).glob("final*.pt"))
     return dict(rerun_message=again.strip().splitlines()[-1], last_step=max(m), final_files=files,

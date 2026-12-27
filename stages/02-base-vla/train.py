@@ -109,9 +109,10 @@ What it writes (as stage 1 does):
   <out>/ckpt/latest.pt   weights, optimiser, step, random state. Every --ckpt-every-min minutes,
                          at the end, and when the job is told to stop. The same command resumes.
                          About 36 to 40 GB at full size. On several GPUs <out>/ckpt/sharded/ instead.
+  <out>/ckpt/step.json   the step of that checkpoint, written after every save
   <out>/final.pt         the weights alone and the settings, at the end (stage 2b starts from it),
                          and final-step<N>.pt, a second name for the same file that a later
-                         continuation (a larger --steps, --allow-resume-changes) does not replace. With --eval-ema also
+                         continuation (a larger --steps, --allow-more-steps) does not replace. With --eval-ema also
                          "ema" (parameter name -> float32 tensor) and "ema_info"; sim_server.py
                          --ema serves those weights
   <out>/weights/step<N>.pt  run v2: the weights and the evaluation EMA every --weights-every steps, in
@@ -119,7 +120,7 @@ What it writes (as stage 1 does):
   <out>/val-index.json   run v2: the fixed validation frames and their hash (fixed_val.py)
   <out>/results.json
   <page-out>/runs/<run id>/  the run page (tools/RUN_FORMAT.md) through tools/run_logger.py
-A run that has finished exits at once when started again, unless --steps asks for more steps (with --allow-resume-changes);
+A run that has finished exits at once when started again, unless --steps asks for more steps (with --allow-more-steps);
 then it continues from its last checkpoint with the learning rate where it was.
 
 Stage 2b also runs a swap check at each validation (--swap-check, 128 frames; 0 turns it off): the
@@ -1063,6 +1064,8 @@ def parse_args(argv=None):
     ap.add_argument("--allow-resume-changes", action="store_true",
                     help="resume although the seed, the learning rates, the value settings or the robot mix differ from the "
                          "checkpoint's (a warning instead of a stop)")
+    ap.add_argument("--allow-more-steps", action="store_true",
+                    help="resume with a larger --steps than the checkpoint's run was to have, and with nothing else changed")
     ap.add_argument("--max-hours", type=float, default=0)
     ap.add_argument("--profile-from", type=int, default=0, help="time the parts of --profile-steps steps from this one on "
                     "(step_profile.py), then the waits for the GPU and one traced step; 0 = off")
@@ -1536,8 +1539,26 @@ def build_model(a, device):
     return vla, f"the stage-2a checkpoint (step {ck['step']}); new action expert, state token and FAST parts"
 
 
+# The exit code of a run that a check stopped before its first step (sysexits.h, EX_CONFIG): the same command would stop there again.
+REFUSED = 78
+
+
+@contextlib.contextmanager
+def refusals(dist=None):
+    """A check that stops the run before its first step ends it with REFUSED, not 1, and with its reason on a line that starts with
+    "REFUSED: ". torch's launcher ends with 1 whatever its processes gave, so modal/keep_running.py goes by the line."""
+    try:
+        yield
+    except SystemExit as e:
+        if not isinstance(e.code, str) or (dist is not None and dist.stepping):
+            raise
+        print(f"REFUSED: {e.code}", file=sys.stderr, flush=True)
+        raise SystemExit(REFUSED) from None
+
+
 def main(argv=None):
-    a = parse_args(argv)
+    with refusals():
+        a = parse_args(argv)
     if a.fetch:
         V.fetch(a.lm)
         FT.fast_class()
@@ -1554,7 +1575,8 @@ def main(argv=None):
     if dist.main:
         print(files, flush=True)
     try:
-        train(a, dist)
+        with refusals(dist):
+            train(a, dist)
     finally:
         dist.close()
 
@@ -1689,10 +1711,10 @@ RESUME_V2 = ("history_tokens", "history_grad", "history_dropout", "frame_dropout
              "no_image_aug", "crop_scale", "crop_ratio", "vit_text_dropout", "cooldown_wrist_dropout")
 
 
-def refuse_change(a, what):
-    """Stop a resume that differs from its checkpoint in `what`, or warn with --allow-resume-changes."""
+def refuse_change(a, what, flag="--allow-resume-changes"):
+    """Stop a resume that differs from its checkpoint in `what`, or warn with --allow-resume-changes. flag: the one to name."""
     if not a.allow_resume_changes:
-        sys.exit(f"the checkpoint was made with {what}; use a new --run-id, or --allow-resume-changes to go on with the new "
+        sys.exit(f"the checkpoint was made with {what}; use a new --run-id, or {flag} to go on with the new "
                  "setting on purpose")
     print(f"WARNING --allow-resume-changes: the checkpoint was made with {what}", flush=True)
 
@@ -1804,7 +1826,8 @@ def check_fast_record(a, src, fast, was_args=None):
 
 def settle_steps(a, was_args, step):
     """The run's length on a resume: the learning rates, the cool-down and the end all follow it, and without --steps it is the
-    default, which a long run is past. Another length is refused (refuse_change); one below the checkpoint's step always."""
+    default, which a long run is past. Another length is refused (refuse_change), but for a larger one with --allow-more-steps; one below the
+    checkpoint's step always."""
     if was_args is None:
         return
     if a.steps < step:
@@ -1812,17 +1835,36 @@ def settle_steps(a, was_args, step):
                  "there is nothing left to train. Pass the run's own --steps")
     if was_args.get("steps") not in (None, a.steps):
         cool = f"; the cool-down would now start at step {cooldown_start(a):,}" if cooldown_start(a) is not None else ""
-        refuse_change(a, f"steps={was_args['steps']}, not {a.steps}{cool}")
+        what, more = f"steps={was_args['steps']}, not {a.steps}{cool}", a.steps > was_args["steps"]
+        if more and a.allow_more_steps:
+            print(f"WARNING --allow-more-steps: the checkpoint was made with {what}", flush=True)
+        else:
+            refuse_change(a, what, "--allow-more-steps" if more else "--allow-resume-changes")
+
+
+def text_hash(strings) -> bytes:
+    """A hash of an Arrow column of texts, in order: their lengths, then all of them in one piece. No Python string is made, so millions of
+    questions take about a second."""
+    h, lengths = hashlib.sha256(), hashlib.sha256()
+    for part in strings.chunks if hasattr(strings, "chunks") else [strings]:
+        part = part.fill_null("").cast("large_string")
+        if len(part):
+            at = np.frombuffer(part.buffers()[1], np.int64)[part.offset:part.offset + len(part) + 1]
+            lengths.update(np.diff(at).tobytes())
+            h.update(memoryview(part.buffers()[2] or b"")[int(at[0]):int(at[-1])])
+    return lengths.digest() + h.digest()
 
 
 def settle_text(a, recs, was_args=None):
-    """The training image-text records, in order (their ids), go into the run's arguments, so into every checkpoint: a draw is a
-    position in that list, so with a file more or less the same position is another question. A resume on others is refused."""
-    h = hashlib.sha256()
-    for part in recs.ids.chunks if hasattr(recs.ids, "chunks") else [recs.ids]:
-        h.update("".join(f"{i}\n" for i in part.to_pylist()).encode())
+    """The training image-text records go into the run's arguments, so into every checkpoint: their ids in order (a draw is a position in that
+    list, so with a file more or less the same position is another question) and their questions and answers (record_fixes.py and turn_fixes.py
+    rewrite some under the same id). A resume on others is refused."""
+    turns = recs.turns.combine_chunks() if hasattr(recs.turns, "chunks") else recs.turns
+    said, per = turns.flatten(), np.asarray(turns.value_lengths().fill_null(0), np.int64)
+    short = lambda *parts: hashlib.sha256(b"".join(parts)).hexdigest()[:16]
     names, n = np.unique(np.asarray(recs.source, dtype=str), return_counts=True)
-    a.text_used = dict(hash=h.hexdigest()[:16], rows=dict(zip(names.tolist(), n.tolist())))
+    a.text_used = dict(hash=short(text_hash(recs.ids)), turns=short(per.tobytes(), *(text_hash(said.field(k)) for k in ("q", "a"))),
+                       rows=dict(zip(names.tolist(), n.tolist())))
     if was_args is None:
         return
     was = was_args.get("text_used")
@@ -1831,7 +1873,8 @@ def settle_text(a, recs, was_args=None):
     elif was != a.text_used:
         rows, now = was["rows"], a.text_used["rows"]
         diff = [f"{k} {rows.get(k, 0):,} records, now {now.get(k, 0):,}" for k in dict.fromkeys([*rows, *now]) if rows.get(k) != now.get(k)]
-        refuse_change(a, "other image-text records (" + ("; ".join(diff) or "the same counts, other records or another order") + ")")
+        same = "the same records, other questions or answers" if was["hash"] == a.text_used["hash"] else "the same counts, other records or another order"
+        refuse_change(a, "other image-text records (" + ("; ".join(diff) or same) + ")")
 
 
 def check_resume_args(a, was_args):
@@ -1938,7 +1981,7 @@ def train(a, dist):
     if (out / "results.json").exists() and have_ckpt:
         last = json.loads((out / "results.json").read_text())["step"]
         if a.steps <= last:      # 0 = the default length, which the finished run reached
-            print(f"run {a.run_id} finished at step {last}; pass a larger --steps (and --allow-resume-changes) to continue it", flush=True)
+            print(f"run {a.run_id} finished at step {last}; pass a larger --steps (and --allow-more-steps) to continue it", flush=True)
             return
     if a.smoke:
         import smoke_data
@@ -2470,13 +2513,28 @@ def train(a, dist):
     })
 
     stop = {"why": None}
-    # Several GPUs: a signal only marks the stop; the GPUs agree on it at the end of a step.
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
-        signal.signal(sig, lambda s, f: stop.update(**{"sig" if dist.on else "why": f"signal {s}"}))
+
+    def listen():
+        """The stop signals only mark the stop. Several GPUs: they agree on it at the end of a step. Set again at the end of every step: the
+        first kernel that torch.compile makes with Triton puts Triton's own handlers in their place, and those let a second signal kill the
+        run without a save (GNU timeout sends two)."""
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+            signal.signal(sig, lambda s, f: stop.update(**{"sig" if dist.on else "why": f"signal {s}"}))
+    listen()
 
     saver = MG.BackgroundSave(dist, a.dist_timeout_min) if a.async_save else None
     if saver is not None:
         print("checkpoints: written by a thread while training goes on (--async-save)", flush=True)
+
+    def saved_at(at):
+        """<out>/ckpt/step.json, once the checkpoint is whole. For modal/keep_running.py, which has no torch to read the checkpoint with."""
+        if dist.main:
+            f = out / "ckpt" / "step.json"
+            try:
+                f.with_name("step.json.tmp").write_text(json.dumps(dict(step=at)) + "\n")
+                os.replace(f.with_name("step.json.tmp"), f)
+            except OSError as e:
+                print(f"WARNING step {at}: the checkpoint is written, but not {f.name}: {e}", flush=True)
 
     def checkpoint(at):
         if saver is not None:
@@ -2500,10 +2558,11 @@ def train(a, dist):
             meta = dict(step=at, args=vars(a), params=counts, starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat())
             if saver is None:
                 MG.save(shard_dir, dist, st, meta, keep=a.keep_ckpts)
+                saved_at(at)
                 return
             if ema is not None:                          # the tensors above are copies; this one is the EMA itself
                 st["eval_ema"] = MG.snapshot(st["eval_ema"])
-            saver.start(f"the checkpoint of step {at}", MG.save_steps(shard_dir, dist, st, MG.snapshot(meta), keep=a.keep_ckpts))
+            saver.start(f"the checkpoint of step {at}", [*MG.save_steps(shard_dir, dist, st, MG.snapshot(meta), keep=a.keep_ckpts), lambda: saved_at(at)])
             return
         extra = dict(vgen=vgen.get_state()) if a.video else {}
         if teacher is not None:
@@ -2517,9 +2576,10 @@ def train(a, dist):
                      starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra)
         if saver is None:
             save_checkpoint(ckpt_path, whole)
+            saved_at(at)
             return
         whole = MG.snapshot(whole)
-        saver.start(f"the checkpoint of step {at}", [lambda: save_checkpoint(ckpt_path, whole)])
+        saver.start(f"the checkpoint of step {at}", [lambda: save_checkpoint(ckpt_path, whole), lambda: saved_at(at)])
 
     def keep_weights(at):
         """<out>/weights/step<at>.pt: final.pt's layout, the parameters in bfloat16 (buffers as they are). Every GPU calls it."""
@@ -2757,6 +2817,7 @@ def train(a, dist):
     if a.stage == "2a" and step > a.freeze_steps and not baseline_json.exists() and not a.no_baseline and not a.overfit:
         print(f"warning: no {baseline_json.name}; make it with gate.py --as-baseline on a projector-only checkpoint, "
               "or the final gate cannot compare", flush=True)
+    dist.stepping = True
     try:
         if step == 0 and not a.overfit and a.val_every:
             validate(0)
@@ -3130,6 +3191,7 @@ def train(a, dist):
             if not a.overfit and a.val_every and (step % a.val_every == 0 or step == a.steps):
                 validate(step)
                 t_log = time.time()
+            listen()
             due = time.time() - last_ckpt > a.ckpt_every_min * 60 or step == a.ckpt_at
             over = bool(a.max_hours and time.time() - t_start > a.max_hours * 3600)
             lost = [saver.failed()] if saver is not None else []

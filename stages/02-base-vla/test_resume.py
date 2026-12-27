@@ -27,7 +27,9 @@ They use test_v2.py's helpers and the same made-up data; everything runs on the 
 
   a resume refuses    another --steps, other loader options or paraphrases, other image-text records, other tokenizer files;
                       --allow-resume-changes lets each through with a warning; an older checkpoint only warns
-  a stop              SIGINT saves and ends like SIGTERM, with data workers too
+  a stop              SIGINT saves and ends like SIGTERM, with data workers too; two signals at once save although a library has put its own
+                      handlers in place (Triton does)
+  a launcher's signs  a refusal's exit code and line; ckpt/step.json
   serving             a two-arm robot's 14 numbers through sim_server.py; act() leaves a missing slot at 0; room for every text
   the rest            the evaluation EMA after a left-out step; the share of too-long action codes; the reads of a longer run's
                       first steps; a sample with wrist pictures keeps its number
@@ -63,7 +65,7 @@ import vla as V  # noqa: E402
 
 DATA, OUT, LM = T2.DATA, T2.OUT, T2.LM
 sys.path.insert(0, str(smoke_data.V2_DATA))
-ALLOW = "--allow-resume-changes"
+ALLOW, MORE = "--allow-resume-changes", "--allow-more-steps"
 BASE = ["--stage", "2b", "--recipe", "v2"]
 
 
@@ -95,14 +97,20 @@ def step_of(run_id):
 # ---------- M2: the run's length ----------
 def test_steps_change():
     """settle_steps: the same length goes on; another is refused with both numbers and the cool-down's new start, unless
-    --allow-resume-changes; one below the checkpoint's step always is. The same through train.py."""
+    --allow-resume-changes, or --allow-more-steps for a larger one, which lets nothing else through; one below the checkpoint's step always is.
+    The same through train.py."""
     was = vars(parse("--steps", 750_000))
     assert said(T.settle_steps, parse("--steps", 750_000), was, 400_000) == ("", None)
     msg = refused(T.settle_steps, parse("--steps", 900_000), was, 400_000)
-    assert "steps=750000, not 900000" in msg and "cool-down would now start at step 792,000" in msg and ALLOW in msg, msg
+    assert "steps=750000, not 900000" in msg and "cool-down would now start at step 792,000" in msg and MORE in msg, msg
     out, msg = said(T.settle_steps, parse("--steps", 900_000, ALLOW), was, 400_000)
     assert msg is None and "WARNING --allow-resume-changes" in out and "steps=750000, not 900000" in out, (out, msg)
-    for flag in ([], [ALLOW]):                             # forgotten: the default 5,000 of a run at step 400,000
+    out, msg = said(T.settle_steps, parse("--steps", 900_000, MORE), was, 400_000)
+    assert msg is None and "WARNING --allow-more-steps" in out and "steps=750000, not 900000" in out, (out, msg)
+    msg = refused(T.settle_steps, parse("--steps", 600_000, MORE), was, 400_000)                     # fewer is another matter
+    assert "steps=750000, not 600000" in msg and ALLOW in msg, msg
+    assert "seed=0, not 1" in refused(T.check_resume_args, parse("--steps", 750_000, MORE, "--seed", 1), was)
+    for flag in ([], [ALLOW], [MORE]):                     # forgotten: the default 5,000 of a run at step 400,000
         a = parse(*flag)
         a.steps = a.steps or 5000
         msg = refused(T.settle_steps, a, was, 400_000)
@@ -117,16 +125,16 @@ def test_steps_change():
     T2._v2_loader_run(cmd(6, "--stop-at", 3), "resume-steps")
     before = (OUT / "resume-steps" / "ckpt" / "latest.pt").read_bytes()
     said_ = T2._smoke_fail(cmd(12), "resume-steps")
-    assert "steps=6, not 12" in said_ and ALLOW in said_, said_[-1500:]
-    for x in ((), (ALLOW,)):
+    assert "steps=6, not 12" in said_ and MORE in said_, said_[-1500:]
+    for x in ((), (ALLOW,), (MORE,)):
         assert "--steps 2 is less than the checkpoint's step 3" in T2._smoke_fail(cmd(2, *x), "resume-steps")
     assert (OUT / "resume-steps" / "ckpt" / "latest.pt").read_bytes() == before
     out = T2._v2_loader_run(cmd(6), "resume-steps")
     assert "resumed from step 3" in out and "WARNING --allow-resume" not in out
     assert "finished at step 6" in T2._v2_loader_run(cmd(6), "resume-steps")
     assert "steps=6, not 8" in T2._smoke_fail(cmd(8), "resume-steps")
-    out = T2._v2_loader_run(cmd(8, ALLOW), "resume-steps")
-    assert "WARNING --allow-resume-changes" in out and json.loads((OUT / "resume-steps" / "results.json").read_text())["step"] == 8
+    out = T2._v2_loader_run(cmd(8, MORE), "resume-steps")
+    assert "WARNING --allow-more-steps" in out and json.loads((OUT / "resume-steps" / "results.json").read_text())["step"] == 8
 
 
 # ---------- M3: the loader's options and the paraphrases ----------
@@ -196,7 +204,7 @@ def test_text_records():
         a = parse()
         T.settle_text(a, recs(tmp))
         was = vars(a)
-        assert sum(a.text_used["rows"].values()) == len(recs(tmp)) and len(a.text_used["hash"]) == 16, a.text_used
+        assert sum(a.text_used["rows"].values()) == len(recs(tmp)) and len(a.text_used["hash"]) == len(a.text_used["turns"]) == 16, a.text_used
         assert said(T.settle_text, parse(), recs(DATA), was) == ("", None)           # the same files elsewhere
         shard = tmp / "derived" / "imagetext" / "records" / "d7" / "shard-001.parquet"
         shutil.move(shard, tmp / "away.parquet")
@@ -214,6 +222,38 @@ def test_text_records():
         assert msg is None and "WARNING --allow-resume-changes" in out
         out, msg = said(T.settle_text, parse(), recs(tmp), {k: v for k, v in was.items() if k != "text_used"})
         assert msg is None and "does not say which image-text records" in out
+        # the same ids with another text, as after a change of turn_fixes.py: one word, a word moved between two answers, a turn between two records
+        import pyarrow as pa
+        plain = recs(DATA)
+        turns = plain.turns.to_pylist()
+
+        def told(change):
+            t = json.loads(json.dumps(turns))
+            change(t)
+            r = recs(DATA)
+            r.turns = pa.array(t, type=plain.turns.type)
+            return r
+        assert said(T.settle_text, parse(), told(lambda t: None), was) == ("", None)
+
+        def word(t):
+            t[3][0]["a"] += " indeed"
+
+        def across(t):
+            t[4][0]["a"], t[5][0]["q"] = t[4][0]["a"] + t[5][0]["q"][:3], t[5][0]["q"][3:]
+
+        def moved(t):
+            t[7] += t[8]
+            t[8] = []
+        for change in (word, across, moved):
+            msg = refused(T.settle_text, parse(), told(change), was)
+            assert "the same records, other questions or answers" in msg, (change.__name__, msg)
+        part = recs(DATA)                                                            # a slice of a longer table, and one in pieces: the same texts
+        n = len(part.ids)
+        twice = pa.concat_arrays([part.turns, part.turns])
+        part.turns = twice.slice(n)
+        assert said(T.settle_text, parse(), part, was) == ("", None)
+        part.turns = pa.chunked_array([twice.slice(0, 5), twice.slice(5, n - 5)])
+        assert said(T.settle_text, parse(), part, was) == ("", None)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -355,6 +395,138 @@ def test_interrupt():
                   "--stop-at", n + 1])
     assert f"resumed from step {n}" in out
     return got
+
+
+# What Triton's signal handler does (LLVM's, seen on the cluster on 26 December): installed behind Python's back, it puts the default action in place while it
+# runs, then the handler from before, and raises the signal again. A second signal in that gap ends the process. Here the gap is 50 ms, so that
+# it is always hit.
+FOREIGN = r"""
+#include <signal.h>
+#include <string.h>
+#include <unistd.h>
+static struct sigaction was[64];
+static void on(int s) {
+  struct sigaction d;
+  memset(&d, 0, sizeof d);
+  d.sa_handler = SIG_DFL;
+  sigaction(s, &d, 0);
+  sigset_t m;
+  sigemptyset(&m);
+  sigaddset(&m, s);
+  sigprocmask(SIG_UNBLOCK, &m, 0);
+  usleep(50000);
+  sigaction(s, &was[s], 0);
+  raise(s);
+}
+void take(int s) {
+  struct sigaction a;
+  memset(&a, 0, sizeof a);
+  a.sa_handler = on;
+  sigaction(s, &a, &was[s]);
+}
+"""
+# train.py, in which something takes the signals during step 2, as the first compiled kernel does
+TAKEN = r"""
+import builtins, ctypes, signal, sys
+sys.path.insert(0, sys.argv[2])
+lib, say, taken = ctypes.CDLL(sys.argv[1]), builtins.print, []
+def tell(*x, **kw):
+    say(*x, **kw)
+    if x and str(x[0]).startswith("step      2 |") and not taken:
+        taken.append(1)
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+            lib.take(int(s))
+        say("== taken", flush=True)
+import train as T
+builtins.print = tell
+T.main(sys.argv[3:])
+"""
+
+
+def test_foreign_handler():
+    """A library takes the stop signals over while the run trains (Triton does, at the first kernel that torch.compile makes); then two signals come
+    at once, as GNU timeout sends them. The run saves, since it sets its own handlers again at the end of every step."""
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        return dict(skipped="no C compiler")
+    tmp, got = Path(tempfile.mkdtemp(prefix="opi-sig-")), {}
+    try:
+        (tmp / "foreign.c").write_text(FOREIGN)
+        (tmp / "go.py").write_text(TAKEN)
+        subprocess.run([cc, "-shared", "-fPIC", "-o", str(tmp / "foreign.so"), str(tmp / "foreign.c")], check=True)
+        # the stand-in does what it should: with it, one signal gets through and two are the end
+        alone = """
+import ctypes, os, signal, sys, time
+n = []
+signal.signal(signal.SIGTERM, lambda s, f: n.append(s))
+ctypes.CDLL(sys.argv[1]).take(int(signal.SIGTERM))
+assert callable(signal.getsignal(signal.SIGTERM))          # Python does not see it
+print("ready", flush=True)
+while not n:
+    time.sleep(0.01)
+"""
+        for times, want in ((1, 0), (2, -signal.SIGTERM)):
+            p = subprocess.Popen([sys.executable, "-c", alone, str(tmp / "foreign.so")], stdout=subprocess.PIPE, text=True)
+            assert p.stdout.readline() == "ready\n"
+            for _ in range(times):
+                p.send_signal(signal.SIGTERM)
+                time.sleep(0.01)
+            assert p.wait(30) == want, (times, p.returncode)
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1):
+            rid = f"resume-taken-{int(sig)}"
+            T2._fresh(rid)
+            cmd = [sys.executable, "-u", str(tmp / "go.py"), str(tmp / "foreign.so"), str(HERE), "--smoke", *BASE, "--lm", LM, "--steps", "500",
+                   "--val-every", "0", "--log-every", "1", "--ckpt-every-min", "100000", "--run-id", rid]
+            p = subprocess.Popen(cmd, cwd=V.REPO, env=T2.ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            seen = []
+            try:
+                for line in p.stdout:
+                    seen.append(line)
+                    if line.startswith("step      4 |"):
+                        break
+                p.send_signal(sig)
+                time.sleep(0.01)
+                p.send_signal(sig)
+                seen.append(p.communicate(timeout=600)[0])
+            finally:
+                p.kill()
+            out = "".join(seen)
+            assert "== taken\n" in out and p.returncode == 0 and f"(signal {int(sig)}); run the same command to resume" in out, (p.returncode, out[-2000:])
+            got[sig.name] = step_of(rid)
+            assert 4 <= got[sig.name] < 500
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return got
+
+
+# ---------- M1, H1 of the review: what a launcher goes by ----------
+def test_refused_exit():
+    """A check that stops the run before its first step ends it with train.REFUSED and one line "REFUSED: ..."; on two processes torch's launcher ends with 1, and
+    the line is still there. A stop on the way is none of that. ckpt/step.json has the step of the checkpoint, after every save."""
+    def go(*x):
+        return subprocess.run([sys.executable, str(HERE / "train.py"), "--smoke", *BASE, "--lm", LM, "--val-every", "0", *map(str, x)], cwd=V.REPO,
+                              env=T2.ENV, capture_output=True, text=True)
+    at = lambda rid: json.loads((OUT / rid / "ckpt" / "step.json").read_text())
+    for gpus, code in ((1, T.REFUSED), (2, 1)):
+        rid = f"resume-no-{gpus}"
+        T2._fresh(rid)
+        p = go("--run-id", rid, "--gpus", gpus, "--steps", 6, "--stop-at", 3, "--ckpt-at", 2, *(["--async-save", 1] if gpus == 2 else []))
+        assert p.returncode == 0 and at(rid) == dict(step=3), p.stderr[-3000:]
+        p = go("--run-id", rid, "--gpus", gpus, "--steps", 9)
+        line = next((x for x in p.stderr.splitlines() if x.startswith("REFUSED: ")), "")
+        assert p.returncode == code and "steps=6, not 9" in line and "Traceback" not in p.stderr.split("REFUSED")[0], (p.returncode, p.stderr[-3000:])
+        assert at(rid) == dict(step=3)
+        p = go("--run-id", rid, "--gpus", gpus, "--steps", 6)
+        assert p.returncode == 0 and at(rid) == dict(step=6), p.stderr[-3000:]
+    p = go("--run-id", "resume-no-arg", "--no-such-flag", 1)
+    assert p.returncode == 2 and "train.py: error: unrecognized arguments" in p.stderr, (p.returncode, p.stderr[-2000:])       # argparse's own
+    dist = types.SimpleNamespace(stepping=True)
+    for stop in (SystemExit("a weight is not finite"), SystemExit(3), SystemExit()):
+        try:
+            with T.refusals(dist if isinstance(stop.code, str) else None):
+                raise stop
+        except SystemExit as e:
+            assert e is stop
 
 
 # ---------- M6: a two-arm robot ----------
@@ -611,7 +783,7 @@ def test_wrist_sample_number():
 
 
 TESTS = [test_steps_change, test_loader_options, test_loader_options_run, test_text_records, test_text_records_run, test_tokenizer_files,
-         test_interrupt, test_two_arm_server, test_room_for_every_text, test_act_masks, test_stage_reads_run_steps,
+         test_interrupt, test_foreign_handler, test_refused_exit, test_two_arm_server, test_room_for_every_text, test_act_masks, test_stage_reads_run_steps,
          test_eval_ema_after_a_bad_step, test_eval_ema_run, test_too_long_codes, test_wrist_sample_number]
 
 

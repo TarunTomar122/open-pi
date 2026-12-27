@@ -809,7 +809,7 @@ def test_async_save_run():
         whole = {p.name: p.read_bytes() for p in ck.rglob("*.pt")}
         ck.chmod(0o555)
         try:
-            p = subprocess.run([sys.executable, str(HERE / "train.py"), *map(str, args), "--steps", "9", "--allow-resume-changes", "--async-save", "1", "--run-id", ids[2]],
+            p = subprocess.run([sys.executable, str(HERE / "train.py"), *map(str, args), "--steps", "9", "--allow-more-steps", "--async-save", "1", "--run-id", ids[2]],
                                cwd=V.REPO, env=ENV, capture_output=True, text=True, timeout=600)
         finally:
             ck.chmod(0o755)
@@ -1742,7 +1742,7 @@ def test_bad_gradient_and_older_checkpoints():
         out = run(base + ["--stop-at", "2"])
         assert "WARNING step 2: the gradient is not finite" in out
         run(base + ["--stop-at", "4"])
-        assert sorted(p.name for p in ck.iterdir()) == ["sharded", "sharded-step0000002"], list(ck.iterdir())
+        assert sorted(p.name for p in ck.iterdir()) == ["sharded", "sharded-step0000002", "step.json"], list(ck.iterdir())
         for d, step in ((ck / "sharded", 4), (ck / "sharded-step0000002", 2)):
             s = states(d)
             assert len(s) == 2 and all(x["step"] == step and T.all_finite([x["model"], x["opt"], x["ema"]]) for x in s)
@@ -1809,12 +1809,12 @@ def test_run_and_resume():
     ck = lambda r: OUT / r / "ckpt" / "sharded"
     r = CC.compare(ck(ids[1]), ck(ids[2]), 2)
     assert r["same"] and r["files"] == 2 and {"model", "opt", "ema", "eval_ema", "v2", "gen", "vgen", "torch_rng"} <= set(r["parts"]), r
-    run(base + ["--run-id", ids[2], "--gpus", "2", "--steps", "7", "--allow-resume-changes"])
+    run(base + ["--run-id", ids[2], "--gpus", "2", "--steps", "7", "--allow-more-steps"])
     r = CC.compare(ck(ids[1]), ck(ids[2]), 2)
     assert not r["same"] and r["parts"]["model"]["different"] and r["parts"]["opt"]["different"], r
     fresh(ids[2])
     run(base + ["--run-id", ids[2], "--gpus", "2", "--ckpt-at", "3", "--stop-at", "4", "--keep-ckpts", "2"])      # --ckpt-at
-    assert sorted(p.name for p in (OUT / ids[2] / "ckpt").iterdir()) == ["sharded", "sharded-step0000003"]
+    assert sorted(p.name for p in (OUT / ids[2] / "ckpt").iterdir()) == ["sharded", "sharded-step0000003", "step.json"]
     run(base + ["--run-id", ids[2], "--gpus", "2"])
     f1 = torch.load(OUT / ids[0] / "final.pt", weights_only=False)
     fa = torch.load(OUT / ids[1] / "final.pt", weights_only=False)

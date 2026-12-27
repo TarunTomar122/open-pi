@@ -74,7 +74,7 @@ class Table:
     """What the launcher uses of modal.Dict: values are copies, and put(skip_if_exists) says whether it wrote."""
 
     def __init__(self):
-        self.d, self.lock, self.down = {}, threading.Lock(), False
+        self.d, self.lock, self.down, self.mute = {}, threading.Lock(), False, False
 
     def put(self, key, value, *, skip_if_exists=False):
         if self.down:
@@ -83,7 +83,7 @@ class Table:
             if skip_if_exists and key in self.d:
                 return False
             self.d[key] = copy.deepcopy(value)
-            return True
+            return not self.mute                             # mute: written, but the answer is lost and the client's second try finds it there
 
     def get(self, key, default=None):
         with self.lock:
@@ -171,6 +171,25 @@ def test_lock_two_writers():
         locks[got.index(True)]._end.set()
 
 
+def test_lock_lost_answer():
+    """The entry is written, but put says no: the entry itself decides, so this attempt has the lock. A keeper that is told of an attempt's own
+    call as the holder does not wait for that call for ever."""
+    table = Table()
+    table.mute = True
+    with quiet():
+        a = K.Lock(table, "run", "fc-a", beat=30)
+        assert a.holder() is None and a.acquire() and a.n == 1 and a.holder() == "fc-a", a.why
+        assert not K.Lock(table, "run", "fc-b", beat=30).acquire()
+        a.release()
+        assert a.holder() is None
+        b = K.Lock(table, "run", None, beat=30)
+        assert b.acquire() and b.holder() == ""              # held, by one without a call id
+        b.release()
+    with folder() as tmp:
+        got, r, notes, clock = go(tmp / "a", [dict(busy="attempt 1 (fc-0) has it", holder="fc-0"), "final"])
+        assert got["done"] and r.started == ["fc-0", "fc-1"] and got["stuck"] == 0 and clock.t > 1_000_000, (got, r.started)
+
+
 def test_lock_stale():
     """A holder without a sign of life for three minutes is dead, and not a second sooner. If it wakes up, it sees that it has lost the
     lock, and writes nothing over the new holder's entry."""
@@ -223,6 +242,13 @@ if mode == "tree":                          # a helper of its own, which holds t
     import subprocess
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", out])
 print("== started", flush=True)
+if mode == "refuse":
+    print("REFUSED: steps=6, not 9; use a new --run-id", file=sys.stderr)
+    print("REFUSED: the same from another GPU", file=sys.stderr)
+    sys.exit(1)
+if mode == "usage":
+    print("usage: train.py [-h]\ntrain.py: error: unrecognized arguments: --nonsense", file=sys.stderr)
+    sys.exit(2)
 for step in range(1, 100000):
     if mode != "silent" or step < 3:
         print(f"step {step:6d} | loss 1.0", flush=True)
@@ -233,6 +259,8 @@ for step in range(1, 100000):
         sys.exit(0)
     if mode == "short" and step == 5:
         sys.exit(3)
+    if mode == "late" and step == 5:
+        sys.exit("REFUSED: not one of the start")
 """
 PARENT = r"""
 import json, sys
@@ -297,6 +325,10 @@ def test_run():
             def broken():
                 raise ConnectionError("no network")
             assert child(tmp, "short", halt=broken)["exit"] == 3
+        # a check of train.py's before its first step; a word like it on the way is an ordinary end
+        assert child(tmp, "refuse") == dict(exit=1, why="", step=None, refused="steps=6, not 9; use a new --run-id")
+        assert child(tmp, "usage")["refused"] == "unrecognized arguments: --nonsense"
+        assert child(tmp, "late") == dict(exit=1, why="", step=5)
         r = child(tmp, "silent", quiet=0.6)
         assert r["exit"] == 0 and "no output for" in r["why"] and r["step"] == 2, r
         with mock.patch.object(K, "BEAT", 0.1):
@@ -319,9 +351,16 @@ def test_run():
 
 
 # ---------- attempt after attempt ----------
+def write_step(out, step):
+    """A checkpoint as train.py leaves it, for a reader without torch."""
+    (out / "ckpt" / "sharded").mkdir(parents=True, exist_ok=True)
+    (out / "ckpt" / "sharded" / "meta.pt").write_text(f"{time.time_ns()}")          # its time and its size change with every save
+    (out / "ckpt" / "step.json").write_text(json.dumps(dict(step=step)))
+
+
 class Runs:
-    """Attempts as a list of what each one does: "save" (a checkpoint, exit 0), "stuck" (exit 1), "lost" (Modal lost the call),
-    "final" (final.pt), dict(...) (given back as it is)."""
+    """Attempts as a list of what each one does: "save" (a checkpoint of a higher step, exit 0), "same" (the last step saved once more, then an
+    error), "stuck" (exit 1), "lost" (Modal lost the call), "final" (final.pt), dict(...) (given back as it is)."""
 
     def __init__(self, out, plan):
         self.out, self.plan, self.started, self.waits = out, list(plan), [], 0
@@ -339,33 +378,65 @@ class Runs:
         what = self.plan.pop(0)
         if isinstance(what, dict):
             return what
-        if what in ("save", "final"):
-            (self.out / "ckpt" / "sharded" / "meta.pt").write_text("x" * (len(self.started) + 1))
+        if what in ("save", "final", "same"):
+            write_step(self.out, max(K.saved(self.out), 0) + (what != "same"))
         if what == "final":
             (self.out / "final.pt").write_text("weights")
             (self.out / "results.json").write_text('{"step": 750000}')
-        return dict(error="lost") if what == "lost" else dict(exit=int(what == "stuck"), why="")
+        return dict(error="lost") if what == "lost" else dict(exit=int(what in ("stuck", "same")), why="")
 
 
 def go(out, plan, **kw):
     r, notes, clock = Runs(out, plan), [], Clock()
     with quiet():
-        got = K.respawn(r.start, r.wait, lambda: K.finished(out, 750_000), lambda: K.saved(out), note=notes.append,
-                        **{"clock": clock, "sleep": clock.sleep, **kw})
+        got = K.respawn(r.start, r.wait, lambda: K.finished(out, 750_000), lambda: K.saved(out),
+                        **{"note": notes.append, "clock": clock, "sleep": clock.sleep, **kw})
     return got, r, notes, clock
+
+
+def test_saved():
+    """The checkpoint's step, from the file beside it: -1 without a checkpoint, 0 for one from before that file."""
+    with folder() as tmp:
+        assert K.saved(tmp) == -1
+        (tmp / "ckpt").mkdir()
+        (tmp / "ckpt" / "latest.pt").write_text("")
+        assert K.saved(tmp) == 0
+        write_step(tmp, 41)
+        assert K.saved(tmp) == 41
 
 
 def test_respawn():
     """It goes on until final.pt is there, whatever the attempts say: an exit code of 0 without final.pt is not the end, and an error after a
-    save is not either. Three attempts in a row without a new checkpoint are."""
+    save is not either. Three attempts in a row that do not bring the checkpoint to a higher step are, also when each of them saves; and so
+    are 60 in all. The count goes on under the next keeper."""
     with folder() as tmp:
-        got, r, notes, _ = go(tmp / "a", ["save", "save", "stuck", "lost", "save", "stuck", "final"])
-        assert got == dict(done=True, why="final.pt is there", attempts=7, hand_over=False) and len(r.started) == 7, got
+        kept = []
+        got, r, notes, _ = go(tmp / "a", ["save", "save", "stuck", "lost", "save", "stuck", "final"], keep=kept.append)
+        assert got == dict(done=True, why="final.pt is there", hand_over=False, attempts=7, stuck=0, step=4) and len(r.started) == 7, got
         assert notes == [x for c in r.started for x in (c, None)]             # what is under way, for a keeper that takes over
+        assert kept[0] == dict(attempts=1, stuck=0, step=-1) and kept[1] == dict(attempts=1, stuck=0, step=1) and kept[-1]["attempts"] == 7, kept
         assert go(tmp / "a", [])[0]["attempts"] == 0                          # nothing left to do
         got, r, _, clock = go(tmp / "b", ["save", "stuck", "lost", "stuck", "final"])
-        assert not got["done"] and got["attempts"] == 4 and "3 attempts in a row without a new checkpoint" in got["why"] and not got["hand_over"], got
-        assert clock.t == 1_000_000 + 2 * 60                                  # a pause after each of the first two
+        assert not got["done"] and got["attempts"] == 4 and "3 attempts in a row without a new step in the checkpoint (it is at 1)" in got["why"], got
+        assert not got["hand_over"] and clock.t == 1_000_000 + 2 * 60         # a pause after each of the first two
+        # the last step is trained, and final.pt cannot be written: every attempt saves that step again
+        got, r, _, _ = go(tmp / "same", ["save", *["same"] * 50])
+        assert not got["done"] and got["attempts"] == 4 and got["step"] == 1 and '"exit": 1' in got["why"], got
+        # one step further each time: never stuck, and still not for ever
+        got, r, _, _ = go(tmp / "slow", ["save"] * 100)
+        assert not got["done"] and got["attempts"] == len(r.started) == K.MOST and "60 attempts, the most there may be" in got["why"], got
+        # a new keeper goes on with the count, of all and of those in a row
+        got, r, _, _ = go(tmp / "slow", ["save"] * 100, tally=dict(attempts=58, stuck=0, step=60))
+        assert got["attempts"] == 60 and len(r.started) == 2 and not got["done"], got
+        got, r, _, _ = go(tmp / "b", ["stuck"] * 9, tally=dict(attempts=3, stuck=2, step=1))
+        assert got["attempts"] == 4 and got["stuck"] == 3 and len(r.started) == 1, got
+        assert not go(tmp / "b", ["final"], tally=dict(attempts=4, stuck=3, step=1))[1].started
+        # an attempt that saved before this keeper took over, and fails under it, did bring the checkpoint further
+        got, r, _, _ = go(tmp / "slow", ["stuck", "stuck", "final"], tally=dict(attempts=5, stuck=2, step=K.saved(tmp / "slow") - 1), call="fc-x")
+        assert got["done"] and got["attempts"] == 7 and len(r.started) == 2, got
+        # a refused command is not tried again
+        got, r, _, _ = go(tmp / "d", [dict(exit=78, why="", step=None, refused="steps=6, not 9"), "final"])
+        assert not got["done"] and got["attempts"] == 1 and "refuses this command, and would again: steps=6, not 9" in got["why"], got
         # a shorter run's final.pt is not this run's
         (tmp / "c").mkdir()
         (tmp / "c" / "final.pt").write_text("")
@@ -375,29 +446,67 @@ def test_respawn():
 
 
 def test_respawn_takes_over():
-    """A keeper hands over before its time is up; the next one waits for the attempt under way instead of starting another; an attempt that
-    was refused names the one that runs; a wish to stop starts nothing more."""
+    """A keeper hands over before its time is up; the next one waits for the attempt under way instead of starting another, also when only the lock
+    knows of it; an attempt that found the lock taken names the one that runs, and is no failure; a wish to stop starts nothing more."""
     with folder() as tmp:
-        end = Clock()
-        end.t += 10
-        got, r, notes, _ = go(tmp / "a", ["save"], until=5.0)                 # the time is over while the first one runs
-        assert got["hand_over"] and not got["done"] and r.started == ["fc-0"] and notes == ["fc-0"], (got, notes)
+        got, r, notes, _ = go(tmp / "a", ["save"], until=5.0, clock=lambda: 1.0 if not (tmp / "a" / "on").exists() else 9.0,
+                              note=lambda c: (tmp / "a" / "on").write_text(""))      # the time is over while the first one runs
+        assert got["hand_over"] and not got["done"] and r.started == ["fc-0"], got
+        got, r, *_ = go(tmp / "a", ["save"], until=5.0)                       # or before it starts one
+        assert got["hand_over"] and not r.started, got
         waited = []
-        r2 = Runs(tmp / "a", ["final"])
-        with quiet():
-            got = K.respawn(r2.start, lambda c: waited.append(c) or r2.wait(c), lambda: K.finished(tmp / "a", 1), lambda: K.saved(tmp / "a"), call="fc-0")
-        assert got["done"] and got["attempts"] == 0 and set(waited) == {"fc-0"} and not r2.started, (got, waited)
-        waited = []
-        r3 = Runs(tmp / "b", [dict(refused="attempt 4 has it", holder="fc-9"), "final"])
-        with quiet():
-            got = K.respawn(r3.start, lambda c: waited.append(c) or r3.wait(c), lambda: K.finished(tmp / "b", 1), lambda: K.saved(tmp / "b"),
-                            sleep=lambda s: None)
-        assert got["done"] and r3.started == ["fc-0"] and list(dict.fromkeys(waited)) == ["fc-0", "fc-9"], (got, waited)
+
+        def on(name, plan, **kw):
+            waited.clear()
+            clock, r = Clock(), Runs(tmp / name, plan)
+            with quiet():
+                return K.respawn(r.start, lambda c: waited.append(c) or r.wait(c), lambda: K.finished(tmp / name, 1), lambda: K.saved(tmp / name),
+                                 **{"clock": clock, "sleep": clock.sleep, **kw}), r
+        got, r = on("a", ["final"], call="fc-9")
+        assert got["done"] and got["attempts"] == 0 and set(waited) == {"fc-9"} and not r.started, (got, waited)
+        lock = iter(["fc-9", None, None])                                     # the last keeper died before it could note the call
+        got, r = on("e", [dict(error="lost"), "final"], holder=lambda: next(lock))
+        assert got["done"] and list(dict.fromkeys(waited)) == ["fc-9", "fc-0"] and got["attempts"] == 1, (got, waited)
+        got, r = on("b", [dict(busy="attempt 4 has it", holder="fc-9"), "final"])
+        assert got["done"] and got["stuck"] == 0 and r.started == ["fc-0"] and list(dict.fromkeys(waited)) == ["fc-0", "fc-9"], (got, waited)
         wish = []
         r4 = Runs(tmp / "c", ["save", "save"])
         with quiet():
             got = K.respawn(lambda: wish.append(1) or r4.start(), r4.wait, lambda: False, lambda: K.saved(tmp / "c"), halt=lambda: bool(wish))
         assert not got["done"] and got["why"] == "stopped on request" and got["attempts"] == 1, got
+
+
+def test_dead_holder():
+    """The real lock and the keeper together: containers that die without letting go look alive for three minutes more. The keeper waits for that and
+    starts the next attempt then, so no container starts to be sent away, and only real failures count."""
+    table, clock, BOOT = Table(), Clock(), 30.0
+    with folder() as tmp:
+        ran, plan = {}, ["die", "die", "save", "die", "final"]
+
+        def start():
+            call, what = f"fc-{len(ran) + 1}", plan[len(ran)]
+            clock.t += BOOT
+            lock = K.Lock(table, "run", call, beat=10_000, clock=clock, sleep=clock.sleep)
+            if not lock.acquire():
+                ran[call] = ("busy", dict(busy=lock.why, holder=(lock.last()[1] or {}).get("call")))
+                return call
+            clock.t += 3600.0
+            lock.entry = dict(lock.entry, beat=clock())                      # its last sign of life
+            table.put(f"run#{lock.n}", lock.entry)
+            if what in ("save", "final"):
+                write_step(tmp, len(ran) + 1)
+                if what == "final":
+                    (tmp / "final.pt").write_text("")
+                lock.release()
+            lock._end.set()
+            ran[call] = (what, dict(error="RemoteError: out of memory") if what == "die" else dict(exit=0, why=""))
+            return call
+        with quiet():
+            got = K.respawn(start, lambda c: ran[c][1], lambda: K.finished(tmp, 1), lambda: K.saved(tmp), clock=clock, sleep=clock.sleep,
+                            holder=K.Lock(table, "run", None, clock=clock).holder)
+        assert got["done"] and got["attempts"] == 5 and [w for w, _ in ran.values()] == plan, (got, ran)
+        took = clock.t - 1_000_000 - 5 * (3600 + BOOT)
+        assert 3 * K.STALE <= took <= 3 * (K.STALE + K.BEAT), took            # three minutes for each of the dead, not more
 
 
 # ---------- the data ----------
@@ -430,6 +539,21 @@ def test_copy_local():
                 raise AssertionError("an empty copy was taken")
             except RuntimeError as e:
                 assert "bytes copied of" in str(e), e
+        done = []
+
+        def slow(src, dst):
+            time.sleep(0.05)
+            done.append(shutil.copyfile(src, dst))
+        for i in range(60):
+            (vol / "index" / f"x{i}").write_bytes(b"x")
+        with quiet(), mock.patch.object(K.shutil, "copy2", slow), mock.patch.object(K, "BEAT", 0.05):
+            try:                                                             # a wish to stop in the middle: the files under way, and no more
+                K.copy_local(links, root, tmp / "disk1", threads=2, halt=lambda: len(done) > 3)
+                raise AssertionError("the copy went on")
+            except K.Halted:
+                assert 3 < len(done) < 20, len(done)
+        for i in range(60):
+            (vol / "index" / f"x{i}").unlink()
         assert os.path.realpath(links[0]) == os.path.realpath(vol / "droid")
         with quiet():
             assert K.copy_local(links, root, tmp / "disk", threads=4) == 1000 + 2 + 10 + 10
@@ -606,8 +730,9 @@ def test_launch_command():
 
 
 def test_attempt():
-    """One attempt: the lock, the caches, train.py with the time that is left, everything committed before the lock is let go; a refused one
-    names the holder and starts nothing; an error comes back as a dict."""
+    """One attempt: the lock, the caches, train.py with the time that is left, everything committed before the lock is let go; one that finds the lock
+    taken names the holder and starts nothing; an error comes back as a dict; a wish to stop counts before and during the copy too; a mix cache
+    that had to be built is kept."""
     with launcher() as (L, m), folder() as tmp:
         L.HOME, L.Pf.WORK, L.Pf.LAUNCH_CACHE = str(tmp / "runs"), str(tmp / "work"), str(tmp / "cache")
         (tmp / "cache").mkdir()
@@ -621,17 +746,21 @@ def test_attempt():
             seen.append(dict(cmd=cmd, env=env, cwd=cwd, halt=halt()))
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text("step      7 | loss\n")
+            (tmp / "work" / "mix-cache" / "train-2.mix").write_text("built here")
+            (tmp / "work" / "mix-cache" / "train-3.mix.tmp9").write_text("not whole")
             every()
             (out / "final.pt").write_text("w")
             return dict(exit=0, why="", step=7)
         copied = []
-        with quiet(), mock.patch.object(L.K, "run", run), mock.patch.object(L.K, "copy_local", lambda *a: copied.append(a)):
+        with quiet(), mock.patch.object(L.K, "run", run), mock.patch.object(L.K, "copy_local", lambda *a, **kw: copied.append(a)):
             r = L.app.functions["train_remote"]("r", "none", 5, 8, 23.0, "local", "")
         assert r["exit"] == 0 and r["final"] is True and r["attempt"] == 1, r
         got = _flags(seen[0]["cmd"][2:])
         assert 22.9 < float(got["--max-hours"]) <= 23.0 and got["--steps"] == "5" and seen[0]["cwd"] == L.REPO and seen[0]["halt"] is False
         assert (tmp / "work" / "mix-cache" / "train-1.mix").exists() and seen[0]["env"]["OPI_V2_MIX_CACHE"] == str(tmp / "work" / "mix-cache")
         assert copied and copied[0][0] == ["a link"]
+        assert seen[0]["env"]["TORCH_ELASTIC_SHUTDOWN_TIMEOUT"] == "1500" and L.K.GRACE > 1500
+        assert sorted(p.name for p in (tmp / "cache").iterdir()) == ["train-1.mix", "train-2.mix"] and (tmp / "cache" / "train-2.mix").read_text() == "built here"
         assert steps == [("commit", True)] * 2 and L.table.get("r#1")["done"]                   # both while it held the lock
         assert (out / "log" / "attempt-0001.log").read_text() == "step      7 | loss\n"
         with quiet(), mock.patch.object(L.K, "run", run):
@@ -640,7 +769,7 @@ def test_attempt():
             held = L.K.Lock(L.table, "r", "fc-other", beat=30)
             assert held.acquire()
             r = L.app.functions["train_b200"]("r", "none", 5, 8, 23.0, "volume", "")
-            assert r["holder"] == "fc-other" and "has it" in r["refused"] and len(seen) == 1, r
+            assert r["holder"] == "fc-other" and "has it" in r["busy"] and "refused" not in r and len(seen) == 1, r
             held.release()
             # an error, with the time limit's name: not a run that goes on
             (out / "final.pt").unlink()
@@ -650,11 +779,26 @@ def test_attempt():
             with mock.patch.object(L.K, "run", broken), contextlib.redirect_stderr(io.StringIO()):
                 r = L.app.functions["train_remote"]("r", "none", 5, 8, 23.0, "volume", "")
             assert r == dict(error="TimeoutError: a read took too long") and L.K.Lock(L.table, "r", None).last()[1]["done"], r
+            # a wish to stop: before anything, while the stores are copied, and between the copy and the training
+            began, wish = len(seen), lambda *a, **kw: L.table.put("r halt", True)
+
+            def copying(*a, halt, **kw):
+                wish()
+                assert halt()
+                raise L.K.Halted("asked to stop during the copy")
+            for when, copy_ in (("during the copy", copying), ("before the training", wish), ("before the start", None)):
+                if copy_ is not None:
+                    L.table.put("r halt", False)
+                with mock.patch.object(L.K, "copy_local", copy_):
+                    r = L.app.functions["train_remote"]("r", "none", 5, 8, 23.0, "local", "")
+                assert r["exit"] is None and r["why"] == f"asked to stop {when}" and L.K.Lock(L.table, "r", None).holder() is None, (when, r)
+            assert len(seen) == began
 
 
 def test_keeper():
     """The keeper starts attempts on the GPUs asked for until final.pt is there; it refuses a second keeper, and a run that could not start; near
-    its own end it starts the next keeper with the same arguments; launch, halt and status do what they say."""
+    its own end it starts the next keeper with the same arguments, and the count of the attempts goes on; a refused command ends it; launch
+    takes only the arguments the run has, unless --change is there; halt and status do what they say."""
     with launcher() as (L, m), folder() as tmp:
         L.HOME, L.Pf.RUNS, L.Pf.LAUNCH_CACHE = str(tmp / "runs" / "v2-train"), str(tmp / "runs"), str(tmp / "cache")
         out, F = tmp / "runs" / "v2-train" / "r", L.app.functions
@@ -682,17 +826,41 @@ def test_keeper():
         def wait(call):
             what = plan.pop(0)
             if what in ("save", "final"):
-                (out / "ckpt" / "sharded").mkdir(parents=True, exist_ok=True)
-                (out / "ckpt" / "sharded" / "meta.pt").write_text("x" * (len(plan) + 1))
+                write_step(out, max(K.saved(out), 0) + 1)
             if what == "final":
                 (out / "final.pt").write_text("")
-            return None if what is None else dict(exit=0, why="")
+            return what if what is None or isinstance(what, dict) else dict(exit=int(what == "stuck"), why="")
         with quiet(), mock.patch.object(L, "wait", wait), mock.patch.object(L.K.time, "sleep", lambda s: None):
             plan[:] = [None, "save", None, "final"]
             r = keeper(*args)
             assert r["done"] and r["attempts"] == 2, r
             assert spawned == [("train_remote", "H100:8", ("r", "a/final.pt", 5, 8, 23.0, "local", ""))] * 2, spawned
             assert L.table.get("r call") is None and L.table.get("r keeper#2")["done"]
+            assert L.table.get("r tally")["attempts"] == 2 and L.table.get("r args") == dict(zip(L.ARGS, args[1:])), L.table.d
+            # the count survives a change of keeper, and a refused command is not tried again
+            (out / "final.pt").unlink()
+            spawned.clear()
+            plan[:] = ["stuck", "stuck", None]
+            real = L.K.respawn
+            t = [0.0]
+
+            def tick():                                                                   # its time is over once the third attempt runs
+                t[0] = 1e12 if len(spawned) == 3 else 0.0
+                return t[0]
+            with mock.patch.object(L.K, "respawn", lambda *a, **k: real(*a, **{**k, "until": 1.0, "clock": tick, "sleep": lambda s: None})):
+                assert keeper(*args)["hand_over"] and len(spawned) == 3
+            assert L.table.get("r tally") == dict(attempts=5, stuck=2, step=2), L.table.get("r tally")
+            plan[:] = ["stuck"]                                                           # the third in a row: the end, with no pause
+            r = keeper(*args)
+            assert r["attempts"] == 5 and r["stuck"] == 3 and "3 attempts in a row" in r["why"] and len(spawned) == 3, r
+            L.table.put("r tally", None)
+            plan[:] = [dict(exit=1, why="", step=None, refused="steps=5, not 6")]
+            r = keeper(*args)
+            assert not r["done"] and "steps=5, not 6" in r["why"] and len(spawned) == 4 and not plan, r
+            keeper.spawned.clear()
+            spawned.clear()
+            plan[:] = ["final"]
+            assert keeper(*args)["done"]
             (out / "final.pt").unlink()
             spawned.clear()
             plan[:] = ["final"]
@@ -701,8 +869,7 @@ def test_keeper():
             (out / "final.pt").unlink()
             spawned.clear()
             plan[:] = [None]
-            real = L.K.respawn
-            with mock.patch.object(L.K, "respawn", lambda *a, **k: real(*a, **{**k, "until": 0.0})):
+            with mock.patch.object(L.K, "respawn", lambda *a, **k: real(*a, **{**k, "until": 1.0, "clock": lambda: 9.0 * len(spawned)})):
                 r = keeper(*args)
             assert r["hand_over"] and keeper.spawned == [args] and L.table.get("r call") == "fc-1", (r, keeper.spawned)
             plan[:] = ["final"]
@@ -718,7 +885,8 @@ def test_keeper():
             except SystemExit as e:
                 assert "has a keeper already (fc-other)" in str(e), e
             held.release()
-            for bad in (dict(), dict(init="a", max_hours=24.0), dict(init="a", max_hours=0.0), dict(init="a", data="x")):
+            for bad in (dict(), dict(init="a", max_hours=24.0), dict(init="a", max_hours=0.0), dict(init="a", data="x"),
+                        *(dict(init="a", extra=x) for x in ("--log-every 5 --stop-at 9", "--stop-at=9", "--stop 9", "--steps 9", "--max-hours 1"))):
                 try:
                     L.launch(run_id="r", **bad)
                     raise AssertionError(f"launch took {bad}")
@@ -732,18 +900,35 @@ def test_keeper():
             keeper.spawned.clear()
             L.launch(init="a/final.pt", run_id="r", steps=5)
             assert L.table.get("r halt") is False and keeper.spawned == [args], keeper.spawned
+            assert L.table.get("r tally") is None                                          # a launch counts from nothing
+            for new, said_ in ((dict(steps=6), "--steps was 5, now 6"), (dict(steps=5, gpus=4), "--gpus was 8, now 4"),
+                               (dict(steps=5, extra="--seed 1"), "--extra was '', now '--seed 1'"), (dict(steps=5, max_hours=22.0), "--max-hours was 23.0")):
+                try:
+                    L.launch(init="a/final.pt", run_id="r", **new)
+                    raise AssertionError(f"launch took {new}")
+                except SystemExit as e:
+                    assert said_ in str(e) and "--change" in str(e), e
+            assert keeper.spawned == [args] and L.table.get("r args")["steps"] == 5
+            L.launch(init="a/final.pt", run_id="r", steps=6, change=True)
+            assert keeper.spawned[-1][2] == 6 and L.table.get("r args")["steps"] == 6
+            L.launch(init="b", run_id="other", extra="--ckpt-every-min 3")                 # another run has its own
         said = io.StringIO()
         L.runs_vol.iterdir = lambda path, recursive: iter([types.SimpleNamespace(path=path + "/x", size=94e9, mtime=0)])
         with contextlib.redirect_stdout(said):
             L.status(run_id="r")
-        assert "asked to stop: no" in said.getvalue() and "94.0 GB" in said.getvalue(), said.getvalue()
+        assert "asked to stop: no" in said.getvalue() and "94.0 GB" in said.getvalue() and '"steps": 6' in said.getvalue(), said.getvalue()
         # what Modal says of a call
         E = m.exception
         say = lambda x: types.SimpleNamespace(from_id=lambda c: types.SimpleNamespace(get=lambda timeout: (_ for _ in ()).throw(x)))
-        for x, want in ((TimeoutError(), None), (E.FunctionTimeoutError("24 h"), dict(error="FunctionTimeoutError: 24 h")),
-                        (ValueError("gone"), dict(error="ValueError: gone"))):
+        named = lambda name, *base: type(name, base or (Exception,), {})
+        gone = [named("ServiceError")("unavailable"), named("ConnectionError")("no route"), named("StreamTerminatedError")("reset"), ConnectionResetError("reset"),
+                named("RetryTimeoutError", named("TimeoutError"))("tried for long")]
+        for x, want in ((TimeoutError(), None), (E.FunctionTimeoutError("24 h"), dict(error="FunctionTimeoutError: 24 h")), *((x, None) for x in gone),
+                        (named("RemoteError")("out of memory"), dict(error="RemoteError: out of memory")), (named("InternalFailure")("x"), dict(error="InternalFailure: x")),
+                        (named("NotFoundError")("x"), dict(error="NotFoundError: x")), (ValueError("gone"), dict(error="ValueError: gone"))):
             m.FunctionCall = say(x)
-            assert L.wait("fc-1", 0.01) == want, x
+            with quiet():
+                assert L.wait("fc-1", 0.01) == want, x
 
 
 def test_whole_run():
@@ -793,7 +978,7 @@ def whole_run(gpus):
         assert got["done"] and got["attempts"] == 3, (got, how, said.getvalue()[-3000:])
         assert [h["exit"] for h in how] == [0, int(gpus > 1), 0] and [h["final"] for h in how] == [False, False, True], how
         assert how[0]["step"] == 3 and how[1]["why"] == "signal 2" and 5 <= how[1]["step"] < 12 and how[2]["step"] == 12, how
-        assert len({h["saved"] for h in how} - {None}) == 3 and table.get("keep-run#3")["done"], how
+        assert [h["saved"] for h in how] == [h["step"] for h in how] and table.get("keep-run#3")["done"], how      # ckpt/step.json
         T2.run(cmd(ids[1])[3:])
         a, b = (torch.load(T2.OUT / r / "final.pt", map_location="cpu", weights_only=False) for r in ids)
         assert all(torch.equal(a["model"][k], b["model"][k]) for k in b["model"]) and all(torch.equal(a["ema"][k], b["ema"][k]) for k in b["ema"])
@@ -803,8 +988,39 @@ def whole_run(gpus):
     return [(h["exit"], h["why"], h["step"]) for h in how]
 
 
-TESTS = [test_lock, test_lock_two_writers, test_lock_stale, test_lock_same_call, test_signals_forwarded, test_run, test_respawn,
-         test_respawn_takes_over, test_copy_local, test_launcher_settings, test_launch_command, test_attempt, test_keeper, test_whole_run]
+def test_failure_after_the_last_step():
+    """The real train.py under the real keeper, when every step is trained and final.pt cannot be written: each attempt resumes at the last step, trains
+    nothing, saves that step again and fails. The keeper gives up after three of those. A resume that train.py refuses ends it at once."""
+    import test_v2 as T2
+    rid, n, results = "keep-no-final", [0], {}
+    T2._fresh(rid)
+    T2.smoke_data.make_root(T2.DATA)
+    out = T2.OUT / rid
+    code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport train as T\nreal = T.save_checkpoint\n"
+            "def save(path, x):\n    if path.name == 'final.pt':\n        raise OSError(28, 'No space left on device')\n    return real(path, x)\n"
+            "T.save_checkpoint = save\nT.main(sys.argv[2:])\n")
+    with folder() as tmp, quiet(), mock.patch.object(K, "BEAT", 0.05):
+        (tmp / "go.py").write_text(code)
+        steps = [4]
+
+        def start():
+            n[0] += 1
+            results[f"fc-{n[0]}"] = K.run([sys.executable, "-u", tmp / "go.py", HERE, "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", T2.LM, "--steps", steps[0],
+                                           "--val-every", "0", "--log-every", "1", "--run-id", rid], T2.ENV, T2.V.REPO, tmp / "log", poll=0.02)
+            return f"fc-{n[0]}"
+        go_ = lambda: K.respawn(start, results.get, lambda: K.finished(out, steps[0]), lambda: K.saved(out), pause=0.0)
+        got = go_()
+        log = (tmp / "log").read_text()
+        assert not got["done"] and got["attempts"] == 4 and got["step"] == 4 and "No space left" in log, (got, log[-3000:])
+        assert [(r["exit"], r["step"]) for r in results.values()] == [(1, 4), (1, None), (1, None), (1, None)], results
+        steps[0] = 6
+        got = go_()
+        assert not got["done"] and got["attempts"] == 1 and "steps=4, not 6" in got["why"] and results["fc-5"]["exit"] == 78, (got, results["fc-5"])
+
+
+TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_signals_forwarded, test_run, test_saved,
+         test_respawn, test_respawn_takes_over, test_dead_holder, test_copy_local, test_launcher_settings, test_launch_command, test_attempt, test_keeper,
+         test_failure_after_the_last_step, test_whole_run]
 
 
 def main():

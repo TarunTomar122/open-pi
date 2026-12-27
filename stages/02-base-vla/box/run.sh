@@ -255,7 +255,7 @@ train_to() {
     ( while sleep $((BACKUP_MIN * 60)); do backup "$run" || note "backup failed; the next one retries"; done ) &
     BPID=$!
     local mb="$MB" attempt start trc=1
-    local more=(); [ -f "$out/results.json" ] && more=(--allow-resume-changes)      # finished at a smaller N: a larger --steps is meant
+    local more=(); [ -f "$out/results.json" ] && more=(--allow-more-steps)      # finished at a smaller N: a larger --steps is meant, and nothing else
     for attempt in 1 2 3; do
         local mbarg=(); [ "$MODE" = smoke ] || mbarg=(--micro-batch "$mb")
         note "train $run to step $steps, attempt $attempt, micro-batch ${mb:-smoke}"
