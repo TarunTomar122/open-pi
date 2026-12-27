@@ -2042,7 +2042,7 @@ def _v2_loader_run(extra, run_id, gpus=1, **more_env):
 def test_cooldown_run():
     """train.py --recipe v2 with the v2 loader: the cool-down's mix and its lower rates begin at the same
     step; the steps before it are those of a run without one, and a run stopped inside the phase and
-    resumed there gives the same losses. DROID has reasoning labels here, so the cool-down's reasoning share
+    resumed there gives the same losses. Fractal has reasoning labels here, so the cool-down's reasoning share
     shows in the mix and the views run through training. Without --cooldown-frac the recipe takes the last 12%."""
     import train as T
     a = T.parse_args(["--stage", "2b", "--recipe", "v2"])
@@ -2075,13 +2075,13 @@ def test_cooldown_run():
     import pyarrow.parquet as pq
     import test_v2_fixes as TF
     tmp = Path(tempfile.mkdtemp(prefix="opi-coolreason-"))
-    lab = tmp / "droid" / "label-off"
+    lab = tmp / "fractal" / "label-off"
     lab.mkdir(parents=True)
     texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
     pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]).replace_schema_metadata({b"open-pi request": b"test"}),
                    lab / "reasoning.parquet")
     run_ = lambda extra, rid: _v2_loader_run(extra, rid, OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
-                                              OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
+                                              OPI_V2_MIX="fractal=0.8,bridge=0.1,droid=0.05,so100_v1=0.05")
     none = run_(base + ["--cooldown-frac", "0"], ids[0])
     cool = base + ["--cooldown-frac", "0.5"]
     out = run_(cool + ["--workers", "1"], ids[1])          # with data workers, which the switch replaces
@@ -2089,7 +2089,7 @@ def test_cooldown_run():
     again = run_(cool, ids[2])
     shutil.rmtree(tmp, ignore_errors=True)
     share = [float(x) for x in re.findall(r"([\d.]+)% of draws on reasoning samples", out)]
-    assert max(share) > min(x for x in share if x > 0) > 10 and "droid+reason" in out, share
+    assert max(share) > min(x for x in share if x > 0) > 10 and "fractal+reason" in out, share
     assert "== cool-down" not in none
     for o in (out, first, again):
         assert o.count("== cool-down from step 3 of 6") == 1 and "wrist dropout 0.05" in o, o[-3000:]
@@ -2395,22 +2395,22 @@ def test_label_files_refused():
     import test_v2_fixes as TF
     tmp = Path(tempfile.mkdtemp(prefix="opi-labelfiles-"))
     try:
-        lab = tmp / "droid" / "label-off" / "reasoning.parquet"
+        lab = tmp / "fractal" / "label-off" / "reasoning.parquet"
         lab.parent.mkdir(parents=True)
         texts = ["Pick up the red block.", "Put the cup on the plate."]                   # smoke_data.make_v2_root's
         rows = [r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]
         pq.write_table(pa.Table.from_pylist(rows).replace_schema_metadata({b"open-pi request": b"test"}), lab)
         env = dict(OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
-                   OPI_V2_MIX="droid=0.8,bridge=0.1,fractal=0.05,so100_v1=0.05")
+                   OPI_V2_MIX="fractal=0.8,bridge=0.1,droid=0.05,so100_v1=0.05")
         _fresh("v2lab")
         cmd = ["--steps", "4", "--val-every", "0"]
         _v2_loader_run(cmd + ["--stop-at", "2"], "v2lab", **env)
         kept = torch.load(OUT / "v2lab" / "ckpt" / "latest.pt", weights_only=False)["args"]["label_files"]
-        assert list(kept) == ["droid"] and len(kept["droid"]) == 16, kept
+        assert list(kept) == ["fractal"] and len(kept["fractal"]) == 16, kept
         same = lab.read_bytes()
         pq.write_table(pa.Table.from_pylist([dict(r, motion=r["motion"] + " now") for r in rows]), lab)
         said = _smoke_fail(cmd, "v2lab", **env)
-        assert "other reasoning label files (droid " + kept["droid"] in said and "another robot mix" not in said, said
+        assert "other reasoning label files (fractal " + kept["fractal"] in said and "another robot mix" not in said, said
         lab.write_bytes(same)
         assert "resumed from step 2" in _v2_loader_run(cmd, "v2lab", **env)
     finally:
@@ -4096,13 +4096,13 @@ def test_mismatched_everywhere():
     try:
         ep = pq.read_table(DATA / "datasets" / "bridge_jpeg" / "meta" / "episode_table.parquet").to_pylist()
         ep = [r for r in ep if r["split"] == "train" and r["has_instruction"]][:4]
-        droid = [r for r in pq.read_table(DATA / "datasets" / "v2" / "droid" / "meta" / "episodes.parquet").to_pylist() if r["split"] == "train"]
-        files = dict(bridge=tmp / "bridge.parquet", droid=tmp / "droid" / "label-off" / "reasoning.parquet")
-        files["droid"].parent.mkdir(parents=True)
+        fractal = [r for r in pq.read_table(DATA / "datasets" / "v2" / "fractal" / "meta" / "episodes.parquet").to_pylist() if r["split"] == "train"]
+        files = dict(bridge=tmp / "bridge.parquet", fractal=tmp / "fractal" / "label-off" / "reasoning.parquet")
+        files["fractal"].parent.mkdir(parents=True)
 
-        def label(bad_bridge, bad_droid, marked=True):
+        def label(bad_bridge, bad_fractal, marked=True):
             for name, eps, bad in (("bridge", [(r["episode_index"], r["length"], r["instruction"]) for r in ep], bad_bridge),
-                                   ("droid", [(r["episode"], r["n_rows"], r["instruction"]) for r in droid], bad_droid)):
+                                   ("fractal", [(r["episode"], r["n_rows"], r["instruction"]) for r in fractal], bad_fractal)):
                 rows = [dict(r, instruction_matches_video=e not in bad) for e, n, text in eps for r in TF.reason_rows({e: n}, 1, 2, text)]
                 pq.write_table(pa.Table.from_pylist(rows).replace_schema_metadata({b"open-pi request": b"test"} if marked else None), files[name])
 
@@ -4115,9 +4115,9 @@ def test_mismatched_everywhere():
         label((), ())
         whole = {k: mix(k) for k in (0, 1)}
         assert "does not match" not in whole[1][1]
-        b, d = ep[1], droid[0]
+        b, d = ep[1], fractal[0]
         label((b["episode_index"],), (d["episode"],))
-        gone = dict(bridge=(b["episode_index"], b["length"]), droid=(d["episode"], d["n_rows"]))
+        gone = dict(bridge=(b["episode_index"], b["length"]), fractal=(d["episode"], d["n_rows"]))
         for k in (0, 1):
             (m, said, name), (m0, _, name0) = mix(k), whole[k]
             assert name != name0 and m.contents()["hash"] != m0.contents()["hash"]
@@ -4131,11 +4131,11 @@ def test_mismatched_everywhere():
             for n, (e, rows) in gone.items():
                 assert f"{n} (train): 1 episodes ({rows:,} frames) left out, their instruction does not match" in said, said
         assert "bridge (val): 0 episodes (0 frames) left out" in mix(0, "val")[1]
-        # DROID's labels of an older request give no reasoning, and the episode whose instruction does not fit stays out
+        # Fractal's labels of an older request give no reasoning, and the episode whose instruction does not fit stays out
         label((b["episode_index"],), (d["episode"],), marked=False)
         m, said, _ = mix(1)
-        assert "droid+reason" not in m.names and "bridge+reason" in m.names and "WARNING no labels for droid" in said and "older request" in said, m.names
-        assert d["episode"] not in np.asarray(m.sets[m.names.index("droid")].f.ep)
+        assert "fractal+reason" not in m.names and "bridge+reason" in m.names and "WARNING no labels for fractal" in said and "older request" in said, m.names
+        assert d["episode"] not in np.asarray(m.sets[m.names.index("fractal")].f.ep)
         label((b["episode_index"],), (d["episode"],))
         # an episode that ends before its task is done keeps its rows and its policy targets, and gives no value data
         t = pq.read_table(files["bridge"]).to_pylist()
@@ -4165,8 +4165,8 @@ def test_mismatched_everywhere():
             m = mix(k)[0]
             assert set(m.names) == set(want[k]) and all(np.array_equal(s.f.ep, want[k][n]) for n, s in zip(m.names, m.sets))
         name = mix(1)[2]
-        files["droid"].with_name("mismatched.json").unlink()
-        assert mix(1)[2] != name and d["episode"] in np.asarray(mix(0)[0].sets[mix(0)[0].names.index("droid")].f.ep)
+        files["fractal"].with_name("mismatched.json").unlink()
+        assert mix(1)[2] != name and d["episode"] in np.asarray(mix(0)[0].sets[mix(0)[0].names.index("fractal")].f.ep)
     finally:
         for k, v in old.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
@@ -8154,13 +8154,13 @@ def test_turn_boost_run():
     for r in ids:
         _fresh(r)
     tmp = Path(tempfile.mkdtemp(prefix="opi-turnreason-"))
-    lab = tmp / "droid" / "label-off"
+    lab = tmp / "fractal" / "label-off"
     lab.mkdir(parents=True)
     texts = ["Pick up the red block.", "Put the cup on the plate."]                       # smoke_data.make_v2_root's
     pq.write_table(pa.Table.from_pylist([r for k in range(5) for r in TF.reason_rows({k: 30}, 1, 2, texts[k % 2])]).replace_schema_metadata({b"open-pi request": b"test"}),
                    lab / "reasoning.parquet")
     run_ = lambda extra, rid: _v2_loader_run(extra, rid, OPI_V2_REASON_DIR=str(tmp), OPI_V2_REASON_SHARE="0.4",
-                                              OPI_V2_MIX="droid=0.4,bridge=0.1,fractal=0.1,so100_v1=0.4")
+                                              OPI_V2_MIX="fractal=0.4,bridge=0.1,droid=0.1,so100_v1=0.4")
     base = ["--steps", "4", "--val-every", "2", "--cooldown-frac", "0.25", "--turn-deg", "2"]             # the smoke SO-100s turn by 2
     try:
         off = run_(base, ids[0])
@@ -8171,7 +8171,7 @@ def test_turn_boost_run():
         shutil.rmtree(tmp, ignore_errors=True)
     line = lambda o: next(x for x in o.splitlines() if x.startswith("wrist turns over 2 degrees"))
     assert "off" in line(off) and "->" not in line(off) and "boost 3)" in line(out) and "->" in line(out), (line(off), line(out))
-    assert all(f"{n} " in line(out) for n in ("droid", "droid+reason", "bridge", "fractal", "so100_v1")), line(out)
+    assert all(f"{n} " in line(out) for n in ("droid", "fractal+reason", "bridge", "fractal", "so100_v1")), line(out)
     assert "weight decay 0.01 on" in out
     a, b, c = (metrics(OUT / "run-page", r) for r in ids)
     assert all(b[k] == c[k] for k in b) and any(a[k] != b[k] for k in b)

@@ -45,7 +45,6 @@ VAL_SHARE = 0.02
 # min_s, max_s: the episode's length. YAM episodes run to minutes; on those of 45 to 90 s the labeller's text ran
 # ahead of the frames in the pilots (a task called done half way), so only the shorter ones are taken; yam_abc asks for more rows than it needs because about a third of its chains fail the checks.
 TARGET_ROWS = {
-    "droid": dict(rows=600_000, min_s=4.0, max_s=40.0, by="random"),
     "fractal": dict(rows=600_000, min_s=3.0, max_s=40.0, by="instruction"),
     "so100_v1": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
     "so100_v2": dict(rows=170_000, min_s=3.0, max_s=60.0, by="set"),
@@ -145,7 +144,9 @@ def flagged(source: str, root: Path) -> dict[int, str]:
 
 
 def cmd_plan(a):
-    from reason_ends import NEW_ONLY
+    from reason_ends import NEW_ONLY, NO_REASONING
+    if bad := [f"{s}: {NO_REASONING[s]}" for s in a.sources.split(",") if s in NO_REASONING]:
+        raise SystemExit("nothing planned. " + "; ".join(bad))
     for s in a.sources.split(","):
         want, out = TARGET_ROWS[s], more_root(a.root) / "plans" / f"{s}.json"
         p = first_labels(s, a.root)

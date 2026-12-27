@@ -201,14 +201,16 @@ COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
 # 25 Dec, with the second round of labels (stages/00-set-the-table/data/reason_more.py): the community SO-100 sets and
 # YAM joined. WidowX, Franka and Google keep their ratio to each other (35 : 35 : 20), and SO-100/101 and YAM get as much
 # as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
-# draws. That part is 27 to 33% at REASON_SHARE; $OPI_V2_REASON_SHARE=0.19 with $OPI_V2_REASON_SHARE_COOLDOWN=0.24 makes it
-# 23 to 26% (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
-REASON_MIX = {"bridge": 0.27,
-              "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
-              "fractal": 0.154,
-              "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
-              "yam_abc": 0.153}                                      # 15.3; yam_molmoact gives none (reason_ends.NO_REASONING)
-REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
+# draws. Since DROID left (below) that part is 24 to 34% at REASON_SHARE, and 5% for Franka; $OPI_V2_REASON_SHARE=0.15 with
+# $OPI_V2_REASON_SHARE_COOLDOWN=0.19 makes it 22 to 26% (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+# 27 Dec: DROID gives none any more (reason_ends.NO_REASONING, as yam_molmoact). The other sources keep their ratio to each other; the
+# rest of the Franka family has too few labelled rows to take its place.
+REASON_MIX = {"bridge": 0.334,
+              "hydra": 0.027, "fmb": 0.047, "molmoact_household": 0.015, "molmoact_tabletop": 0.006,                     # 9.5
+              "fractal": 0.191,
+              "so100_v1": 0.038, "so100_v2": 0.038, "so100_v3": 0.109, "armnetbench": 0.005,                             # 19.0
+              "yam_abc": 0.190}
+REASON_ROBOT = {"bridge": "widowx", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
                 "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",
                 "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam"}
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35

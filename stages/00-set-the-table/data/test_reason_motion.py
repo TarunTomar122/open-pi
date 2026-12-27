@@ -565,6 +565,7 @@ def second_round(tmp_path, monkeypatch):
         out.append(dict(chain_id=cid, round=1, raw="{}", reply=y, errors=[], fixes=[], model="m", mode="off"))
     (d / "label-off/replies.jsonl").write_text("".join(json.dumps(x) + "\n" for x in out))
     (d / "label-off/attempts.jsonl").write_text("")
+    monkeypatch.setattr("reason_ends.NO_REASONING", {})
     monkeypatch.setattr("reason_ends.NEW_ONLY", ())                      # as for a source that keeps both rounds
     now = tmp_path / "derived/reason-v2/droid/label-off/reasoning.parquet"
     now.parent.mkdir(parents=True)

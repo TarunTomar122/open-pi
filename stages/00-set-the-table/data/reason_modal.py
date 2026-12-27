@@ -34,10 +34,10 @@ REPO, DATA, ROOT = "/opt/open-pi", "/data", "/opi/data"
 BASE, GATES = f"{DATA}/open-pi-data", f"{DATA}/open-pi-data/v2-gates"        # as v2_gates.py
 IN_VOLUME = {"yam_abc": "derived/yam/yam_abc/stage/datasets/v2/yam_abc", "so100_v3": "datasets/v2/so100_v3",
              "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact"}
-SOURCES = "droid,fractal,so100_v1,so100_v2,so100_v3,yam_abc"
-NO_REASONING = "yam_molmoact"                  # reason_ends.NO_REASONING: only by name, for a pilot
+SOURCES = "fractal,so100_v1,so100_v2,so100_v3,yam_abc"
+NO_REASONING = "droid,yam_molmoact"            # reason_ends.NO_REASONING: only by name, for a pilot
 FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
-NEW_ONLY = "droid,fractal"                    # reason_ends.NEW_ONLY: the sources that `publish` takes from sensors14, and the ones to plan again
+NEW_ONLY = "fractal"                          # reason_ends.NEW_ONLY without NO_REASONING: the sources that `publish` takes from sensors14, and the ones to plan again
 LONG = ("off", "sensors14")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 OLD_RUNS = ("sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from
 CFG = Path.home() / ".config" / "open-pi"

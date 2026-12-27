@@ -64,17 +64,18 @@ def test_long_runs_are_detached(app):
 
 
 def test_sources_of_the_new_run(app):
-    """`publish` takes it for DROID and Fractal alone, so nothing else is labelled under its name."""
+    """`publish` takes it for Fractal alone (DROID gives no reasoning), so nothing else is labelled under its name."""
     scope, *_ = app
     got = []
     scope["label_remote"] = SimpleNamespace(spawn=lambda *a: got.append(a[0]) or SimpleNamespace(object_id="x"), remote=lambda *a: got.append(a[0]) or ("{}", b""))
-    assert tuple(scope["NEW_ONLY"].split(",")) == E.NEW_ONLY
-    for k in (dict(run="sensors14"), dict(run="sensors14", sources="droid"), dict(run="off"), dict(run="d27", sources="yam_abc")):
+    assert scope["NEW_ONLY"].split(",") == [s for s in E.NEW_ONLY if s not in E.NO_REASONING] == ["fractal"]
+    for k in (dict(run="sensors14"), dict(run="sensors14", sources="fractal"), dict(run="off"), dict(run="d27", sources="yam_abc")):
         scope["label"](**k)
-    assert got == ["droid,fractal", "droid", "droid,so100_v1", "yam_abc"]
+    assert got == ["fractal", "fractal", "droid,so100_v1", "yam_abc"]
     for k in ({}, dict(max_chains=3)):
-        with pytest.raises(SystemExit, match="not for so100_v1"):
-            scope["label"](run="sensors14", sources="droid,so100_v1", **k)
+        for other in ("so100_v1", "droid"):
+            with pytest.raises(SystemExit, match=f"not for {other}"):
+                scope["label"](run="sensors14", sources=f"fractal,{other}", **k)
     assert len(got) == 4
 
 

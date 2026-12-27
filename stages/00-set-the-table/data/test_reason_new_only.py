@@ -21,6 +21,8 @@ from test_reason_v2 import make_store
 @pytest.fixture
 def droid(tmp_path, monkeypatch):
     """The old tables: first-round labels of episode 0 (whose instruction does not fit) and 9, and old-request replies in label-off."""
+    monkeypatch.setattr(E, "NO_REASONING", {})                                # DROID as before 27 December, for a source that takes new requests alone
+    monkeypatch.setitem(M.TARGET_ROWS, "droid", dict(rows=600_000, min_s=4.0, max_s=40.0, by="random"))
     make_store(tmp_path)
     more = M.more_root(tmp_path)
     more.mkdir(parents=True)
