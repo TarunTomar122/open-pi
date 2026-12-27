@@ -548,7 +548,7 @@ def clear_points(rows: list[dict], count: collections.Counter | None = None, gri
 # steps). The word is taken out of what a text says of an object. It stays where it is said of the gripper, where it is an act ("empty the cup"), and in the episodes whose
 # instruction empties, pours or scoops something: there it tells how far the task is.
 _EMPT = re.compile(r"\bempty\b", re.I)
-_POURS = re.compile(r"\b(?:empt\w*|pour\w*|dump\w*|drain\w*|fill\w*|refill\w*|scoop\w*|spoon\w*|water)\b", re.I)
+_POURS = re.compile(r"\b(?:empt\w*|pour\w*|dump\w*|drain\w*|fill\w*|refill\w*|scoop\w*)\b", re.I)
 _GRIP = re.compile(r"\b(?:gripper|fingers|jaws|hand|arm)s?\b", re.I)
 _HOLLOW = (r"(?:box|bowl|plate|dish|basket|bin|container|tray|cup|mug|glass|jar|pot|pan|saucepan|sink|drawer|shelf|counter|countertop|table|desk|cupboard|cabinet|fridge|microwave|oven|toaster|"
            r"bag|bucket|case|crate|caddy|rack|holder|stand|chair|sofa|couch|bed|bench|stove|burner|surface|carton|pouch|lunchbox|toolbox|organizer|colander|strainer|can|trash)")

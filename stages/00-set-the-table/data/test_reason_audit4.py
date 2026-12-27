@@ -47,6 +47,8 @@ def test_rows():
     assert E.clear_empty([got]) == [got]
     end = dict(r, memory_out="<memory>\nx.\n<plan>\n</plan>\nmarker: held\nbox: empty</memory>")
     assert E.clear_empty([end])[0]["memory_out"].endswith("marker: held\n</memory>")
+    for ins in ("put the spoon in the box", "put the water bottle in the box"):
+        assert E.clear_empty([dict(r, instruction=ins)])[0]["memory_out"] == got["memory_out"]
     for ins in ("empty the cup into the sink", "pour the water in the bowl", "scoop the rice"):
         assert E.clear_empty([dict(r, instruction=ins)]) == [dict(r, instruction=ins)]
 
