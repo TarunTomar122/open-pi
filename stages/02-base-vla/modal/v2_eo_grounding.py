@@ -28,22 +28,25 @@ vol = modal.Volume.from_name("opi-data", create_if_missing=False, version=2)
 image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("huggingface_hub==2.8.0", "numpy==2.5.5", "pyarrow==26.0.1", "pillow==13.0.0")
          .env({"HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONUNBUFFERED": "1"}))
-for f in ("eo_grounding.py", "imagetext.py", "imagetext_loader.py", "common.py", "fd_lru.py"):
+for f in ("eo_grounding.py", "eo_val_overlap.csv", "imagetext.py", "imagetext_loader.py", "common.py", "fd_lru.py"):
     image = image.add_local_file(LOCAL / f, f"{CODE}/{f}")
 CPUS = 16
 JOB = dict(image=image, cpu=float(CPUS), memory=32768, timeout=60 * 60, single_use_containers=True, max_containers=1)
 
 
 def install(packed: Path, base: Path) -> int:
-    """Copy <packed>/derived/grounding/eo to <base>, the manifest last. Returns the bytes. Refused where a whole set is already."""
+    """Copy <packed>/derived/grounding/eo to <base>, check the copy, and only then add the manifest, which makes it a whole set. Returns the bytes.
+    Refused where a whole set is already."""
     sys.path.insert(0, CODE)
-    from eo_grounding import HOME
+    from eo_grounding import HOME, check
     src, dst = Path(packed) / HOME, Path(base) / HOME
     if (dst / "manifest.json").exists():
         raise FileExistsError(f"{dst} holds a packed set already. Remove that folder first to pack it again")
     shutil.rmtree(dst, ignore_errors=True)              # what a stopped copy left
     files = sorted((p for p in src.rglob("*") if p.is_file()), key=lambda p: (p.name == "manifest.json", p.parent.name == "records", str(p)))
     for p in files:
+        if p.name == "manifest.json":
+            check(base)
         to = dst / p.relative_to(src)
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, to)
@@ -66,7 +69,6 @@ def run(base: Path | None) -> str:
     m = G.pack(tmp / "root", held, workers=CPUS)
     if base is not None:
         print(f"{install(tmp / 'root', base) / 1e9:.2f} GB copied to {Path(base) / G.HOME}", flush=True)
-        G.check(Path(base))
         vol.commit()
     return json.dumps(dict(m, seconds=round(time.time() - t0)), indent=1)
 

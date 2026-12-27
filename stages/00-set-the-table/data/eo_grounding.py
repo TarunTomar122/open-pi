@@ -20,7 +20,8 @@ grid with the questions of imagetext.py, and the pictures are resized to 256 x 2
   points  (qa-points_qa) the set's own question without its "in JSON format", and our "Answer with a point." or "Answer with points."
 
 Left out: Bridge, and with it any overlap with the held-out Bridge box questions of the stage-2a gate; simulators; boxes on the robot itself;
-labels that fit two boxes of a picture; boxes outside the picture, tiny or huge. Kuka and Language Table are held to CAPPED of the records.
+labels that fit two boxes of a picture; boxes outside the picture, tiny or huge; pictures from the validation episodes of run v2's robot stores
+(eo_val_overlap.csv). Kuka and Language Table are held to CAPPED of the records.
 
 The held-out Bridge box pictures (794) are guarded twice: by the name of the source, and by the picture itself, whatever its source is called.
 A record that comes close to one of them stops the pack (HeldoutLeak); nothing is written then.
@@ -29,6 +30,8 @@ from __future__ import annotations
 
 import argparse
 import collections
+import csv
+import functools
 import io
 import json
 import os
@@ -76,7 +79,7 @@ ROBOTS = {
 # (wrong, looked at) boxes per robot, by eye on 27 December 2026, of those that keep_boxes keeps: 49 pictures of a first look, and 54 fresh ones
 # drawn once the filters were fixed (Language Table: 12 fresh ones alone). A robot without a row here gives no boxes.
 BOX_SCORES = {
-    "agibot": (2, 62), "language_table": (1, 34), "fmb": (1, 19), "bc_z": (4, 34), "kuka": (13, 90),
+    "agibot": (2, 62), "language_table": (1, 34), "fmb": (1, 19), "bc_z": (4, 34), "kuka": (13, 89),
     "robomind": (1, 5), "fractal": (4, 18), "bridge": (2, 8), "droid": (8, 26), "furniture_bench": (6, 19),       # over the limit
 }
 MAX_BOX_ERROR = 0.15
@@ -89,6 +92,12 @@ OVERFLOW, TINY, HUGE = 1.02, 0.02, 0.8               # a box past OVERFLOW x the
 SMALL = 0.01                                         # of the picture's area. Kuka and AgiBot, smaller: 7 of 29 wrong, larger: 4 of 41. Not for
                                                      # Language Table, whose blocks are small and were right
 IMAGES_PER_TAR = 10_000
+
+# The rows of the two parts, at REVISION, whose picture comes from a validation episode of run v2's stores: record id, store, episode there. EO-Data
+# names no episodes, so the pictures were compared (27 December 2026) with every frame of these stores, validation and training, at 32 x 32: a row is
+# here if the nearest frame is a validation one, and near. It holds rows that the filters leave out as well. Make it again for another REVISION, or
+# when a store gets other validation episodes.
+VAL_OVERLAP = Path(__file__).with_name("eo_val_overlap.csv")
 
 HELDOUT_IMAGES = 794                                 # the pictures of the gate's held-out Bridge box questions
 NEAR = 4                                             # hash bits (of 63) within which two pictures count as the same one, as in p12_check.py
@@ -169,6 +178,7 @@ def parse_answer_points(answer: str) -> list[tuple[float, float]]:
 # ---------- The filters ----------
 _ITSELF = re.compile(r"grip|robot|\barms?\b|end.?effector|manipulator|claw|finger", re.I)
 _HEDGE = re.compile(r"\s*\((?:possibly|probably|maybe|likely|partially|partly)[^)]*\)|\b(?:possibly|probably|maybe)\b\s*", re.I)
+_KUKA_CABLE = re.compile(r"\b(?:cables?|wires?|wiring|cords?|hoses?)\b")          # most of them are the arm's own
 _VAGUE = re.compile(r"^(?:another|other|various|several|some|multiple|unidentified|unknown)\b")
 _GENERIC = frozenset({"object", "item", "thing", "the", "a", "an", "of", "with", "and"})
 # Language Table: its labels often name a wrong shape. These eight blocks were right, and each is there once.
@@ -203,6 +213,7 @@ def keep_boxes(who: str, boxes, w: int, h: int, why: collections.Counter) -> lis
     for i, (label, (_, x1, y1, x2, y2)) in enumerate(zip(labels, boxes)):
         bad = ("no label" if not label else
                "the robot itself" if _ITSELF.search(label) else
+               "Kuka's cables" if who == "kuka" and _KUKA_CABLE.search(label) else
                "label twice in the picture" if n[label] > 1 else
                "outside the picture" if x1 < 0 or y1 < 0 or x2 > w or y2 > h else
                "corners the wrong way round" if x2 <= x1 or y2 <= y1 else
@@ -243,6 +254,11 @@ def box_turns(source: str, key: str, answer: str, w: int, h: int, why=None) -> l
     return [(Q_BOX.format("the " + label), fmt_box(*b, w, h)) for label, b in kept]
 
 
+def asks_for_one(q: str) -> bool:
+    """The question speaks of one point, once ("Which point is on the lid?")."""
+    return len(re.findall(r"\bpoint\b", q, re.I)) == 1 and not re.search(r"\bpoints\b|\b(?:each|every|another) point\b", q, re.I)
+
+
 def plain_question(q: str) -> str:
     """The set's question without its picture mark and its closing sentence about JSON, XML or plain text."""
     q = " ".join(q.replace("<image>", " ").split())
@@ -268,7 +284,8 @@ def point_turns(source: str, question: str, answer: str, w: int, h: int, why=Non
            "format named inside the question" if re.search(r"\b(?:json|xml|plain ?text)\b", q, re.I) else
            "too many points" if len(p) > MAX_POINTS else
            "a point outside the picture" if any(not (0 <= x <= w and 0 <= y <= h) for x, y in p) else
-           "a point twice" if len(set(p)) < len(p) else None)
+           "a point twice" if len(set(p)) < len(p) else
+           "several points for a question about one" if len(p) > 1 and asks_for_one(q) else None)
     if bad:
         why["point row: " + bad] += 1
         return []
@@ -286,6 +303,13 @@ def capped(rows) -> set:
         for r in over:                                # the others as they are now; fewer of one makes less room for the next, so go round
             n[r] = min(n[r] - 1, int(CAPPED[r] * (free + sum(n.values()) - n[r]) / (1 - CAPPED[r])))
     return {i for i, r in rows if r not in CAPPED} | {i for r, v in ids.items() for i in sorted(v, key=stable_unit)[:n[r]]}
+
+
+@functools.cache
+def val_overlap(path: Path | None = None) -> frozenset:
+    """The ids of the rows that show a validation episode of run v2's stores."""
+    with open(path or VAL_OVERLAP, newline="") as f:
+        return frozenset(r["record"] for r in csv.DictReader(f))
 
 
 # ---------- The held-out Bridge box pictures ----------
@@ -377,10 +401,13 @@ def read_file(name: str, src: Path | None, work: Path, held: np.ndarray) -> tupl
                 turns = box_turns(x["source"], key, a, w, h, why) if kind == "box" else point_turns(x["source"], q, a, w, h, why)
                 if not turns:
                     continue
+                if f"{SET}/{kind}/{key}" in val_overlap():
+                    why[f"{kind} row: from a validation episode of run v2"] += 1
+                    continue
                 jpeg, w, h, dh = to_256(data)
                 guard([x["source"]], [dh], held)
                 g.write(jpeg)
-                out.append(dict(id=f"eo/{kind}/{key}", robot=robot(x["source"]), source=x["source"], task=kind, turns=turns, width=w, height=h, dhash=dh,
+                out.append(dict(id=f"{SET}/{kind}/{key}", robot=robot(x["source"]), source=x["source"], task=kind, turns=turns, width=w, height=h, dhash=dh,
                                 jpegs=str(jpegs), at=at, size=len(jpeg)))
                 at += len(jpeg)
     if src is None:
@@ -489,6 +516,8 @@ def check(root: Path, pictures: int = 500) -> int:
     n = sum(robots.values())
     if len(ids) != n or robots["bridge"] or robots[None]:
         raise ValueError("an id twice, a Bridge record, or a robot that is not listed")
+    if ids & val_overlap():
+        raise ValueError("a record from a validation episode of run v2")
     if over := [k for k, s in CAPPED.items() if robots[k] > s * n + 1e-9]:
         raise ValueError(f"over the cap: {over}")
     return n

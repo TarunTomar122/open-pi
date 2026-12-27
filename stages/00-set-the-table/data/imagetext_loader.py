@@ -53,7 +53,8 @@ BUCKETS = {
     "captions": dict(groups=("E",)),                                  # R14 Localized Narratives
     "robot_grounding": dict(groups=("F",)),                           # varied robot and simulated scenes (RoboPoint, RefSpatial, LIBERO)
     # EO-Data1.5M's boxes and points on pictures of real robots other than Bridge's (eo_grounding.py). In no mix yet: a mix that names
-    # it, as in eo_grounding=0.10, draws on it and needs nothing else changed here. Private only
+    # it (eo_grounding=<share>) draws on it and needs nothing else changed here. Lower the other shares by as much: they are scaled to sum
+    # to 1. In a run of 24 million draws, a share over about 0.08 passes over its records more than 22 times. Private only
     "eo_grounding": dict(groups=("G",), sources=("eo",), pool=("eo",)),
 }
 # Shares of the draws. "2a" and "2b" are the defaults; the "-old" rows are the schedule of

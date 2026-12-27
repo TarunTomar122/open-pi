@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import collections
+import csv
 import importlib.util
 import io
 import json
@@ -135,6 +136,19 @@ def test_box_filters():
     assert n == {"box: the robot itself": 1, "box: label twice in the picture": 2}
 
 
+def test_kuka_cables_and_one_point():
+    for x in ("yellow coiled cable", "wires and cables", "black cord", "metallic object with wires"):
+        assert left(KUKA, ("red cup", *BOX), (x, 150, 40, 220, 90))[0] == ["red cup"], x
+        assert left(BCZ, (x, 150, 40, 220, 90))[0] == [x], x                       # on other robots a cable is a thing on the table
+    assert left(KUKA, ("wireless mouse", *BOX))[0] == ["wireless mouse"]
+    ask = lambda q, *p: bool(G.point_turns(FRACTAL, q + " Output in json format.", pts(*p), W, H))
+    for q in ("Which point is on the rim of the cup?", "Identify the point on the lid."):
+        assert ask(q, (5, 5)) and not ask(q, (5, 5), (9, 9)), q
+    for q in ("Which points are on the cups?", "What must be found to open the drawer?", "Which point is on the doll and which point is on the elephant?",
+              "Point to each point where a leg touches the floor.", "Identify a point on the near part and another point on the far one."):
+        assert ask(q, (5, 5), (9, 9)), q
+
+
 def test_language_table_blocks():
     small = (10, 10, 40, 40)                                                       # 0.6% of the picture: allowed here, not on other robots
     got = left(LT, ("small red star-shaped block", *small), ("yellow cylinder", 60, 10, 100, 40), ("Green Star", 120, 10, 160, 40), w=420, h=224)[0]
@@ -243,6 +257,26 @@ def test_heldout_file(tmp_path):
         G.read_heldout(f, 1)
     with pytest.raises(ValueError):
         G.guard([KUKA], [5], np.array([], np.uint64))
+
+
+# ---------- the validation episodes of run v2 ----------
+def test_validation_pictures_are_left_out(tmp_path, monkeypatch):
+    real = G.val_overlap()
+    rows = list(csv.DictReader(open(G.VAL_OVERLAP, newline="")))
+    assert len(real) == len(rows) == 1551 and all(re.fullmatch(r"eo/(box|point)/train-\d{5}-of-00(173|068)/\d+/\d+", i) for i in real)
+    assert {r["store"] for r in rows} == {"agibot", "bc_z", "droid", "droid_fail", "fmb", "fractal", "hydra", "taco_play"}
+    boxes, points = sample_rows()
+    write_src(tmp_path / "src", boxes, points)
+    G.pack(tmp_path / "all", held(), tmp_path / "src", workers=1)
+    ids = lambda root: set(pq.read_table(root / G.HOME / "records/eo-000.parquet")["id"].to_pylist())
+    f = "train-00000-of-00001"
+    bad = {f"eo/box/{f}/6/5", f"eo/point/{f}/0/3"}                                 # an AgiBot row and a Fractal row
+    assert bad <= ids(tmp_path / "all")
+    monkeypatch.setattr(G, "val_overlap", lambda: frozenset(bad))
+    m = G.pack(tmp_path / "some", held(), tmp_path / "src", workers=1)
+    assert not bad & ids(tmp_path / "some") and all(m["left_out"][f"{k} row: from a validation episode of run v2"] == 1 for k in ("box", "point"))
+    with pytest.raises(ValueError, match="validation episode"):                    # and the check at the end of a pack refuses one
+        G.check(tmp_path / "all")
 
 
 # ---------- the packed set ----------
@@ -387,7 +421,7 @@ def test_opi_data_is_never_touched(tmp_path):
         assert run(HERE / "eo_grounding.py", *miss).returncode == 2, miss
 
 
-def test_modal_copy_and_nothing_public(packed, tmp_path):
+def test_modal_copy_and_nothing_public(packed, tmp_path, monkeypatch):
     root, _, _, _ = packed
     job = HERE.parents[1] / "02-base-vla" / "modal" / "v2_eo_grounding.py"
     text = job.read_text()
@@ -402,6 +436,11 @@ def test_modal_copy_and_nothing_public(packed, tmp_path):
     (base / "derived/grounding/records/refspatial2d-000.parquet").write_bytes(b"theirs")
     (base / G.HOME / "images").mkdir(parents=True)
     (base / G.HOME / "images/eo-009.tar").write_bytes(b"what a stopped copy left")
+    with monkeypatch.context() as mp:                    # a copy that fails its check is not marked as whole, and the next one goes ahead
+        mp.setattr(G, "check", lambda *_: (_ for _ in ()).throw(ValueError("not on the grid")))
+        with pytest.raises(ValueError, match="not on the grid"):
+            J.install(root, base)
+    assert (base / G.HOME / "records/eo-000.parquet").exists() and not (base / G.HOME / "manifest.json").exists()
     J.install(root, base)
     files = lambda d: {str(p.relative_to(d)): p.read_bytes() for p in Path(d).rglob("*") if p.is_file()}
     assert files(base) == {**files(root), "derived/grounding/records/refspatial2d-000.parquet": b"theirs"}
