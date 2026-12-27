@@ -169,8 +169,8 @@ def test_publish_names_what_it_skipped(app, tmp_path, monkeypatch):
     assert got[0][1] == dict(only=("so100_v1",)) and said == "done; left as they are in the public set: so100_v2"
 
 
-def test_empty_touches_one_source(tmp_path, monkeypatch):
-    """Fractal's public table is replaced by an empty one: two files change, nothing is deleted, and all others keep their bytes; a source that gives reasoning is refused, and without --write nothing goes out."""
+def test_empty_touches_the_named_sources(tmp_path, monkeypatch):
+    """Fractal's and DROID's public tables are replaced by empty ones: four files change, nothing is deleted, and all others keep their bytes; a source that gives reasoning is refused, and without --write nothing goes out."""
     import hashlib
 
     import huggingface_hub
@@ -200,11 +200,15 @@ def test_empty_touches_one_source(tmp_path, monkeypatch):
                  run=lambda script, command, *a: M.cmd_export(SimpleNamespace(root=tmp_path, sources=a[a.index("--sources") + 1])))
     exec(ast.unparse(ast.Module(body, [])), scope)
     monkeypatch.setenv("OPI_PRIVATE_PATTERNS_TEXT", "x")
-    assert "nothing sent" in scope["empty_remote"]("fractal", False) and hub == before
+    assert "nothing sent" in scope["empty_remote"]("fractal,droid", False) and hub == before
     with pytest.raises(RuntimeError, match="gives reasoning"):
-        scope["empty_remote"]("so100_v1", True)
-    said = scope["empty_remote"]("fractal", True)
+        scope["empty_remote"]("fractal,so100_v1", True)
+    said = scope["empty_remote"]("fractal,droid", True)
     at = "derived/reason-v2/fractal/label-off/"
-    assert {f for f in hub if hub[f] != before.get(f)} == {at + "reasoning.parquet", at + "mismatched.json"} and set(hub) == set(before) and "18 files as before" in said
+    two = {f"derived/reason-v2/{s}/label-off/{f}" for s in ("fractal", "droid") for f in ("reasoning.parquet", "mismatched.json")}
+    assert {f for f in hub if hub[f] != before.get(f)} == two and set(hub) == set(before) and "16 files as before" in said
     (tmp_path / "t.parquet").write_bytes(hub[at + "reasoning.parquet"])
     assert len(pq.read_table(tmp_path / "t.parquet")) == 0 and json.loads(hub[at + "mismatched.json"]) == {"1": "task 1"}
+    card = H.card(S)                                                          # what it says of the tables is what this leaves there
+    assert "We no longer train on their reasoning. The `droid` and `fractal` tables are now empty (the 26 December versions remain in this repo's history); `yam_abc`, `yam_molmoact` and `so100_v3` are left as they were on 26 December." in card
+    assert all(hub[f] == before[f] for f in before if any(f"/{s}/" in f for s in ("yam_abc", "so100_v3")))
