@@ -7,6 +7,8 @@ gets). All of it comes from the packed store: the numbers of data/, and the plac
                frame)" of jaws that stand still on a thick object (so100_v3 24386, 6640; the audit of 26 December).
                DROID: "closing" as long as the jaws are on their way shut (reason_sensors.Jaws.closes). The command said "closed", or "stopped part-way
                (probably holding something)", of jaws that were still open or moved (33870, 17598 and 58912, the read of 27 December).
+               Fractal: that too, "opening" until its jaws are open again (the command said "open" of jaws at 0.64 with the thing still between them), and
+               IN_PART where they shut only part of the way for a moment (2550 and 85486, the read of the pilot d27-fr24).
   timeline     one line for the header: at which keyframes the jaws are shut and whether something stopped them; for one arm also when they
                begin to close and to open
   not_lifted   the jaws closed on something within the last JUST_S seconds (Fractal's do not say on what), and the gripper has not risen by
@@ -55,6 +57,7 @@ SWING = 0.15                   # YAM jaws that move by less than this do not clo
 FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, home=False, back=False, base=False, took=None, lifted=None, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 NOT_SURE = "not sure"
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
+IN_PART = "partly closed (the jaws shut only part of the way here, for a moment, and open again)"
 SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("home", pa.bool_()), ("back", pa.bool_()), ("base", pa.bool_()), ("took", pa.int64()), ("lifted", pa.int64()),
                     ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
@@ -247,6 +250,10 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                     x["gripper"] = jaw_hint(V, j, cmd, f)
                 if not two and (way := j.closes(f, rate)):
                     x["jaws"], x["gripper"] = way, V.CLOSING if way == R.STILL_OPEN else V.SHUTTING
+                if not two and j.partly(f, rate):
+                    x["gripper"] = IN_PART
+                elif not two and x["gripper"] == "open" and j.opens(f):
+                    x["gripper"] = MOVING_OPEN
                 x["home"] = R.not_begun(list(parts.values()), f, "joint" if two else j.kind, 1.0 if two else wide)
                 if ask.get("push") and not two:
                     x["unheld"] = unheld(j, cmd, f, over)

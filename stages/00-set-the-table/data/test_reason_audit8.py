@@ -86,9 +86,9 @@ def test_in_the_drawer_from_high_above(tmp_path, monkeypatch):
 
 
 def test_the_limits_of_place_and_door(tmp_path, monkeypatch):
-    """8 cm above where it lets go says nothing, 12 cm does; a view 15 off the last one is still that view, 25 off is not."""
+    """5 cm above where it lets go says nothing, 12 cm does; a view 15 off the last one is still that view, 25 off is not."""
     there = dict(memory_out=mem("Went on.", "can: held inside the drawer"))
-    for up, bad in ((.08, False), (.12, True)):
+    for up, bad in ((.05, False), (.12, True)):
         S, A = lowered()
         S[:, 2] = np.interp(np.arange(N), [16, 19, 30, 38], [.5, .5 + up, .5 + up, .5])
         assert bool(kinds(look(tmp_path, monkeypatch, S, A, {28: there}, **FRACTAL)[0], R.PLACED)) == bad
@@ -111,8 +111,8 @@ def test_just_taken_is_not_placed_early(tmp_path, monkeypatch):
 # ---------- At the object, by the hand ----------
 
 @pytest.mark.parametrize("text, away, aside, bad", (
-    ("The open gripper surrounds the can.", .2, .05, True), ("The open gripper surrounds the can.", .1, .05, False), ("The open gripper is just above the can.", .2, .15, True), ("The open gripper is just above the can.", .3, .05, False),
-    ("The gripper is above the can.", .3, .15, False), ("The gripper is above the can.", .3, .25, True), ("The gripper is above the drawer.", .3, .25, False), ("Align the fingers around it.", .2, .15, False)))
+    ("The open gripper surrounds the can.", .2, .05, True), ("The open gripper surrounds the can.", .09, .05, False), ("The open gripper is just above the can.", .2, .15, True), ("The open gripper is just above the can.", .3, .05, False),
+    ("The gripper is above the can.", .3, .14, False), ("The gripper is above the can.", .3, .25, True), ("The gripper is above the drawer.", .3, .25, False), ("Align the fingers around it.", .2, .15, False)))
 def test_at_it_early(text, away, aside, bad):
     assert (R.at_it_early(text, away, aside) is not None) == bad
 
@@ -179,8 +179,8 @@ def test_not_clear(text, want):
 
 
 def test_not_clear_events():
-    for text, want in (("Moved the gripper clear of the can.", "Let go of the can."), ("Moved the gripper clear of the bowl.", "Opened the gripper."), ("Moved clear of the apple.", "Opened the gripper."), ("Moved gripper clear; task complete.", "Opened the gripper; task complete."), ("Released the can and moved clear.", "Released the can."),
-                       ("Released the can; gripper clear.", "Released the can; gripper open."), ("Moving the gripper clear of the can.", None)):
+    for text, want in (("Moved the gripper clear of the can.", "Let go of the can."), ("Moved the gripper clear of the bowl.", "Opened the gripper."), ("Moved clear of the apple.", "Opened the gripper."), ("Moved gripper clear; task complete.", "Opened the gripper; task complete."), ("Released the can and moved clear.", "Let go of the can."),
+                       ("Released the can; gripper clear.", "Let go of the can; gripper open."), ("Moving the gripper clear of the can.", None)):
         assert E.not_clear(text, True, {"green can"}) == (want or text)
 
 

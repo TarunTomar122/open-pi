@@ -714,9 +714,12 @@ def _name_it(rest: str, thing: str) -> str:
     return here + after + goal + move
 
 
+_RELEASED = re.compile(r"(?<!\bis )(?<!\bare )(?<!\bwas )(?<!\bbeing )(?<!\bbe )\b(?P<r>[Rr])eleased\s+(?=(?:the|an?|it|both|them)\b)")
+
+
 def not_clear(text: str | None, event: bool = False, held=()) -> str | None:
     """A text of a step after the last release without "the gripper is clear": the fingers may still be around the object there. That the open gripper holds nothing is true of it anyway.
-    The rest of the text says what it said: what "it" stood for gets its name. event: the text is a memory's event, "Moved the gripper clear of the can."; held: the names of what the
+    "Released the can" is "let go of the can" for the same reason. The rest of the text says what it said: what "it" stood for gets its name. event: the text is a memory's event, "Moved the gripper clear of the can."; held: the names of what the
     gripper held, since only those were let go of (it may be clear of the bowl)."""
     def said(m):
         """The words for "the gripper is clear ...", None where they stay."""
@@ -737,7 +740,12 @@ def not_clear(text: str | None, event: bool = False, held=()) -> str | None:
         mine = name and any(name == n or name.endswith(" " + n) or n.endswith(" " + name) for n in held)
         x = f"let go of {of}" if mine else "opened the gripper"
         return x.capitalize() if m["m"] == "M" else x
-    if not text or not re.search(r"\bclear\b", text, re.I):
+    if not text:
+        return text
+    text = re.sub(r"\bno longer touch(es)?\b", lambda m: "no longer hold" + "s" * bool(m[1]), _RELEASED.sub(lambda m: ("Let" if m["r"] == "R" else "let") + " go of ", text))
+    if event:
+        text = re.sub(r"^(\W*)Released\s+(?=[a-z])(?!(?:in|into|on|onto|at|near|and|by|from|to|next|beside|inside|successfully|fully)\b)", r"\1Let go of ", text)
+    if not re.search(r"\bclear\b", text, re.I):
         return text
     out, rest = "", text
     while m := _CLEAR.search(rest):

@@ -805,8 +805,10 @@ WRIST_RULE = ("After the main picture, a task keyframe can have {two}. Use it to
               "fingers; places (left, right, near the camera) are those of the main picture.")
 DRIVES_RULE = ("This robot also drives. Where a keyframe has a \"base\" line, the arm stands still and the robot itself moves: say that it drives, or that it backs away, not that the arm moves. "
                "A door that the robot pushes is closed only where the picture shows it shut in its frame: while a gap or the inside of an open door is in view, it is still open, however long the push has gone on. "
-               "A held object is \"in\", \"inside\" or \"on\" its place only from the keyframe where it is down there; before that it is held above it. "
-               "After a release, do not say that the gripper is clear while its fingers still surround the object: say that it is open and holds nothing.")
+               "A held object is \"in\", \"inside\" or \"on\" its place, or touches it, only from the keyframe where it is down there; before that it is held above it, and the place holds nothing yet. "
+               "The gripper is \"above\", \"around\" or \"beside\" an object, or has it between its fingers, only where the picture shows the hand right there: while it is still off to the side, it is on its way. "
+               "While the gripper hint says \"opening\", the object is still being let go: say that the gripper is opening, not that it has released the object or no longer holds it. "
+               "After a release, do not say that the gripper is clear while its fingers still surround the object: say that it is open and holds nothing, or has let go of the object and is still around it, not \"released\" or \"no longer touches\".")
 BASE = "the arm is still and the camera view changes until the next keyframe: the robot drives"
 BETWEEN_RULE = ("Between two keyframes there is a picture of the main camera halfway, with no id: use it to follow which object is taken, moved and let go, and "
                 "write nothing for it.")

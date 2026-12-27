@@ -356,4 +356,4 @@ def test_requests_are_counted():
     names = ("expect_for", "build_messages", "grip_line", "start_line", "end_line", "wrist_views", "jaw_errors", "unheld_spots", "home_errors", "pickup_spots")
     sees = ("done_holding", "last_hold", "lifted_since", "first_close", "full_until", "at_start", "not_begun", "risen", "arm_still", "view_change", "itself_goes", "progress_early", "Jaws")
     code = shape(Q.__file__, ("RULE", "BUILDS", "MENDS", "ASKED_BY")) + "".join(shape(V.__file__, only=(n,)) for n in names) + shape(R.__file__, only=sees)
-    assert (Q.RULE, hashlib.sha256((said + code).encode()).hexdigest()[:12]) == ("sensors-16", "c1943c2c1f87")
+    assert (Q.RULE, hashlib.sha256((said + code).encode()).hexdigest()[:12]) == ("sensors-16", "41ad12f4c8da")
