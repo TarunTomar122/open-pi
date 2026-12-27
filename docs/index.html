@@ -281,11 +281,6 @@
     <li><a href="#intro">Intro</a></li>
     <li class="s"><a href="#done">How far we are</a></li>
     <li class="s"><a href="#sponsors">Our sponsors</a></li>
-    <li><a href="#pilot">Pilot run</a></li>
-    <li class="s"><a href="#pilot-why">Why a pilot</a></li>
-    <li class="s"><a href="#pilot-model">The model</a></li>
-    <li class="s"><a href="#pilot-data">The data</a></li>
-    <li class="s"><a href="#pilot-now">Progress</a></li>
     <li><a href="#main">Main run</a></li>
     <li class="s"><a href="#main-model">The model</a></li>
     <li class="s"><a href="#main-compute">Compute</a></li>
@@ -293,6 +288,11 @@
     <li class="s"><a href="#main-goal">End goal</a></li>
     <li class="s"><a href="#main-progress">Progress</a></li>
     <li class="s"><a href="#main-release">What we release</a></li>
+    <li><a href="#pilot">Pilot run</a></li>
+    <li class="s"><a href="#pilot-why">Why a pilot</a></li>
+    <li class="s"><a href="#pilot-model">The model</a></li>
+    <li class="s"><a href="#pilot-data">The data</a></li>
+    <li class="s"><a href="#pilot-now">Progress</a></li>
     <li><a href="#credits">Credits</a></li>
   </ul></nav>
 </aside>
@@ -329,8 +329,8 @@
       <div class="dhead"><span class="dl">How far we are</span><span class="dpct" id="pct-all">…</span></div>
       <div class="dbar"><i id="bar-all"></i></div>
       <div class="drows">
-        <div><span>Pilot run</span><div class="dbar sm"><i id="bar-pilot"></i></div><b id="pct-pilot">…</b></div>
         <div><span>Main run</span><div class="dbar sm"><i id="bar-main"></i></div><b id="pct-main">…</b></div>
+        <div><span>Pilot run</span><div class="dbar sm"><i id="bar-pilot"></i></div><b id="pct-pilot">…</b></div>
       </div>
       <p class="dnote">The pilot counts for 20% of the work and the main run for 80%, as the pilot is about a quarter the size of the main run. Each stage counts by its share of training steps done.</p>
     </div>
@@ -348,82 +348,9 @@
     </div>
   </section>
 
-  <!-- ============ PILOT RUN ============ -->
-  <section id="pilot" class="part">
-    <p class="kicker">Part 1</p>
-    <h2>Pilot run <span class="h2s">2.5B, one robot, about 150 GPU-hours</span></h2>
-
-    <div id="pilot-why">
-      <h3 class="sub3">Why a pilot</h3>
-      <p>The main run costs about 4,800 to 5,000 H100-hours, so we test the whole recipe small first. The pilot uses the same code and the same steps on one robot, the WidowX arm from BridgeData V2, with a 2.5B model. If an idea breaks, it breaks here for about 150 GPU-hours, not in the big run. It also answers one question early: does predicting the future (video) help the robot act better? To find out, we train the same model twice from the same start, once with video and once without.</p>
-    </div>
-
-    <div id="pilot-model">
-      <h3 class="sub3">The model</h3>
-      <p>Qwen3-1.7B, a text-only language model, learns to see through SigLIP 2, which turns each camera frame into 64 tokens. A new action expert of about 0.45B parameters turns what it sees into the arm's next 8 moves with flow matching. Stage 3 adds one extra target, what the camera will see 1 and 2 seconds later, and we test that part on its own against stage 2b.</p>
-      <p>Stage 4 continues stage 3 and adds three things to the same model. It learns to write a short plan before it acts, from our cleaned reasoning text on Bridge. A value expert learns how well things are going and how good each action is. With best-of-N, the model draws several action chunks and takes the one the value expert likes best. We use that only if the value expert passes its checks. Reasoning stays off at test time. Results will be posted; weights stay private for now.</p>
-    </div>
-  </section>
-</div>
-
-
-<div class="wrap">
-  <div id="pilot-data">
-    <h3 class="sub3">The data</h3>
-    <p>One robot and three kinds of data. Sources and licences are in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a>. We test in SimplerEnv, a simulator copy of the same robot and table, so no real robot is needed.</p>
-  </div>
-</div>
-<div class="wide">
-  <div class="dsl-wrap">
-    <div class="dcards c5">
-      <div class="dc"><div class="cv"><img src="assets/data/bridge.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>BridgeData V2</b><span class="cm">WidowX · 53k clips</span><p>Kitchen-toy tasks, each with the instruction a person wrote.</p></div></div>
-      <div class="dc"><div class="cv qa"><p><i>Q</i> Where is the carrot?<br><i>A</i> a box around it</p><p><i>Q</i> Where will the gripper go?<br><i>A</i> a path of points</p></div><div class="ct"><span class="cg">image-text questions</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding">Bridge questions</a> <i>ours</i></b><span class="cm">WidowX · 2M</span><p>Boxes, points and gripper paths on Bridge frames.</p></div></div>
-      <div class="dc"><div class="cv"><img src="assets/data/scenes.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">image-text questions</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-robot-scenes">Other robot scenes</a> <i>ours</i></b><span class="cm">various · 780k</span><p>The same questions in other rooms and on other robots.</p></div></div>
-      <div class="dc"><div class="cv qa"><p><i>Q</i> What colour is the bus?<br><i>A</i> red</p><p><i>Q</i> Describe the picture.<br><i>A</i> a short paragraph</p></div><div class="ct"><span class="cg">image-text questions</span><b>Everyday photos</b><span class="cm">none · 750k</span><p>VQAv2, A-OKVQA, Localized Narratives and others, so it keeps its language.</p></div></div>
-      <div class="dc"><div class="cv trip"><figure><img src="assets/data/bfuture0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/bfuture5.jpg" alt="" loading="lazy"><figcaption>+1 s</figcaption></figure><figure><img src="assets/data/bfuture10.jpg" alt="" loading="lazy"><figcaption>+2 s</figcaption></figure></div><div class="ct"><span class="cg">video</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">Future frames</a> <i>ours</i></b><span class="cm">WidowX · 1.19M frames</span><p>What the camera sees 1 and 2 seconds later, as Wan 2.1 latents.</p></div></div>
-    </div>
-  </div>
-</div>
-
-<div class="wrap">
-  <div id="pilot-goal">
-    <h3 class="sub3">What it should show</h3>
-    <ul class="dots">
-      <li><b>It learns to see:</b> after stage 2a, it boxes objects and answers picture questions, and those scores fall when we show it the wrong picture.</li>
-      <li><b>It learns to act:</b> after stage 2b, it picks up and moves things in the simulator on the standard SimplerEnv WidowX test.</li>
-      <li><b>Video helps, or it doesn't:</b> stage 3 against stage 2b at the same step, on the same test, up to 20,000 steps.</li>
-      <li><b>Reasoning and the value expert work at this size:</b> we test stage 4 at 22,000, 24,000, 26,000, 28,000 and 30,000 steps, and check the value expert before we let it choose actions.</li>
-      <li><b>Practice data for the main run:</b> the best pilot model tries our practice tasks in the simulator, and every win and fail becomes data for the main run's value expert.</li>
-    </ul>
-  </div>
-
-  <div id="pilot-now">
-    <h3 class="sub3">Progress</h3>
-    <ol class="line" id="line-pilot"><li class="ph">Loading…</li></ol>
-    <div class="stagebox" id="box-pilot"></div>
-  </div>
-</div>
-
-
-<div class="wrap">
-  <div class="gap" aria-label="Where the pilot's compute comes from">
-    <div class="gaprow">
-      <h4>Pilot compute<span>about 150 GPU-hours</span></h4>
-      <div>
-        <div class="sbar">
-          <div class="seg uni" style="flex:15"><b>Learn to see</b><small>✓ done</small></div>
-          <div class="seg barras" style="flex:30"><b>Learn to act</b><small>● training now</small></div>
-          <div class="seg uni" style="flex:14"><b>Imagine</b><small>✓ done</small></div>
-          <div class="seg nidus" style="flex:41"><b>Imagine, reason and judge</b><small>● training now</small></div>
-        </div>
-        <div class="skey"><span><i class="uni"></i>our university cluster</span><span><i class="barras"></i><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, A100</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a>, H100s on Modal</span></div>
-      </div>
-    </div>
-  </div>
-
   <!-- ============ MAIN RUN ============ -->
   <section id="main" class="part">
-    <p class="kicker">Part 2</p>
+    <p class="kicker">Part 1</p>
     <h2>Main run <span class="h2s">about 5.4B, many robots, about 4,900 H100-hours</span></h2>
     <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It starts as soon as the training machine is ready. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16. Its data is ready.</p>
     <p><b>The code is checked.</b> On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages.</p>
@@ -566,6 +493,79 @@
       <li><b>The cleaned data:</b> filter lists for every robot set, the grounding pool, every reasoning chain and every practice run.</li>
       <li><b>The code and the logs:</b> training, evaluation and data scripts, and every training curve.</li>
     </ul>
+  </div>
+
+  <!-- ============ PILOT RUN ============ -->
+  <section id="pilot" class="part">
+    <p class="kicker">Part 2</p>
+    <h2>Pilot run <span class="h2s">2.5B, one robot, about 150 GPU-hours</span></h2>
+
+    <div id="pilot-why">
+      <h3 class="sub3">Why a pilot</h3>
+      <p>The main run costs about 4,800 to 5,000 H100-hours, so we test the whole recipe small first. The pilot uses the same code and the same steps on one robot, the WidowX arm from BridgeData V2, with a 2.5B model. If an idea breaks, it breaks here for about 150 GPU-hours, not in the big run. It also answers one question early: does predicting the future (video) help the robot act better? To find out, we train the same model twice from the same start, once with video and once without.</p>
+    </div>
+
+    <div id="pilot-model">
+      <h3 class="sub3">The model</h3>
+      <p>Qwen3-1.7B, a text-only language model, learns to see through SigLIP 2, which turns each camera frame into 64 tokens. A new action expert of about 0.45B parameters turns what it sees into the arm's next 8 moves with flow matching. Stage 3 adds one extra target, what the camera will see 1 and 2 seconds later, and we test that part on its own against stage 2b.</p>
+      <p>Stage 4 continues stage 3 and adds three things to the same model. It learns to write a short plan before it acts, from our cleaned reasoning text on Bridge. A value expert learns how well things are going and how good each action is. With best-of-N, the model draws several action chunks and takes the one the value expert likes best. We use that only if the value expert passes its checks. Reasoning stays off at test time. Results will be posted; weights stay private for now.</p>
+    </div>
+  </section>
+</div>
+
+
+<div class="wrap">
+  <div id="pilot-data">
+    <h3 class="sub3">The data</h3>
+    <p>One robot and three kinds of data. Sources and licences are in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a>. We test in SimplerEnv, a simulator copy of the same robot and table, so no real robot is needed.</p>
+  </div>
+</div>
+<div class="wide">
+  <div class="dsl-wrap">
+    <div class="dcards c5">
+      <div class="dc"><div class="cv"><img src="assets/data/bridge.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>BridgeData V2</b><span class="cm">WidowX · 53k clips</span><p>Kitchen-toy tasks, each with the instruction a person wrote.</p></div></div>
+      <div class="dc"><div class="cv qa"><p><i>Q</i> Where is the carrot?<br><i>A</i> a box around it</p><p><i>Q</i> Where will the gripper go?<br><i>A</i> a path of points</p></div><div class="ct"><span class="cg">image-text questions</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-grounding">Bridge questions</a> <i>ours</i></b><span class="cm">WidowX · 2M</span><p>Boxes, points and gripper paths on Bridge frames.</p></div></div>
+      <div class="dc"><div class="cv"><img src="assets/data/scenes.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">image-text questions</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-robot-scenes">Other robot scenes</a> <i>ours</i></b><span class="cm">various · 780k</span><p>The same questions in other rooms and on other robots.</p></div></div>
+      <div class="dc"><div class="cv qa"><p><i>Q</i> What colour is the bus?<br><i>A</i> red</p><p><i>Q</i> Describe the picture.<br><i>A</i> a short paragraph</p></div><div class="ct"><span class="cg">image-text questions</span><b>Everyday photos</b><span class="cm">none · 750k</span><p>VQAv2, A-OKVQA, Localized Narratives and others, so it keeps its language.</p></div></div>
+      <div class="dc"><div class="cv trip"><figure><img src="assets/data/bfuture0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/bfuture5.jpg" alt="" loading="lazy"><figcaption>+1 s</figcaption></figure><figure><img src="assets/data/bfuture10.jpg" alt="" loading="lazy"><figcaption>+2 s</figcaption></figure></div><div class="ct"><span class="cg">video</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-latents">Future frames</a> <i>ours</i></b><span class="cm">WidowX · 1.19M frames</span><p>What the camera sees 1 and 2 seconds later, as Wan 2.1 latents.</p></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <div id="pilot-goal">
+    <h3 class="sub3">What it should show</h3>
+    <ul class="dots">
+      <li><b>It learns to see:</b> after stage 2a, it boxes objects and answers picture questions, and those scores fall when we show it the wrong picture.</li>
+      <li><b>It learns to act:</b> after stage 2b, it picks up and moves things in the simulator on the standard SimplerEnv WidowX test.</li>
+      <li><b>Video helps, or it doesn't:</b> stage 3 against stage 2b at the same step, on the same test, up to 20,000 steps.</li>
+      <li><b>Reasoning and the value expert work at this size:</b> we test stage 4 at 22,000, 24,000, 26,000, 28,000 and 30,000 steps, and check the value expert before we let it choose actions.</li>
+      <li><b>Practice data for the main run:</b> the best pilot model tries our practice tasks in the simulator, and every win and fail becomes data for the main run's value expert.</li>
+    </ul>
+  </div>
+
+  <div id="pilot-now">
+    <h3 class="sub3">Progress</h3>
+    <ol class="line" id="line-pilot"><li class="ph">Loading…</li></ol>
+    <div class="stagebox" id="box-pilot"></div>
+  </div>
+</div>
+
+
+<div class="wrap">
+  <div class="gap" aria-label="Where the pilot's compute comes from">
+    <div class="gaprow">
+      <h4>Pilot compute<span>about 150 GPU-hours</span></h4>
+      <div>
+        <div class="sbar">
+          <div class="seg uni" style="flex:15"><b>Learn to see</b><small>✓ done</small></div>
+          <div class="seg barras" style="flex:30"><b>Learn to act</b><small>● training now</small></div>
+          <div class="seg uni" style="flex:14"><b>Imagine</b><small>✓ done</small></div>
+          <div class="seg nidus" style="flex:41"><b>Imagine, reason and judge</b><small>● training now</small></div>
+        </div>
+        <div class="skey"><span><i class="uni"></i>our university cluster</span><span><i class="barras"></i><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, A100</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a>, H100s on Modal</span></div>
+      </div>
+    </div>
   </div>
 
   <!-- ============ CREDITS ============ -->
