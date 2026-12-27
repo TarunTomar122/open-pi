@@ -550,6 +550,17 @@ def test_reasoning_mix():
         assert abs(got[tag] / tot - want) < 0.01, (tag, got[tag] / tot, want)
 
 
+def test_reason_tables_are_lazy():
+    """The packers' images hold the loader and not reason_ends.py: v2_frames is imported there without it, and only a mix with reasoning asks for it (test_habit.test_image has a whole such image)."""
+    import subprocess
+    code = ("import sys; sys.path.insert(0, %r); sys.modules['reason_ends'] = None\nimport v2_frames as F\nassert not {'REASON_MIX', 'REASON_ROBOT'} & set(vars(F)) and F.DEFAULT_MIX and F.V2Frames\n"
+            "try:\n    F.REASON_MIX\nexcept ModuleNotFoundError as e:\n    assert 'reason_ends' in str(e)\nelse:\n    raise SystemExit('REASON_MIX without reason_ends')\n"
+            "del sys.modules['reason_ends']\nassert F.REASON_MIX is F.reason_tables()[0] is F.REASON_MIX and F.REASON_ROBOT is F.reason_tables()[1] and set(F.REASON_MIX) == set(F.REASON_ROBOT)\n"
+            "try:\n    F.no_such_name\nexcept AttributeError:\n    print('fine')" % str(HERE))
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert p.returncode == 0 and p.stdout.strip().endswith("fine"), p.stderr[-2000:]
+
+
 def fractal_on():
     """The shares as if Fractal's reasoning were switched on: it has the most repeats to limit."""
     from unittest import mock

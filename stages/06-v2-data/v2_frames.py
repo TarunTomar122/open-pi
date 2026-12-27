@@ -220,21 +220,36 @@ def _reason_ends():
 # 27 Dec: DROID, Fractal, yam_abc, yam_molmoact and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other, but Fractal's share goes to those other than Bridge; the rest of the
 # Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3, $OPI_V2_FRACTAL_REASONING=1 Fractal (once labels of its count, reason_ends.ASKS),
 # $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone.
-REASON_MIX = {"bridge": 0.27,
-              "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
-              "fractal": 0.154,
-              "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
-              "yam_abc": 0.153}
-_FRACTAL = REASON_MIX["fractal"]
-REASON_MIX = {s: w for s, w in REASON_MIX.items() if s not in _reason_ends().NO_REASONING}
-if "fractal" not in REASON_MIX:           # its share goes to the others but Bridge, by their ratios (27 Dec), so that Bridge's stays as it was with Fractal
-    _OTHERS = sum(w for s, w in REASON_MIX.items() if s != "bridge")
-    REASON_MIX = {s: w if s == "bridge" else w * (1 + _FRACTAL / _OTHERS) for s, w in REASON_MIX.items()}
-REASON_MIX = {s: w / sum(REASON_MIX.values()) for s, w in REASON_MIX.items()}
-REASON_ROBOT = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
-                "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",
-                "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam"}
-REASON_ROBOT = {s: r for s, r in REASON_ROBOT.items() if s in REASON_MIX}
+# REASON_MIX and REASON_ROBOT are made from these when somebody first asks for them (reason_tables): that reads reason_ends.py, which the packers' images do not have,
+# and a packer opens its store with this module (V2Frames) without ever drawing reasoning.
+_REASON_ALL = {"bridge": 0.27,
+               "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
+               "fractal": 0.154,
+               "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
+               "yam_abc": 0.153}
+_REASON_ROBOTS = {"bridge": "widowx", "droid": "franka", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
+                  "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",
+                  "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam"}
+
+
+def reason_tables() -> tuple[dict[str, float], dict[str, str]]:
+    """(REASON_MIX, REASON_ROBOT): the share of each source that gives reasoning (reason_ends.NO_REASONING gives none), and its robot. The same two dicts at every call."""
+    if "REASON_MIX" not in globals():
+        mix = {s: w for s, w in _REASON_ALL.items() if s not in _reason_ends().NO_REASONING}
+        if "fractal" not in mix:              # its share goes to the others but Bridge, by their ratios (27 Dec), so that Bridge's stays as it was with Fractal
+            others = sum(w for s, w in mix.items() if s != "bridge")
+            mix = {s: w if s == "bridge" else w * (1 + _REASON_ALL["fractal"] / others) for s, w in mix.items()}
+        globals().update(REASON_MIX={s: w / sum(mix.values()) for s, w in mix.items()}, REASON_ROBOT={s: r for s, r in _REASON_ROBOTS.items() if s in mix})
+    return globals()["REASON_MIX"], globals()["REASON_ROBOT"]
+
+
+def __getattr__(name: str):
+    """v2_frames.REASON_MIX and .REASON_ROBOT, made at the first use."""
+    if name in ("REASON_MIX", "REASON_ROBOT"):
+        return reason_tables()[name == "REASON_ROBOT"]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
 REASON_CAP = 0.75
 REASON_SUFFIX = "+reason"
@@ -2737,7 +2752,7 @@ class V2Mix:
                     row("  " + n, want.get(n, 0.0), real.get(n, 0.0), DRIFT_SOURCE, n)
         problems += [f"{n} is missing: its target is {100 * v:.2f}% of the draws" for n, v in want.items()
                      if v > 0 and real.get(n, 0.0) == 0]
-        problems += [f"{n} has no reasoning labels, and {100 * REASON_MIX[n]:.1f}% of the reasoning draws are to come from it"
+        problems += [f"{n} has no reasoning labels, and {100 * reason_tables()[0][n]:.1f}% of the reasoning draws are to come from it"
                      for n in self.no_labels]
         return lines, problems
 
@@ -3067,7 +3082,10 @@ def reason_weights(available, mix: dict[str, float] | None = None, robot: dict[s
     a missing source's share given to the present sources of the same robot (in proportion to their
     own shares), and a robot with no labelled source dropped and the rest scaled up. Sums to 1 (empty
     when no source in REASON_MIX is available)."""
-    mix, robot = dict(REASON_MIX if mix is None else mix), dict(REASON_ROBOT if robot is None else robot)
+    if mix is None or robot is None:
+        every, robots = reason_tables()
+        mix, robot = every if mix is None else mix, robots if robot is None else robot
+    mix, robot = dict(mix), dict(robot)
     have = [s for s in mix if s in set(available) and mix[s] > 0]
     by_robot: dict[str, float] = {}
     for s, w in mix.items():
@@ -3122,8 +3140,9 @@ def with_reasoning(weights: dict[str, float], labelled, share: float | None = No
         return extra
 
     left = 0.0
-    for r in dict.fromkeys(REASON_ROBOT.get(s, s) for s in rw):
-        mine = [s for s in rw if REASON_ROBOT.get(s, s) == r]
+    robot = reason_tables()[1]
+    for r in dict.fromkeys(robot.get(s, s) for s in rw):
+        mine = [s for s in rw if robot.get(s, s) == r]
         left += spill(sum(share * rw[s] - got[s] for s in mine), mine)
     spill(left, list(rw))
     return {**{k: v - got.get(k, 0.0) for k, v in w.items()}, **{s + REASON_SUFFIX: v for s, v in got.items()}}
@@ -3542,7 +3561,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
                 label_files[name] = _reason_ends().file_hash(lab)
                 if (drops := lab.with_name(_reason_ends().DROPPED)).exists():
                     label_files[f"{name} {drops.name}"] = _reason_ends().file_hash(drops)
-            elif use_reason and name in REASON_MIX:
+            elif use_reason and name in reason_tables()[0]:
                 print(f"v2 reasoning ({split}): WARNING no labels for {name} at {lab}", flush=True)
     for name in views:
         base = sources.get(SOURCES[name].view_of)
@@ -3626,7 +3645,7 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
         mix = ready(draws)
         mix.draw_options, mix.row_passes = opts.draw_options(), opts.row_passes
     if use_reason:                                    # a source that is not here at all is reported as missing instead
-        mix.no_labels = [n for n in REASON_MIX if n in sources and n + REASON_SUFFIX not in sources]
+        mix.no_labels = [n for n in reason_tables()[0] if n in sources and n + REASON_SUFFIX not in sources]
     mix.quality_problems = opts.switched_off() + [p for s in mix.sets for p in getattr(s.f, "quality_problems", [])]
     said = any(getattr(s.f, "paraphrases", None) for s in mix.sets)
     mix.load_record = dict(opts.record(), paraphrases=hashlib.sha256(paraphrase_file().read_bytes()).hexdigest()[:16] if said else None)
