@@ -2148,14 +2148,18 @@ def write_flips(d: Path, replies, merge: bool = False) -> int:
     return n
 
 
+def told_of(root: Path | None, source: str, chains: set[str]) -> dict[str, str]:
+    """{episode: instruction} of these chains."""
+    kf = pq.read_table(out_root(root) / source / "keyframes.parquet", columns=["chain_id", "episode_index", "instruction"]).to_pylist() if chains else []
+    return {str(e): t for e, t in sorted({(r["episode_index"], r["instruction"]) for r in kf if r["chain_id"] in chains})}
+
+
 def write_mismatched(root: Path | None, source: str, d: Path, attempts: list[dict], many: bool = False) -> dict[str, str]:
     """{episode: instruction} of the chains whose instruction is another task's by both looks (reason_look), into the file that the loaders read beside a label
     table. An episode with labels is not in it. Too many of them (lk.too_many): refused, unless `many`."""
     if (why := lk.too_many(lk.mismatched(attempts), lk.looked(attempts))) and not many:
         raise SystemExit(f"{source}: {why}")
-    chains = lk.mismatched(attempts, source) - {c for c, a in best_replies(attempts).items() if not a["errors"]}
-    kf = pq.read_table(out_root(root) / source / "keyframes.parquet", columns=["chain_id", "episode_index", "instruction"]).to_pylist() if chains else []
-    gone = {str(e): t for e, t in sorted({(r["episode_index"], r["instruction"]) for r in kf if r["chain_id"] in chains})}
+    gone = told_of(root, source, lk.mismatched(attempts, source) - {c for c, a in best_replies(attempts).items() if not a["errors"]})
     if gone or (d / ends.MISMATCHED).exists():
         atomic_write_json(d / ends.MISMATCHED, gone)
     return gone

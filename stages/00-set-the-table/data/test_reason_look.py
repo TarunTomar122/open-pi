@@ -75,7 +75,9 @@ def test_the_instruction_is_another_tasks(tmp_path, monkeypatch):
         assert not (tmp_path / f"derived/reason-v2/so100_x/label-{name}" / E.MISMATCHED).exists() and V.build_rows(tmp_path, "so100_x", name)[0]
 
 
-def test_publish_lists_them_for_the_loader(tmp_path, monkeypatch):
+@pytest.mark.parametrize("new", (False, True))
+def test_publish_lists_them_for_the_loader(tmp_path, monkeypatch, new):
+    """new: a source that takes its labels from the runs of new requests (so100_v1)."""
     more = reason_more.more_root(tmp_path)
     more.mkdir(parents=True)
     (more / "datasets").symlink_to(tmp_path / "datasets")
@@ -84,11 +86,16 @@ def test_publish_lists_them_for_the_loader(tmp_path, monkeypatch):
     run = V.SourceRun(more, "so100_x", "x", None, {"so100_x-0", "so100_x-1"})
     gone, stays = run.chains                                    # in the order they are asked
     monkeypatch.setattr(V.rr, "left_out", lambda found, tasks, motions: tasks[:1])                # as if a repair had changed only the jaw word there
-    label(more, monkeypatch, "so100_x", "off", [*OTHER, SEEN, FITS("same"), plain_reply(run.expects[stays])], f"{gone},{stays}")
+    monkeypatch.setattr(E, "NEW_ONLY", ("so100_x",) if new else ())
+    label(more, monkeypatch, "so100_x", reason_more.NEW_RUNS[0] if new else "off", [*OTHER, SEEN, FITS("same"), plain_reply(run.expects[stays])], f"{gone},{stays}")
     dst = tmp_path / "derived/reason-v2/so100_x/label-off"
     dst.mkdir(parents=True)
     (dst / E.MISMATCHED).write_text('{"99": "older"}')
     monkeypatch.setattr(reason_more.RM, "repair_table", lambda *a, **k: {})
+    with monkeypatch.context() as m, pytest.raises(SystemExit, match="another task's instruction"):
+        m.setattr(L, "FEW", 1)
+        reason_more.cmd_publish(SimpleNamespace(root=tmp_path, sources="so100_x"))
+    assert not (dst / "reasoning.parquet").exists()
     reason_more.cmd_publish(SimpleNamespace(root=tmp_path, sources="so100_x"))
     assert list(json.loads((dst / V.rr.FLIPPED).read_text())) == [stays[-1]]
     assert E.mismatched(dst / "reasoning.parquet") == {99: "older", int(gone[-1]): f"put the block {gone[-1]} in the bowl"}

@@ -201,12 +201,15 @@ def cmd_publish(a):
         if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in runs_of(s)):
             RM.need_rule(V, base, s)
             built[s] = new_rows(base, s)
+            tried = built[s][2]
         elif s not in NEW_ONLY and (run / "replies.jsonl").exists():
             RM.need_rule(V, base, s)
             tried = V.read_jsonl(run / "attempts.jsonl")
-            if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
-                raise SystemExit(f"{s}: {why}")
             built[s] = (*V.build_rows(base, s, "off"), tried)
+        else:
+            continue
+        if (why := V.lk.too_many(V.lk.mismatched(tried), V.lk.looked(tried))) and not getattr(a, "allow_many", False):
+            raise SystemExit(f"{s}: {why}")
     for s in a.sources.split(","):
         dst, new_only = Path(a.root) / "derived" / "reason-v2" / s / "label-off", s in NEW_ONLY
         run = base / "derived" / "reason-v2" / s / "label-off"
@@ -228,7 +231,8 @@ def cmd_publish(a):
         gone = {str(e): x for e, x in flagged(s, a.root).items()}
         t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
         gone.update({str(r["episode_index"]): r["instruction"] or "" for r in t.select(["episode_index", "instruction", "instruction_matches_video"]).to_pylist() if r["instruction_matches_video"] is False})
-        if new_only:                                     # once found, an episode stays out: one "fits" of a later reply does not bring it back
+        if new_only:                                     # also what the two looks of any of its runs found (so100_v1), which has no rows. Once found, an episode stays out: one "fits" of a later reply does not bring it back
+            gone.update(V.told_of(base, s, V.lk.mismatched(attempts, s)))
             t = t.filter(pa.array([str(e) not in gone for e in t["episode_index"].to_pylist()], pa.bool_()))
         if pick_only(s):                                 # after the flags above: an instruction that does not fit keeps its episode out, whatever the task
             count = collections.Counter()

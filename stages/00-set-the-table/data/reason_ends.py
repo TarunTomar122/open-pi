@@ -1068,7 +1068,8 @@ def own_episodes(rows: list[dict], count: collections.Counter | None = None) -> 
     return out
 
 
-_LONG_ACT = re.compile(r"\b(?:draw(?!er)|draws|drawing|write|writes|writing|sketch\w*|paint(?:s|ing)?|colou?r\s+in|scribbl\w*|trac(?:e|es|ing)|doodl\w*|pour(?:s|ing)?)\b(?!\s+(?:board|pad|paper|tablet|tool|pen)\b)", re.I)
+_LONG_ACT = re.compile(r"(?:^\W*|[,;:]\s*|\b(?:and|then|to|by|start|begin|continue|finish|keep|robot|arm|gripper|\w+ly)\s+)"          # the act itself, not "put the paint brush in the cup" or "place the marker on the drawing"
+                       r"(?:draw(?!er)|draws|drawing|write|writes|writing|sketch\w*|paint(?:s|ing)?|colou?r\s+in|scribbl\w*|trac(?:e|es|ing)|doodl\w*|pour(?:s|ing)?)\b(?!\s+(?:board|pad|paper|tablet|tool|pen|brush\w*|bottles?|cans?|tubes?|jugs?|pots?|cups?|box|book|set|roller|marker|is|was)\b)", re.I)
 
 
 def one_long_step(instruction: str | None, plan) -> bool:

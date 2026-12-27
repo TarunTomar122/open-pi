@@ -393,7 +393,7 @@ def gone_to_rest(S: np.ndarray, r: int, z: int | None) -> bool:
 _IS_CLEAR = re.compile(rf"{_ME}\s+(?:(?:is|are|stays?|remains?|now|still|open|empty|fully|and|closed|partly|high)\s+)*clear\b|\bclear\s+(?:above|of)\b|\bno\s+longer\s+(?:hold|touch|grip|grasp)\w*|"
                        r"\breleased\b|\blet\s+go\s+of\b|\b(?:has|have)\s+let\s+go\b", re.I)
 _TO_CLEAR = re.compile(r"\b(?:mov(?:e|es|ing)|goal|stay|keep|get|back|lift|retreat|withdraw|raise|pull|retract|swing)\b[^.;,]*\bclear\b|^\W*(?:now\s+)?(?:let\s+go|release)\b|\b(?:partly|partially|not|being|before|until|yet|never)\b|"
-                       r"\blifted\s+clear\b", re.I)
+                       r"\blifted\s+clear\b|\bbe\s+(?:let\s+go|released)\b|\b(?:path|way|route)\b[^.;,]*\bclear\b", re.I)
 
 
 def clear_early(text: str | None) -> str | None:
@@ -406,8 +406,9 @@ def clear_early(text: str | None) -> str | None:
 
 
 _AGAIN = r"^\W*(?:(?:now|next|then|first|so|and|goal:|prepare\s+to|ready\s+to|continue\s+to|finally)\s+)*"
-_TAKE = re.compile(_AGAIN + r"(?:grasp|grab|pick(?:\s+up)?|reach\s+for|lift\s+(?:up\s+)?(?!the\s+(?:arm|gripper)|up\b|and\b|away\b|shoulder|elbow|clear)(?=the\b|a\b|it\b))\b", re.I)
-_GIVE = re.compile(_AGAIN + r"(?:let\s+go|release(?!\s+(?:is|was|has|succe\w+|worked|confirm\w+|done))|drop|place|put|insert|stack|open\s+the\s+(?:gripper|fingers|jaws)|open\s+(?:gripper|fingers|jaws)|lower\s+(?=the\b|it\b)(?!the\s+(?:arm|gripper|elbow|shoulder|wrist))|carry)\b", re.I)
+_REPORT = r"(?!\s+(?:is|was|has|succe\w+|worked|confirm\w+|done|complete\w*)\b)"          # "Place is done."
+_TAKE = re.compile(_AGAIN + r"(?:grasp|grab|pick(?:\s+up)?|reach\s+for(?!\s+(?:the\s+|its\s+)?(?:start\w*|rest\w*|home)\b)|lift\s+(?:up\s+)?(?!the\s+(?:arm|gripper)|up\b|and\b|away\b|shoulder|elbow|clear)(?=the\b|a\b|it\b))\b" + _REPORT, re.I)
+_GIVE = re.compile(_AGAIN + r"(?:let\s+go|release|drop|place|put|insert|stack|open\s+the\s+(?:gripper|fingers|jaws)|open\s+(?:gripper|fingers|jaws)|lower\s+(?=the\b|it\b)(?!the\s+(?:arm|gripper|elbow|shoulder|wrist))|carry)\b" + _REPORT, re.I)
 
 
 def done_already(text: str | None, off: bool) -> str | None:

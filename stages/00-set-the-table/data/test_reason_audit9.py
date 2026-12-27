@@ -122,7 +122,8 @@ def test_limits():
 
 @pytest.mark.parametrize("instruction, plan, out", (
     ("draw a robot head", ["draw a robot head"], True), ("pouring coffee in a cup", ["grasp the pitcher", "pour coffee into the cup", "place the pitcher back"], True), ("sketch it", ["move the pen"], True),
-    ("draw two eyes", ["draw the first dot", "draw the second dot"], False), ("open the drawer", ["open the drawer"], False), ("put the drawing board away", ["put the drawing board away"], False)))
+    ("use the pen to draw a circle", ["use the pen to draw a circle"], True), ("grasp the jug, pour the water", ["grasp the jug, pour the water"], True), ("put the paint brush in the cup", ["put the paint brush in the cup"], False),
+    ("x", ["grasp the paint bottle"], False), ("x", ["place the marker on the drawing"], False), ("x", ["grab the pouring jug"], False), ("x", ["pick up the red and paint tubes"], False), ("draw two eyes", ["draw the first dot", "draw the second dot"], False), ("open the drawer", ["open the drawer"], False), ("put the drawing board away", ["put the drawing board away"], False)))
 def test_one_long_step(instruction, plan, out, tmp_path):
     rows = [dict(r, instruction=instruction, plan=plan) for r in chain([])]
     assert E.one_long_step(instruction, plan) == out and (E.pick_rows(rows) == []) == out
@@ -136,3 +137,39 @@ def test_one_long_step(instruction, plan, out, tmp_path):
 
 def test_so100_v1_is_published_from_the_new_run():
     assert "so100_v1" in E.NEW_ONLY and "so100_v2" not in E.NEW_ONLY and "sensors15" in M.runs_of("so100_v1") and Q.ASKED_BY["sensors15"] == "sensors-15" in Q.BUILDS          # asked by 1d5f0c6; its requests are as today's
+
+
+@pytest.mark.parametrize("text, reads", (("Place is done.", None), ("Drop succeeded.", None), ("Pick is done", None), ("Reach for the start pose.", None), ("Reach for the cube.", R.AGAIN), ("Place the cube.", R.AGAIN),
+                                         ("The cube can be released now.", None), ("The path is clear of objects.", None), ("The gripper is clear of objects.", R.STILL_THERE), ("The cube is released now.", R.STILL_THERE)))
+def test_reports_and_plans(text, reads):
+    assert (R.done_already(text, True) == text, R.clear_early(text) == text) == (reads == R.AGAIN, reads == R.STILL_THERE)
+
+
+def test_between_15_and_30_degrees(tmp_path, monkeypatch):
+    """The arm is off the thing at 15 degrees, and its jaws shut again beside the thing let nothing go either."""
+    S, A = so_arm()
+    S[40:, :2] = S[40, :2] + np.stack([np.interp(np.arange(40, N), [40, 44], [0, -20]), np.zeros(N - 40)], 1)               # 20 degrees away, to the end
+    let = {f: dict(think="The gripper has let go.") for f in (40, 48, 56)}
+    assert after(tmp_path, monkeypatch, let, R.STILL_THERE, S, A) == [(40, "think")]
+    S[40:, :2] = S[40, :2]                                                                                                   # it stays there
+    assert [f for f, _ in after(tmp_path, monkeypatch, let, R.STILL_THERE, S, A)] == [40, 48, 56]
+    assert after(tmp_path, monkeypatch, {f: dict(subtask="let go of the cube") for f in (40, 48, 56)}, R.AGAIN, S, A) == [(56, "subtask")]           # shut from row 50
+
+
+def test_a_narrow_last_closing_is_of_empty_jaws():
+    """Under half as wide as the hold before it, though not as good as shut."""
+    from types import SimpleNamespace
+    jaws = lambda end: SimpleNamespace(kind="joint", known=True, fixed=False, c=np.full(20, end), cs=[dict(a=2, z=6, held=True, width=.4), dict(a=15, z=20, held=None, width=end)])
+    S = np.zeros((20, 7))
+    assert R.last_release(jaws(.15), S) == 6 and R.last_release(jaws(.25), S) is None
+
+
+def test_moving_jaws_that_never_let_go_are_not_clear():
+    for grip in ("opening (the jaws are moving open in this frame)", "closing (the jaws are moving shut in this frame)"):
+        assert E.clean_ends(chain([(grip, "The duck is on the square, done.", "It moves. Goal: done. Move up.")]))[0]["subtask"] == "let go and move clear of the duck"
+
+
+def test_the_fractal_episodes_of_the_audit():
+    """81825 is in no other list: its text has to be the store's."""
+    from reason_look import FOUND
+    assert FOUND["fractal-81825"] == "place rxbar blueberry into bottom drawer"
