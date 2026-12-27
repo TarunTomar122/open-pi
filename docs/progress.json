@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T23:25:00Z",
+  "updated": "2026-12-27T23:27:00Z",
   "current": 6,
   "next": "Stage 5 goes on with more practice rounds: we found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The main run waits for the full report of its dress rehearsal, which is running on 8 GPUs.",
   "current_run": null,
@@ -912,48 +912,41 @@
             "to": 6,
             "cls": "side",
             "title": "Reasoning labels",
-            "sub": "Bridge done · more robots now · audited every 6 h",
+            "sub": "Bridge and one SO-100 set go into v2",
             "detail": {
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
               "from": "Bridge episodes and the object boxes from our detector.",
-              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. Bridge is done and public. For the other robots we label about 39,000 more sequences. Every 6 hours we read a sample of new ones against the video, step by step.",
+              "want": "An open 397B model writes a short plan for each episode, checked and ready before v2 starts. A separate model reads 20 sample chains from each new set, and only sets under 20% wrong go into v2.",
               "specs": [
                 [
-                  "chains",
-                  "Bridge done; DROID and Fractal restarting on the improved request; SO-100 and YAM after one more test run"
+                  "in v2",
+                  "Bridge and one SO-100 set (about 11% wrong)"
                 ],
                 [
-                  "speed",
-                  "about 400 sequences an hour at 48 requests at once"
+                  "left out",
+                  "Fractal (49% wrong), DROID, YAM and the other two SO-100 sets"
                 ],
                 [
-                  "fallback",
-                  "an open 27B model on the GPU between stages"
+                  "share",
+                  "about 6% of v2 draws"
                 ],
                 [
                   "checks",
-                  "format check, gripper sensors, arm motion, and a 6-hourly audit against the video"
-                ],
-                [
-                  "audit 1",
-                  "wrong steps: DROID 19%, Fractal 17%, SO-100 30 to 51%, YAM about 60%"
-                ],
-                [
-                  "audit 2",
-                  "with the improved request: DROID 10%, Fractal 13%, SO-100 27%, YAM 37%"
+                  "format check, gripper sensors, arm motion, and a separate model reading 20 sample chains per set"
                 ],
                 [
                   "next",
-                  "relabel DROID and Fractal with the improved request; fix pushes and mismatched instructions on SO-100; YAM without cloth folding"
+                  "empty the public Fractal and DROID reasoning tables"
                 ]
               ],
               "pass": "labels done and checked before v2 starts on day 8",
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "status_note": "Bridge done and public. Fractal passes our audit and keeps labelling. DROID and YAM reasoning stay out of v2 for now (too many wrong steps); SO-100 is close and gets an independent read",
-            "name": "Reasoning dataset"
+            "status_note": "Bridge is done and public. One new SO-100 set passed our check and goes into v2. The reasoning for Fractal, DROID, YAM and the other two SO-100 sets failed and stays out. We will empty the public Fractal and DROID reasoning tables, so nobody trains on them",
+            "name": "Reasoning dataset",
+            "progress": 0.9
           },
           {
             "k": "dt",
@@ -1276,8 +1269,8 @@
       {
         "name": "Multi-robot reasoning chains",
         "status": "now",
-        "note": "Bridge and the first 11,661 multi-robot chains are public. We read samples against the video every 6 hours, and only sources under 20% wrong steps go in. Fractal passed (11%) and keeps labelling. DROID stayed at 25% even with new checks and YAM at 37%, so their reasoning stays out of v2 for now; their actions and video stay in. One fresh DROID test on the final checks decides it for good. SO-100 sets now score 8 to 17% in our own read and get an independent read next",
-        "progress": 0.35
+        "note": "the checks are finished. A separate model read 20 sample chains from each new set, and a set had to be under 20% wrong to go in. One SO-100 set passed (about 11% wrong) and goes into v2. Fractal (49% wrong), DROID, YAM and the other two SO-100 sets failed, so their reasoning stays out of v2. Reasoning is about 6% of what v2 trains on. Still to do: we will empty the public Fractal and DROID reasoning tables, so nobody trains on them",
+        "progress": 0.9
       },
       {
         "name": "Shared action tokenizer and statistics",
