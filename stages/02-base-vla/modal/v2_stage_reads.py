@@ -247,7 +247,7 @@ def own(folder: Path, root: Path):
 
 
 def _plant(args):
-    data, dst, off, size, at = args
+    data, dst, off, size, at, mtime = args
     s, d = os.open(data, os.O_RDONLY), os.open(dst, os.O_WRONLY)
     k = 0
     while k < len(off):                     # 64 MB of the pack at a time
@@ -258,6 +258,7 @@ def _plant(args):
         k = e
     os.close(s)
     os.close(d)
+    os.utime(dst, ns=(mtime, mtime))        # the mix cache's name holds the wrist shards' times (mix_cache.py)
     return int(size.sum())
 
 
@@ -283,6 +284,7 @@ def plant_jobs(folder: Path, root: Path, disk: Path) -> list:
     for k, (rel, total) in enumerate(files):
         here = root / rel
         own(here.parent, root)
+        mtime = here.stat().st_mtime_ns
         dst = disk / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         with open(dst, "wb") as g:
@@ -290,7 +292,7 @@ def plant_jobs(folder: Path, root: Path, disk: Path) -> list:
         here.unlink()
         here.symlink_to(dst)
         a, b = cut[k], cut[k + 1]
-        jobs.append((str(folder / "data.bin"), str(dst), off[a:b], size[a:b], at[a:b]))
+        jobs.append((str(folder / "data.bin"), str(dst), off[a:b], size[a:b], at[a:b], mtime))
     return jobs
 
 

@@ -26,6 +26,8 @@ How it works:
 
 "H100", not "H100!": Modal may then give a faster GPU, for the price of the H100. The stores are copied since the loader gets a third of the samples it needs
 from the volume (V2_PREFLIGHT.md); that is about 2 TB [est], with the GPUs waiting. --data volume leaves the copy out, for a short test.
+--data <folder>/reads, a folder of opi-runs with the read packs of a short run (v2_stage_reads.py list and copy), puts only those reads in memory:
+105 GB for 3,000 steps in 2 minutes (27 December). A long run reads more than a machine holds, so it keeps --data local.
 Not tried on Modal yet (26 December): before the launch, run a short one (--run-id drill --init none --steps 400 --extra="--ckpt-every-min 3"), stop
 its container by hand after a save, and look whether the next attempt goes on from there.
 """
@@ -56,6 +58,7 @@ ARGS = ("init", "steps", "gpu", "gpus", "max_hours", "data", "extra")      # of 
 MORE = ("--allow-more-steps", "--allow-resume-changes")      # what train.py wants for a resume with a larger --steps
 OURS = ("--steps", "--gpus", "--init", "--run-id", "--out", "--page-out", "--max-hours")      # train.py flags that the launcher sets and goes by
 DAY = 24 * 3600                                  # Modal's limit for one call
+SHM, SHM_LEFT = "/dev/shm", 150 << 30            # memory as a disk, and what of it stays free for the data workers
 DISK = 3 * 1024 * 1024                           # MiB of local disk, the most Modal gives: the stores are about 2 TB [est]
 app = modal.App(APP)
 runs_vol, vols = Pf.runs_vol, Pf.vols
@@ -130,6 +133,30 @@ def problems(out: Path, init: str, cache: Path) -> list[str]:
     return bad
 
 
+def plant_pack(e: dict, folder: Path, threads: int = 96):
+    """A short run's own reads (v2_stage_reads.py list and copy) in place of the stores. The packs are copied whole first, with many threads:
+    planting straight from the volume reads a store file's part of a pack with one thread. All of it goes into memory if there is room: 5.4
+    million small writes went to the container's disk at 95 MB/s on 27 December (19 minutes of 8 GPUs, and then the time limit), to /dev/shm in
+    2. A read that is not in the pack gives zeros, which are no picture, so the run cannot train on a wrong one."""
+    t0, work = time.time(), Path(Pf.WORK)
+    size = K.pack_bytes(folder)
+    if not size:
+        raise RuntimeError(f"no read packs in {folder}")
+    at = work / "pack"
+    if shutil.disk_usage(SHM).free > 2.2 * size + SHM_LEFT:      # the pack and the files made of it, beside what the loaders share
+        at = Path(SHM) / "pack"
+        (Path(SHM) / "disk").mkdir(exist_ok=True)
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "disk").symlink_to(Path(SHM) / "disk")            # where Pf.plant puts the files
+    K.copy_pack(folder, at, threads)
+    K.say(f"copied {size / 1e9:.1f} GB of read packs to {at} in {time.time() - t0:.0f} s")
+    rc, out = Pf.plant(e, work / "log" / "plant.log", str(at), min(64, os.cpu_count() or 32))
+    if rc:
+        raise RuntimeError(f"planting the read packs failed: {out[-1500:]}")
+    shutil.rmtree(at)
+    K.say(f"the reads are in place after {time.time() - t0:.0f} s")
+
+
 # ---------- one attempt ----------
 def guarded(*a) -> dict:
     """An error comes back as a dict: raised, a TimeoutError of the attempt's would look to the keeper like an attempt that still runs."""
@@ -170,6 +197,8 @@ def attempt(run_id: str, init: str, steps: int, gpus: int, max_hours: float, dat
             shutil.copytree(Pf.LAUNCH_CACHE, mixes, copy_function=shutil.copyfile, dirs_exist_ok=True)
         if data == "local":
             K.copy_local(data_links(Path(Gt.ROOT)), Path(Gt.ROOT), Path(Pf.WORK) / "disk", halt=halt)
+        elif data != "volume":                     # a folder of opi-runs with a short run's own reads
+            plant_pack(e, Path(Pf.RUNS) / data)
         if K.wanted(halt):
             raise K.Halted("asked to stop before the training")
         left = max(0.25, max_hours - (time.time() - t0) / 3600)      # Modal's 24 hours began with the call, not with train.py; 0 is no limit
@@ -260,8 +289,8 @@ def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = 
     the run's first ones (--change takes them). max_attempts: the most attempts of this launch; 0 = by --steps and --max-hours (most_attempts).
     Refused too: a loader option set in this shell alone, which the run would not get."""
     Gt.refuse_lost(os.environ)
-    if data not in ("local", "volume"):
-        raise SystemExit("--data: local or volume")
+    if data not in ("local", "volume") and not data.strip("/").endswith("/reads"):
+        raise SystemExit("--data: local, volume, or a folder of read packs in opi-runs (<name>/reads)")
     if not 0 < max_hours <= 23.5:
         raise SystemExit("--max-hours: up to 23.5, since Modal ends the call at 24 and the last validation, the save and the commit come after it")
     if not init:

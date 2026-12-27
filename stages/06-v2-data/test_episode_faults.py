@@ -43,7 +43,8 @@ def frames(source, root, split="train", **kw):
     from v2_frames import V2Frames
     out = io.StringIO()
     with redirect_stdout(out):
-        f = V2Frames(source, split, root=root, options=opts(**{k: v for k, v in kw.items() if k != "labels"}), labels=kw.get("labels"))
+        f = V2Frames(source, split, root=root, options=opts(**{k: v for k, v in kw.items() if k not in ("labels", "mismatched")}), labels=kw.get("labels"),
+                     mismatched=kw.get("mismatched"))
     f.log = out.getvalue()
     return f
 
@@ -119,6 +120,19 @@ def test_sets_leave(tmp_path, lists):
     lists("so100_v2,,,staged_failure,,sixpigs1/so100_pull_cube_error,", "so100_v2,3,train,duplicate,41,u/b,of so100_v1/9")
     f = frames("so100_v2", root, labels="off")
     assert set(f.ep_len) == {0, 2} and f.fault_drops == {"staged_failure": 1, "duplicate": 1}
+
+
+def test_a_listed_episode_that_left_before(tmp_path, lists):
+    """An episode that the reasoning labels leave out and the lists name too is still in the store: no unknown one, which would stop train.py
+    (the so100_v1 of the 4B rehearsal, 27 December). One of another set stays unknown."""
+    root = make_store(tmp_path / "v2", "so100_v2", [episode(41, set_name=s) for s in ("u/a", "u/a", "u/b", "u/b")])
+    said = {k: str(pq.read_table(root / "so100_v2" / "meta" / "episodes.parquet")["instruction"][k]) for k in (1, 3)}
+    lists("so100_v2,1,train,duplicate,41,u/a,of so100_v1/9", "so100_v2,3,train,no_wrist,41,u/b,frozen", "so100_v2,2,train,duplicate,41,u/b,of so100_v1/8")
+    f = frames("so100_v2", root, labels="off", mismatched=said)
+    assert f.mismatched_drops == 2 and set(f.ep_len) == {0} and not f.quality_problems, f.quality_problems
+    lists("so100_v2,1,train,duplicate,41,u/c,of so100_v1/9")
+    f = frames("so100_v2", root, labels="off", mismatched=said)
+    assert len(f.quality_problems) == 1 and "another packing" in f.quality_problems[0]
 
 
 def test_no_wrist(tmp_path, lists):

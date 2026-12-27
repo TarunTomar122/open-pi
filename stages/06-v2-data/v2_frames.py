@@ -895,9 +895,10 @@ class V2Frames:
             self.domain = SOURCES[source].domain
         self.no_video = self.value_only or bool(self.info.get("sim_data", False))   # nor from simulator pictures
         packed = dict(zip(et["episode"].to_pylist(), et["n_rows"].to_pylist()))
+        sets = dict(zip(et["episode"].to_pylist(), et["set"].to_pylist())) if SOURCES[source].kind == "community" and "set" in et.column_names else None
         et = self._drop_mismatched(et, mismatched, split)
         et = self._episode_fixes(et, split)
-        all_eps = et = self._listed_faults(self._drop_junk(et, split), packed, split)
+        all_eps = et = self._listed_faults(self._drop_junk(et, split), packed, split, sets)
         et = et.filter(pc.equal(et["split"], split)).sort_by("episode")
         et = self._deny_done(et, all_eps, split)
         et = self._set_rules(et, split)
@@ -1333,13 +1334,13 @@ class V2Frames:
             et = et.set_column(et.column_names.index(c), et.schema.field(c), pa.array(v, et.schema.field(c).type))
         return et.filter(pa.array(keep, pa.bool_()))
 
-    def _listed_faults(self, et, packed, split):
+    def _listed_faults(self, et, packed, split, sets=None):
         """The episode table (every split) after episode_faults.py's lists, always on: listed episodes leave, listed phrases are taken
         off (the episode leaves with its last one), and bridge_ivy's unsure or unfinished texts leave. self.no_wrist and
         self.stale_start hold what __init__ does with the rows; self.fault_drops counts this split by fault. packed: {episode: n_rows} of
-        the whole store, for the check that the lists' numbers mean this packing."""
+        the whole store, for the check that the lists' numbers mean this packing. sets: {episode: set} of the whole store too (community sets
+        alone): a listed episode that _drop_mismatched or _drop_junk has already left out is still in the store, and is no unknown one."""
         eps = et["episode"].to_pylist()
-        sets = dict(zip(eps, et["set"].to_pylist())) if SOURCES[self.source].kind == "community" and "set" in et.column_names else None
         f = Faults(self.source, packed, sets)
         self.no_wrist, self.stale_start, self.fault_drops = f.no_wrist, {}, {}
         if f.unknown:

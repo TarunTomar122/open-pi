@@ -608,6 +608,31 @@ def _numbers(x, at=""):
     return {at: x}
 
 
+def test_val_at_start():
+    """--val-at-start 0 leaves out step 0's validation alone: the later ones, the gate check with them, every loss, the weights and Adam's
+    moments are those of the run with it, bit for bit, on 2 processes, with GPU 0 validating and with every process its share."""
+    import compare_ckpts as CC
+    import test_v2 as T
+    smoke_data.make_v2_root(DATA)
+    base = ["--steps", "4", "--val-every", "2", "--wrist", "1", "--text-ratio", "0.5", "--val-samples", "4"]
+    out = {}
+    for share in (0, 1):
+        ids = [f"mg-v0-{share}-{on}" for on in (1, 0)]
+        fresh(*ids)
+        for on, rid in zip((1, 0), ids):
+            T._v2_loader_run([*base, "--parallel-val", str(share), "--val-at-start", str(on)], rid, gpus=2)
+        a, b = (_val_rows(i) for i in ids)
+        vals = lambda x: sorted(s for s, rows in x.items() if any("val" in r for r in rows))
+        assert vals(a) == [0, 2, 4] and vals(b) == [2, 4], (vals(a), vals(b))
+        x, y = (_numbers({s: v for s, v in r.items() if s > 0}) for r in (a, b))
+        assert x.keys() == y.keys(), sorted(set(x) ^ set(y))[:10]
+        assert not [k for k in x if x[k] != y[k] and x[k] == x[k]], [(k, x[k], y[k]) for k in x if x[k] != y[k]][:5]
+        ck = CC.compare(*(OUT / i / "ckpt" / "sharded" for i in ids), 2)
+        assert ck["same"], ck
+        out[f"parallel {share}"] = dict(numbers_logged=len(x), checkpoint_numbers=ck["numbers"])
+    return out
+
+
 def test_parallel_val():
     """--parallel-val: 2 processes measure the validation batches, each its share, against GPU 0 alone. Every number that a run logs
     is the same bit for bit, at every validation: the held-out answers, v2's losses, the chunk errors, the value checks with their
@@ -1967,7 +1992,7 @@ def test_overfit():
 TESTS = [test_rank_slice, test_rank_balance, test_sort_buckets, test_sorted_gradients, test_fused_adamw, test_prefetch, test_all_speed_flags, test_flow_draws,
          test_stop_with_device_prefetch, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_lopsided_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
-         test_wrist_run, test_two_wrist_run, test_latent_fsdp, test_past_fsdp, test_c1_gradients, test_two_backward_run, test_parallel_val, test_background_save, test_async_save_run,
+         test_wrist_run, test_two_wrist_run, test_latent_fsdp, test_past_fsdp, test_c1_gradients, test_two_backward_run, test_parallel_val, test_val_at_start, test_background_save, test_async_save_run,
          test_overfit]
 
 TESTS += [test_stop_by_interrupt]

@@ -1027,6 +1027,8 @@ def parse_args(argv=None):
                     help="2b with v2 parts: every n steps, print and log the training losses of each robot source (flow, fast, vit, "
                          "value, video: means over its samples since the last time; value without the outcome weights). 0: never")
     ap.add_argument("--val-every", type=int, default=5000)
+    ap.add_argument("--val-at-start", type=int, default=1, choices=[0, 1], help="0: no validation at step 0, whose model has not trained "
+                    "yet (11 minutes on GPU 0 for the 4B run while 7 GPUs wait; --parallel-val 1 shares it out instead). The later ones stay")
     ap.add_argument("--val-samples", type=int, default=2048, help="2b: validation frames; 2a: held-out records")
     ap.add_argument("--val-batch", type=int, default=64)
     ap.add_argument("--val-fixed-every", type=int, default=None,
@@ -2826,7 +2828,7 @@ def train(a, dist):
     if resume:
         saved_at(step)      # an older checkpoint may have been put back by hand: the file still had the newer one's step
     try:
-        if step == 0 and not a.overfit and a.val_every:
+        if step == 0 and not a.overfit and a.val_every and a.val_at_start:
             validate(0)
             log.publish()
             t_log = time.time()      # the first log line's step time is the steps' alone
