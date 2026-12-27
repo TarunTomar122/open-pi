@@ -721,9 +721,21 @@ NEW_ONLY = ("droid", "fractal")      # sources that train on labels made with th
 ASKED = b"open-pi request"           # a table's metadata: the rules its labels were asked by, written by reason_more.py publish
 
 
+DROID_ON = "OPI_V2_DROID_REASONING"   # 1: DROID gives reasoning again, everywhere at once (plan, publish, export, the loader and its shares); unset or 0: none
+
+
+def droid_on(env=None) -> bool:
+    x = ((os.environ if env is None else env).get(DROID_ON) or "0").strip().lower()
+    if x not in ("0", "1", "off", "on"):
+        raise ValueError(f"{DROID_ON}={x!r}: use 1 or 0")
+    return x in ("1", "on")
+
+
 # Sources whose reasoning is left out by decision; their actions and video stay
 NO_REASONING = {"droid": "reasoning that is left out: 25% of its steps were wrong in the independent read of 27 December (60 of 237), most of them ahead of the video or about another object",
                 "yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate"}
+if droid_on():
+    del NO_REASONING["droid"]
 
 
 def old_request(source: str, path) -> str | None:

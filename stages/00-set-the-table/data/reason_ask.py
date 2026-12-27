@@ -5,6 +5,8 @@ gets). All of it comes from the packed store: the numbers of data/, and the plac
                goes back once (reason_v2.jaw_errors)
   gripper      SO-100: the gripper hint from the whole episode's readings (reason_sensors.Jaws). The command alone said "open (nothing held in this
                frame)" of jaws that stand still on a thick object (so100_v3 24386, 6640; the audit of 26 December).
+               DROID: "closing" as long as the jaws are on their way shut (reason_sensors.Jaws.closes). The command said "closed", or "stopped part-way
+               (probably holding something)", of jaws that were still open or moved (33870, 17598 and 58912, the read of 27 December).
   timeline     one line for the header: at which keyframes the jaws are shut and whether something stopped them; for one arm also when they
                begin to close and to open
   not_lifted   the jaws closed on something within the last JUST_S seconds (Fractal's do not say on what), and the gripper has not risen by
@@ -13,6 +15,7 @@ gets). All of it comes from the packed store: the numbers of data/, and the plac
                right arm's), or from the old wrist/ with both views in one picture where a shard has no pair
   unheld       SO-100: why shut jaws hold nothing here: they have been shut since the start (never(); so100_v1 8541 pushes a card and was told as a hold),
                or they shut on nothing. The request says it, and check() refuses a reply that says something is held or lifted there
+  home         no arm has moved, turned or used its jaws yet (reason_sensors.not_begun). It is not in the request: check() refuses a memory that has something done there
   mid          the main picture halfway to the next keyframe
   at_start     SO-100 and YAM: the arms that are still at their starting pose, with what they take first well away from it (reason_sensors.at_start). The request
                says it: SO-100 and YAM labels said "reached" or "above" at 1.6 s of an arm that had not moved (the pilots of 27 December)
@@ -46,10 +49,10 @@ FILE = "asks.parquet"
 JUST_S = 2.5
 BRIEF_S = 1.5                  # jaws told to close for no longer than this
 SWING = 0.15                   # YAM jaws that move by less than this do not close or open
-FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, back=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
+FIELDS = dict(gripper=None, jaws=None, timeline=None, not_lifted=False, unheld=None, at_start=None, home=False, back=False, wrist_offset=-1, wrist_size=0, right_offset=-1, right_size=-1, mid_row=-1, mid_offset=-1, mid_size=0)
 NOT_SURE = "not sure"
 MOVING_OPEN = "opening (the jaws are moving open in this frame)"
-SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("back", pa.bool_()),
+SCHEMA = pa.schema([("episode_index", pa.int64()), ("frame", pa.int64()), ("gripper", pa.string()), ("jaws", pa.string()), ("timeline", pa.string()), ("not_lifted", pa.bool_()), ("unheld", pa.string()), ("at_start", pa.string()), ("home", pa.bool_()), ("back", pa.bool_()),
                     ("wrist_offset", pa.int64()), ("wrist_size", pa.int64()), ("right_offset", pa.int64()), ("right_size", pa.int64()), ("mid_row", pa.int64()), ("mid_offset", pa.int64()), ("mid_size", pa.int64())])
 
 
@@ -235,13 +238,16 @@ def facts(V, source: str, root, by_episode: dict[int, list[dict]], ask: dict) ->
                                        jaws=" | ".join(f"{side}: {arm.at(r['frame']) or NOT_SURE}" for side, arm in arms.items()) if two else j.at(r["frame"]))
                 if ask.get("grip") and not two:
                     x["gripper"] = jaw_hint(V, j, cmd, f)
+                if not two and (way := j.closes(f, rate)):
+                    x["jaws"], x["gripper"] = way, V.CLOSING if way == R.STILL_OPEN else V.SHUTTING
+                x["home"] = R.not_begun(list(parts.values()), f, "joint" if two else j.kind, 1.0 if two else wide)
                 if ask.get("push") and not two:
                     x["unheld"] = unheld(j, cmd, f)
                 if ask.get("start"):
                     x["at_start"] = ",".join(side for side, X in parts.items() if R.at_start(X, "joint" if two else j.kind, closes[side], f, full=full[side]) in ("far", "aside")) or None
                 x["back"] = back is not None and f >= back
                 if ask.get("lift_note") and not two and (c := j.now(f)) and (c["held"] or robot in R.ONLY_OPEN_OR_SHUT) and (up := R.risen(S, c, f)) is not None:
-                    x["not_lifted"] = bool(up < R.RISE and (f - c["a"]) / rate <= JUST_S and not V.holds_nothing(r["gripper"]))
+                    x["not_lifted"] = bool(up < R.RISE and (f - c["a"]) / rate <= JUST_S and not V.holds_nothing(x["gripper"]))
                 if (e, f) in seen.get("wrist", {}):
                     x["wrist_offset"], x["wrist_size"] = seen["wrist"][e, f]
                 elif pair and any((e, f) in t for t in seen.values()):

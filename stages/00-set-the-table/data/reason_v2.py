@@ -1030,6 +1030,7 @@ def expect_for(krs, ask: dict | None = None) -> dict:
         more.update(plain=" ".join([krs[0]["instruction"], *(krs[0].get("instructions") or [])]), obs=bool(ask.get("arm_obs")), digits=own_digits(krs))
         more["jaws"] = {r["step_id"]: r["jaws"] for r in krs if r.get("jaws")}
         more["unheld"] = {r["step_id"]: r["unheld"] for r in krs if r.get("unheld")}
+        more["home"] = [r["step_id"] for r in krs if r["is_task"] and r.get("home")]
         more["freed"] = rr.freed(krs, arm_grippers)
         if ask.get("cycles") and two:
             more.update(unfinished=before_last_close(krs))
@@ -1321,6 +1322,11 @@ def jaw_spots(reply: dict, expect: dict) -> list[tuple[str, str, str, str]]:
     for i, col, text in rr.texts(reply):
         if not (jaws := expect["jaws"].get(i)):
             continue
+        if jaws in (sensors.STILL_OPEN, sensors.HALF_WAY):
+            if x := col != "subtask" and sensors.held_early(text, jaws, held_claims):
+                err.append((i, col, x, f"{i} {col}: {x[:120]!r}, {JAWS} still on its way shut here{', and as good as open' if jaws == sensors.STILL_OPEN else ''}, so it holds nothing yet. "
+                                       "Look at this frame again and say where the fingers are"))
+            continue
         arms = arm_grippers(jaws)
         for side, now in (arms or {"": jaws}).items():
             found = sensors.against_arm(text, side, now, True, arm_claims) if arms else sensors.against(text, now, None, None, "", held_claims)
@@ -1361,6 +1367,22 @@ def unheld_spots(reply: dict, expect: dict) -> list[tuple[str, str, str, str]]:
     return err
 
 
+def home_errors(reply: dict, expect: dict) -> list[str]:
+    """Memories that have something done at a task step where no arm has moved yet (reason_sensors.progress_early). The chain fails if it stays: every later step reads that memory."""
+    import reason_sensors as sensors
+    err, home, plan = [], set(expect.get("home") or ()), [str(t) for t in reply.get("plan") or []]
+    for s in reply.get("task_steps") or []:
+        mem = s.get("memory") or {}
+        if s.get("id") not in home or not isinstance(mem, dict):
+            continue
+        done = mem.get("done") if isinstance(mem.get("done"), list) else []
+        states = {str(o.get("name")): str(o.get("state") or "") for o in mem.get("objects") or [] if isinstance(o, dict)}
+        if x := sensors.progress_early(plan, [d is True for d in done], mem.get("event") if isinstance(mem.get("event"), str) else None, states):
+            err.append(f"{s['id']} memory: {x[:120]!r}, but the robot has not moved yet in this frame, so it has done nothing. Look at this frame again: keep every plan step false, tell only what is "
+                       "there, and leave out of the plan what is already so before the robot moves")
+    return err
+
+
 def unheld_errors(reply: dict, expect: dict) -> list[str]:
     return [x[-1] for x in unheld_spots(reply, expect)]
 
@@ -1376,7 +1398,7 @@ def check(reply: dict, expect: dict) -> tuple[list[str], list[str]]:
                 s[key] = to
                 fixes.append(f"{s.get('id')} {key}: 'stop' -> 'hold still'")
     more = (word_errors(reply, expect["plain"]) if "plain" in expect else []) + (obs_errors(reply, expect) if expect.get("obs") else []) + filler_errors(reply, expect)
-    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + more + unheld_errors(reply, expect) + lk.alike_errors(reply, expect.get("alike") or []) + jaw_errors(reply, expect)
+    return fixes, rf.validate(reply, expect) + v2_errors(reply, expect) + end_errors(reply) + home_errors(reply, expect) + more + unheld_errors(reply, expect) + lk.alike_errors(reply, expect.get("alike") or []) + jaw_errors(reply, expect)
 
 
 def stored_check(a: dict, expect: dict) -> tuple[list[str], list[str]]:

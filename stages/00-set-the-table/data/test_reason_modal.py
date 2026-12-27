@@ -18,7 +18,7 @@ def app(tmp_path):
     """Its functions without their decorators; the commands that they start are collected in `ran`, and `states` holds the status after each label pass."""
     names, ran, states = {"finished", "label_remote", "label", "publish_remote"}, [], []
     tree = ast.parse((Path(__file__).parent / "reason_modal.py").read_text())
-    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY", "OLD_RUNS")]
+    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names or isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("LONG", "NEW_ONLY", "OLD_RUNS", "DROID_ON", "DROID")]
     for n in body:
         if isinstance(n, ast.FunctionDef):
             n.decorator_list = []

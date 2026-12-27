@@ -2903,6 +2903,14 @@ def test_draw_weights_modal():
             else:
                 raise AssertionError((k, loader))
         ns["refuse_lost"]({k: "0.5"})                  # LOADER has the same
+    from types import SimpleNamespace
+    # DROID's reasoning is switched on from the shell: into LOADER, and with the image into the containers, which read this file too
+    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "DROID_ON") or isinstance(x, ast.If) and "DROID_ON" in ast.unparse(x.test)]
+    for v in ("", "1", "0"):
+        ns = dict(os=SimpleNamespace(environ={"OPI_V2_DROID_REASONING": v}))
+        exec(compile(ast.Module(keep, []), "v2_gates", "exec"), ns)
+        assert len(keep) == 3 and ns["LOADER"].get("OPI_V2_DROID_REASONING", "") == v
+    assert "if DROID_ON in LOADER:\n        img = img.env({DROID_ON: LOADER[DROID_ON]})" in ast.unparse(src)
 
 
 def main():

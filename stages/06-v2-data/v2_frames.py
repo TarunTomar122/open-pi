@@ -184,6 +184,14 @@ GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}
 # the value pool at 4% of all draws, human video at 4.5%, so the robots' demonstrations go from 75 to 91.5%, each
 # source by the same factor (no lean to any arm), with more reasoning (cooldown_weights, COOLDOWN_MIX).
 COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
+def _reason_ends():
+    p = str(HERE.parent / "00-set-the-table" / "data")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import reason_ends
+    return reason_ends
+
+
 # Reasoning draws by robot, as first decided (the user, 23 December 2026; REASON_MIX below has today's numbers): of the robot samples that carry
 # reasoning text, 35% WidowX (Bridge), 35% Franka (25% DROID; 10% for the long-horizon slice of
 # Stanford Hydra, FMB and MolmoAct Household and Tabletop, split by their chain counts, 570, 1,000, 310
@@ -204,13 +212,17 @@ COOLDOWN_FAILURES, COOLDOWN_HUMAN = 0.04, 0.045
 # draws. Since DROID left (below) that part is 24 to 34% at REASON_SHARE, and 5% for Franka; $OPI_V2_REASON_SHARE=0.15 with
 # $OPI_V2_REASON_SHARE_COOLDOWN=0.19 makes it 22 to 26% (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
 # 27 Dec: DROID gives none any more (reason_ends.NO_REASONING, as yam_molmoact). The other sources keep their ratio to each other; the
-# rest of the Franka family has too few labelled rows to take its place.
-REASON_MIX = {"bridge": 0.334,
+# rest of the Franka family has too few labelled rows to take its place. $OPI_V2_DROID_REASONING=1 brings DROID and the table from before back.
+REASON_MIX = {"bridge": 0.27,
+              "droid": 0.192, "hydra": 0.022, "fmb": 0.038, "molmoact_household": 0.012, "molmoact_tabletop": 0.005,     # 26.9
+              "fractal": 0.154,
+              "so100_v1": 0.031, "so100_v2": 0.031, "so100_v3": 0.088, "armnetbench": 0.004,                             # 15.4
+              "yam_abc": 0.153} if _reason_ends().droid_on() else {"bridge": 0.334,
               "hydra": 0.027, "fmb": 0.047, "molmoact_household": 0.015, "molmoact_tabletop": 0.006,                     # 9.5
               "fractal": 0.191,
               "so100_v1": 0.038, "so100_v2": 0.038, "so100_v3": 0.109, "armnetbench": 0.005,                             # 19.0
               "yam_abc": 0.190}
-REASON_ROBOT = {"bridge": "widowx", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
+REASON_ROBOT = {**({"droid": "franka"} if "droid" in REASON_MIX else {}), "bridge": "widowx", "hydra": "franka", "fmb": "franka", "molmoact_household": "franka",
                 "molmoact_tabletop": "franka", "fractal": "google_robot", "so100_v1": "so100/so101", "so100_v2": "so100/so101",
                 "so100_v3": "so100/so101", "armnetbench": "so100/so101", "yam_abc": "yam"}
 REASON_SHARE, REASON_SHARE_COOLDOWN = 0.25, 0.35
@@ -2975,14 +2987,6 @@ def reason_at(rows, j):
 
 REASON_COLUMNS = ["episode_index", "frame", "is_task", "memory_in", "effort", "think", "subtask", "memory_out", "motion",
                   "latest_subtask"]
-
-
-def _reason_ends():
-    p = str(HERE.parent / "00-set-the-table" / "data")
-    if p not in sys.path:
-        sys.path.insert(0, p)
-    import reason_ends
-    return reason_ends
 
 
 def load_reasoning(path) -> list[dict]:
