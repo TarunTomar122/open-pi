@@ -99,8 +99,8 @@ def plan_one(source: str) -> dict:
 
 
 @app.local_entrypoint()
-def plan(sources: str = NEW_ONLY):
-    """The other sources only by name: their episodes are picked anew, and runs asked with the keyframes that are there cannot go on."""
+def plan(sources: str):
+    """Always by name: the episodes are picked anew, and runs asked with the keyframes that are there cannot go on."""
     for r in plan_one.map(sources.split(","), return_exceptions=True):
         print(json.dumps(r) if isinstance(r, dict) else f"FAILED {type(r).__name__}: {str(r)[:300]}", flush=True)
 
@@ -245,7 +245,9 @@ def label(sources: str = "", run: str = "off", max_chains: int = 0, workers: int
     if run in OLD_RUNS:
         raise SystemExit(f"nothing labelled: the run {run} goes by an older rule. Go on with it from the checkout it was started from, or take a new run name")
     new = run in LONG[1:]
-    sources = sources or (NEW_ONLY if new else SOURCES)
+    if new and not sources:          # so100_v1 has its labels from sensors15, and Fractal waits for a pilot that passes
+        raise SystemExit(f"nothing labelled: name the --sources of the run {run} (it can take {NEW_ONLY})")
+    sources = sources or SOURCES
     if new and (other := set(sources.split(",")) - set(NEW_ONLY.split(","))):
         raise SystemExit(f"nothing labelled: `publish` takes the run {run} for {NEW_ONLY} alone, not for {', '.join(sorted(other))}")
     args = (sources, run, max_chains, workers, min_workers, chains or (3 if sheet else 0), name or run, hide_notes, ivy_project, ivy_floor, ask, no_cloth, allow_many)

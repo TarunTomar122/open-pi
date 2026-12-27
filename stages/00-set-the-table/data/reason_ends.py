@@ -914,6 +914,16 @@ for _s in SWITCHES:
         del NO_REASONING[_s]
 
 
+# Of the NEW_ONLY sources, the rules whose labels count: publish takes the runs that asked by them (reason_more.runs_of), and the loader and the export refuse a table with any other. Fractal's older
+# runs had 25 to 26% wrong steps. sensors-16 changed Fractal's requests alone, so so100_v1's labels by sensors-15 are as good. A source that is not named here takes the newest rule alone
+ASKS = {"droid": ("sensors-16", "sensors-15", "sensors-10", "sensors-6"), "fractal": ("sensors-16",), "so100_v1": ("sensors-16", "sensors-15"), "so100_v2": ("sensors-16",)}
+
+
+def asks_of(source: str) -> tuple[str, ...]:
+    """The rules whose labels count for a source of NEW_ONLY."""
+    return (PICK_ASKED,) if pick_only(source) else ASKS.get(source, (PICK_ASKED,))
+
+
 def old_request(source: str, path) -> str | None:
     """Why a source's table gives no reasoning: NO_REASONING, or labels of an older request, where only new ones count. Its `mismatched` episodes still leave the mix."""
     import pyarrow.parquet as pq
@@ -922,9 +932,13 @@ def old_request(source: str, path) -> str | None:
     asked = (pq.read_schema(path).metadata or {}).get(ASKED)
     if pick_only(source) and asked != PICK_ASKED.encode():
         return f"labels that were not all asked by {PICK_ASKED}, and with {SWITCHES[source]}=pick only those count"
-    if source not in NEW_ONLY or asked:
+    if source not in NEW_ONLY:
         return None
-    return "labels of an older request, or not written by reason_more.py publish"
+    if not asked:
+        return "labels of an older request, or not written by reason_more.py publish"
+    if other := sorted(set(asked.decode().split(",")) - set(asks_of(source))):
+        return f"labels of an older request ({', '.join(other)}), and only those by {' or '.join(asks_of(source))} count for this source"
+    return None
 
 
 DROPPED = "dropped_steps.json"       # beside a reasoning.parquet: {"rules": DROP_RULES, "labels": the table's file_hash, episode: {frame: {"kind", "says"}}} of the task steps whose reasoning the sensors contradict

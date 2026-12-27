@@ -111,8 +111,15 @@ NEW_RUNS = ("sensors16", "sensors15", "sensors9", "sensors6")
 
 
 def runs_of(source: str) -> tuple[str, ...]:
-    """The runs that a source of new requests takes its labels from: the newest alone where only pick-and-place tasks count (reason_ends.pick_only)."""
-    return NEW_RUNS[:1] if pick_only(source) else NEW_RUNS
+    """The runs that a source of new requests takes its labels from: those that asked by one of its rules (reason_ends.ASKS)."""
+    from reason_ends import asks_of
+    return tuple(x for x in NEW_RUNS if Q.ASKED_BY.get(x, Q.RULE) in asks_of(source))
+
+
+def other_verdicts(base: Path, source: str) -> list[dict]:
+    """What the looks of its other runs found (the second round's label-off, refused runs, pilots): their labels do not count, an instruction of another task does."""
+    d, mine = base / "derived" / "reason-v2" / source, {f"label-{x}" for x in runs_of(source)}
+    return [a for p in sorted(d.glob("label-*/attempts.jsonl")) if p.parent.name not in mine for a in V.read_jsonl(p) if a.get("type") == "look" and a.get("step") == "verdict"]
 
 
 def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
@@ -124,7 +131,9 @@ def new_rows(base: Path, source: str) -> tuple[list[dict], dict, list[dict]]:
             continue
         got, said = V.build_rows(base, source, name)
         have = {r["episode_index"] for r in rows}
-        rows += [r for r in got if r["episode_index"] not in have]
+        new = [r for r in got if r["episode_index"] not in have]
+        print(f"{source}: {len({r['episode_index'] for r in new}):,} episodes from the run {name}", flush=True)
+        rows += new
         good = {r["chain_id"] for r in got}
         by = Q.ASKED_BY.get(name, Q.RULE)
         if bad := {c: x.get("ask") for c, x in said.items() if c in good and x.get("ask") != by}:
@@ -195,13 +204,13 @@ def cmd_publish(a):
     from reason_ends import ASKED, MISMATCHED, NEW_ONLY, NO_REASONING, old_request
     if bad := [f"{s}: {NO_REASONING[s]}" for s in a.sources.split(",") if s in NO_REASONING]:
         raise SystemExit("nothing published. " + "; ".join(bad))
-    base, built = more_root(a.root), {}
+    base, built, others = more_root(a.root), {}, {}
     for s in a.sources.split(","):                      # every refusal comes before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
         if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in runs_of(s)):
             RM.need_rule(V, base, s)
-            built[s] = new_rows(base, s)
-            tried = built[s][2]
+            built[s], others[s] = new_rows(base, s), other_verdicts(base, s)
+            tried = built[s][2] + others[s]
         elif s not in NEW_ONLY and (run / "replies.jsonl").exists():
             RM.need_rule(V, base, s)
             tried = V.read_jsonl(run / "attempts.jsonl")
@@ -232,7 +241,7 @@ def cmd_publish(a):
         t = join(pq.read_table(keep) if first and not new_only else None, pa.Table.from_pylist(rows))
         gone.update({str(r["episode_index"]): r["instruction"] or "" for r in t.select(["episode_index", "instruction", "instruction_matches_video"]).to_pylist() if r["instruction_matches_video"] is False})
         if new_only:                                     # also what the two looks of any of its runs found (so100_v1), which has no rows. Once found, an episode stays out: one "fits" of a later reply does not bring it back
-            gone.update(V.told_of(base, s, V.lk.mismatched(attempts, s)))
+            gone.update(V.told_of(base, s, V.lk.mismatched(attempts + others[s], s)))
             t = t.filter(pa.array([str(e) not in gone for e in t["episode_index"].to_pylist()], pa.bool_()))
         if pick_only(s):                                 # after the flags above: an instruction that does not fit keeps its episode out, whatever the task
             count = collections.Counter()

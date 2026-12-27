@@ -206,6 +206,38 @@ def test_restored_in_part_is_left_out():
         assert rep["reply"]["task_steps"][0]["think"] == ("r1" if left else "r0")
 
 
+def test_which_runs_count_for_which_source(tmp_path):
+    """The same list for publish (by run) and for the loader and the export (by the table's mark)."""
+    want = dict(fractal=("sensors16",), so100_v1=("sensors16", "sensors15"), so100_v2=("sensors16",), so100_x=("sensors16",), droid=M.NEW_RUNS)
+    assert set(E.ASKS) == set(E.NEW_ONLY) and {s: M.runs_of(s) for s in want} == want
+    p = tmp_path / "reasoning.parquet"
+    for s in ("fractal", "so100_v1", "so100_v2"):
+        for asked in ("sensors-16", "sensors-15", "sensors-10", "sensors-6", "sensors-15,sensors-16", "sensors-16,sensors-6", "sensors-17", ""):
+            pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: asked.encode()}), p)
+            ok = bool(asked) and set(asked.split(",")) <= {Q.ASKED_BY.get(r, Q.RULE) for r in want[s]}
+            assert (E.old_request(s, p) is None) == ok, (s, asked)
+    assert "older request (sensors-6)" in (pq.write_table(pa.table({"a": [1]}).replace_schema_metadata({E.ASKED: b"sensors-16,sensors-6"}), p), E.old_request("fractal", p))[1]
+
+
+def test_a_refused_run_gives_no_label_but_its_finds(droid, monkeypatch, capsys):
+    """Fractal's case: an episode that only the older run has gives nothing, and one whose instruction that run found to be another task's leaves the mix."""
+    monkeypatch.setattr("reason_look.FOUND", {})
+    monkeypatch.setitem(E.ASKS, "droid", ("sensors-16",))
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    with old_code(monkeypatch):
+        label(more, monkeypatch, "droid", "sensors6", [reply(x, "six") for x in V.SourceRun(more, "droid", "y", None, {a, b}).chains], f"{a},{b}")
+    publish(root)
+    assert "no labels of a new request yet" in capsys.readouterr().out
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(b, "nine")], b)
+    old = more / "derived/reason-v2/droid/label-sensors6/attempts.jsonl"
+    with old.open("a") as f:
+        f.write(json.dumps(dict(chain_id=a, type="look", step="verdict", reply=dict(verdict="other"))) + "\n")
+    publish(root)
+    t = pq.read_table(now)
+    assert set(t["chain_id"].to_pylist()) == {b} and t.schema.metadata[E.ASKED] == b"sensors-16" and E.old_request("droid", now) is None
+    assert set(E.mismatched(now)) == {bad, int(a.rsplit("-", 1)[1])} and "droid: 1 episodes from the run sensors16" in capsys.readouterr().out
+
+
 def test_a_failed_newer_reply(droid, monkeypatch):
     """The valid labels of the older run count, also in the replies that the numbers and the drop list go by."""
     root, more, now, (a, *_), reply, *_ = droid
