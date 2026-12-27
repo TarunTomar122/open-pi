@@ -10,7 +10,7 @@
 //                 The chart and its table draw every row. Give reasoning-off tests only.
 //   best          { run, step } of the row shown as the big score. That row needs tasks.
 // Change when a new part of the pilot starts:
-//   now.status    training | testing | done | stopped
+//   now.status    training | testing | waiting | done | stopped
 //   now.block     the pilot block in training; its share is step between now.from_step and now.to_step
 //   now.from_step, now.to_step
 //   runs          plain-English name for each run id in rows
@@ -85,7 +85,7 @@
     box.textContent = ""; box.hidden = !r;
     if (!r) return;
     add(box,
-      el("p", "blab", "Our best score on SimplerEnv, a simulator copy of the robot and its table"),
+      el("p", "blab", "Our best zero-shot score on SimplerEnv, a simulator copy of the robot and its table"),
       el("b", "bbig", pct1(share(r))),
       el("p", "bsub", num(r.wins) + " of " + num(r.tries) + " tries, over " + r.rounds + " test round" + (r.rounds === 1 ? "" : "s")));
     var ul = el("ul", "btasks");

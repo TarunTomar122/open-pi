@@ -309,6 +309,7 @@
     <li class="s"><a href="#pilot-model">The model</a></li>
     <li class="s"><a href="#pilot-data">The data</a></li>
     <li class="s"><a href="#pilot-now">Progress</a></li>
+    <li class="s"><a href="#pilot-practice">Practice</a></li>
     <li><a href="#credits">Credits</a></li>
     <li class="s"><a href="#released">What we released</a></li>
   </ul></nav>
@@ -325,7 +326,7 @@
     <h1 class="title">Building an open version of π1 all by myself <span class="tsub">(with crowdfunded compute <span class="emo">🙏</span>)</span></h1>
     <dl class="meta">
       <dt>Started</dt><dd>19 December 2026</dd>
-      <dt>Status</dt><dd>pilot run finished on 26 December, with its results on <a href="run.html">the run page</a>; the main run is being prepared: its data is checked and its reasoning labels are being audited</dd>
+      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">59.4% after two rounds of practice on the test tasks</a>; the main run is being prepared, and its dress rehearsal is running on 8 GPUs</dd>
       <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
       <dt>Data</dt><dd><a href="dataset.html">what is in the v2 dataset</a> · <a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
       <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> · <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></dd>
@@ -369,7 +370,8 @@
   <section id="main" class="part">
     <p class="kicker">Part 1</p>
     <h2>Main run <span class="h2s">about 5.4B, many robots, about 4,900 H100-hours</span></h2>
-    <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It starts as soon as the training machine is ready. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16. Its data is ready.</p>
+    <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16.</p>
+    <p><b>The dress rehearsal is running.</b> We train the 4B model for 3,000 steps on 8 GPUs before the main run. Its box score at step 1,000 is 77.3, above the 73.6 we require, and it passed a stop-and-resume test. The main run waits for its full report.</p>
     <p><b>The code is checked.</b> On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages.</p>
   </section>
 
@@ -407,6 +409,7 @@
     <h3 class="sub3">The data</h3>
     <p><b>About 3,950 hours of recordings.</b> Most are robot demonstrations, from seven kinds of robot with one or two arms. The rest is human video and robot attempts marked right or wrong. <a href="dataset.html">The dataset page</a> lists every set.</p>
     <p>Human video is about 830 hours. About 550 of them are from Human-1M, where people's hands are tracked, and about 150 are from EgoDex, also with hand poses. The model learns to predict future frames from all of it, and wrist movements from the tracked hands. Robots predict 0.8 and 1.6 seconds ahead. Human video uses 0.6 and 1.2 seconds, because hands move faster.</p>
+    <p><b>More data was packed on 27 December.</b> We added Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 hours) and EO-Data boxes and points (91,416 records). HABIT is being packed. The totals here do not count them yet.</p>
     <p><b>The mix.</b> We choose how often the model sees each group. No robot is the main one. The cool-down is the last 12% of the steps, where the learning rate falls and robot demonstrations go up to 91.5%.</p>
     <table class="mix num">
       <thead><tr><th>Group</th><th>Hours</th><th>Main mix</th><th>Cool-down</th></tr></thead>
@@ -566,6 +569,31 @@
     <ol class="line" id="line-pilot"><li class="ph">Loading…</li></ol>
     <div class="stagebox" id="box-pilot"></div>
   </div>
+
+  <div id="pilot-practice">
+    <h3 class="sub3">Practice on the test tasks</h3>
+    <p><b>After two rounds of practice in the simulator, our best pilot model finishes 59.4% of the standard test tries, up from 40.3%.</b> We restarted Stage 5 on 27 December. The robot practises the four SimplerEnv WidowX tasks at new random start positions, and each round trains on its successful tries. The 24 standard test positions are held out and never used to pick a round.</p>
+    <p>This is practice on the test tasks themselves, so it is not a zero-shot score. Our zero-shot score stays 37.2%.</p>
+    <table class="mix num">
+      <thead><tr><th>Stage 2b model</th><th>Tries won</th><th>Score</th></tr></thead>
+      <tbody>
+        <tr><td>Published, zero-shot (smoothed weights)</td><td>107 of 288</td><td>37.2%</td></tr>
+        <tr><td>Before practice (raw weights, same within noise)</td><td>116 of 288</td><td>40.3%</td></tr>
+        <tr><td>After practice round 1</td><td>160 of 288</td><td>55.6%</td></tr>
+        <tr><td><b>After practice round 2</b></td><td><b>171 of 288</b></td><td><b>59.4%</b></td></tr>
+      </tbody>
+    </table>
+    <table class="mix num">
+      <thead><tr><th>Tries won, of 72 per task</th><th>Published</th><th>After round 2</th></tr></thead>
+      <tbody>
+        <tr><td>Spoon on towel</td><td>31</td><td>39</td></tr>
+        <tr><td>Carrot on plate</td><td>36</td><td>45</td></tr>
+        <tr><td>Stack the blocks</td><td>29</td><td>48</td></tr>
+        <tr><td>Eggplant in basket</td><td>11</td><td>39</td></tr>
+      </tbody>
+    </table>
+    <p>All four models took the same test on the same machine: 24 positions, 3 seeds and 4 tasks. Next, we plan more rounds. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores.</p>
+  </div>
 </div>
 
 
@@ -576,9 +604,9 @@
       <div>
         <div class="sbar">
           <div class="seg uni" style="flex:15"><b>Learn to see</b><small>✓ done</small></div>
-          <div class="seg barras" style="flex:30"><b>Learn to act</b><small>● training now</small></div>
+          <div class="seg barras" style="flex:30"><b>Learn to act</b><small>✓ done</small></div>
           <div class="seg uni" style="flex:14"><b>Imagine</b><small>✓ done</small></div>
-          <div class="seg nidus" style="flex:41"><b>Imagine, reason and judge</b><small>● training now</small></div>
+          <div class="seg nidus" style="flex:41"><b>Imagine, reason and judge</b><small>✓ done</small></div>
         </div>
         <div class="skey"><span><i class="uni"></i>our university cluster</span><span><i class="barras"></i><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, A100</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a>, H100s on Modal</span></div>
       </div>
@@ -615,7 +643,7 @@
 // Stage lines and the "how far we are" bars, from progress.json.
 (function () {
   "use strict";
-  var PILOT = [["2a", "Learn to see"], ["2b", "Learn to act"], ["3", "Imagine what comes next"], ["4", "Reason and judge"], ["ro", "Practice in the simulator"]];
+  var PILOT = [["2a", "Learn to see"], ["2b", "Learn to act"], ["3", "Imagine what comes next"], ["4", "Reason and judge"], ["ro", "Collect practice tries"], ["5", "Practise the test tasks"]];
   var MAIN = [["dt", "Prepare the data"], ["v2", "Train full π1 on many robots"], ["ev", "Final tests and release"]];
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   var by = {};

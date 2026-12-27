@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T07:15:00Z",
+  "updated": "2026-12-27T23:22:00Z",
   "current": 6,
-  "next": "The main run comes next. Its data is packed and checked, and its reasoning labels are being audited source by source. Six more datasets were approved on 27 December and are being checked before we pack them. It starts once the training machine is ready.",
+  "next": "Stage 5 goes on with more practice rounds: we found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The main run waits for the full report of its dress rehearsal, which is running on 8 GPUs.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -362,6 +362,13 @@
           "status": "done",
           "note": "The value expert is judged on DROID's own failures, each matched with similar successes.",
           "date": "2026-12-21"
+        },
+        {
+          "name": "Practise the four SimplerEnv test tasks in the simulator at new start positions, and train on the tries that work.",
+          "weight": 2,
+          "status": "doing",
+          "progress": 0.5,
+          "note": "Restarted on 27 December from Stage 2b at step 27,172. Two rounds are done: 59.4% of 288 standard test tries (171), up from 40.3% (116) before practice and 55.6% (160) after round 1. The 24 standard test positions are held out and never used to pick a round. This is practice on the test tasks themselves, so it is not a zero-shot score; that stays 37.2%. More rounds are planned."
         }
       ],
       "short": "Value expert"
@@ -416,6 +423,13 @@
           "note": "Main mix: Franka 21.15%, Google robot 13.46%, WidowX 6.46%, SO-100/101 11.54%, two arms 22.39%, human video 15%, right and wrong attempts 10%. In the cool-down, the last 12% of the steps, robot demonstrations rise from 75% to 91.5%, human video falls to 4.5% and the attempts to 4%."
         },
         {
+          "name": "Pack more datasets for v2: Galaxea R1 Lite arm demonstrations, EO-Data boxes and points, and HABIT.",
+          "weight": 1,
+          "status": "doing",
+          "progress": 0.67,
+          "note": "Packed on 27 December: Galaxea R1 Lite (7,012 episodes, 129 hours) and EO-Data (91,416 records). HABIT is being packed."
+        },
+        {
           "name": "Check the full v2 code on 8 H100s.",
           "weight": 1,
           "status": "done",
@@ -437,10 +451,17 @@
           "status": "todo"
         },
         {
+          "name": "Run a 3,000-step dress rehearsal of the 4B model on 8 GPUs before the main run.",
+          "weight": 1,
+          "status": "doing",
+          "progress": 0.33,
+          "note": "It is running. Its box score at step 1,000 is 77.3, above the 73.6 we require, and it passed a stop-and-resume test."
+        },
+        {
           "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
           "status": "doing",
-          "note": "Its new 2a with Qwen3-4B is done: 2,000 steps, gate passed on 26 December (65.8% on VQAv2, 83.6% of Bridge boxes found). The main run is 750,000 steps at batch 256, about 25 days on 8 H100s or about 13 on 16; it starts from that 2a once the data fixes are merged and the machine is ready.",
+          "note": "Its new 2a with Qwen3-4B is done: 2,000 steps, gate passed on 26 December (65.8% on VQAv2, 83.6% of Bridge boxes found). The main run is 750,000 steps at batch 256, about 25 days on 8 H100s or about 13 on 16; it starts from that 2a and waits for the full report of the dress rehearsal.",
           "progress": 0.05
         },
         {
@@ -480,7 +501,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "The pilot is finished. The fixed rerun scored 33.3% over three test seeds at 2,500 steps and 33.0% at 5,000, about level with Stage 4, so the fixes did not lift the score. Stage 5 then practised in the simulator on tasks it never trains on: success there rose from 32% to 73%, 81%, 82%, 82.4% and 85% over five rounds (500 tries each), but a check of round 4 on the four official test tasks gave 30 of 96 (one seed), no better than before, so we stopped Stage 5 on 26 December. Stage 2b (acting only) keeps the best score, 37.2% over three test seeds. Now a spare university GPU trains v2's fresh 4B stage 2a (step 1,000 of 2,000 on 26 December, text loss 1.02), so the main run can start from it, and we fix the data and reasoning labels for the launch.",
+    "now": "Stage 5 works: after two rounds of practice in the simulator, our best v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. More rounds are planned. For v2, a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs, and the main run waits for its full report.",
     "open": "4",
     "lanes": [
       {
@@ -742,6 +763,48 @@
             "progress": 1,
             "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, with the four fixes we found in stage 4. Over three test seeds (288 tries) it scored 33.0% with reasoning off and 33.7% with it on at 5,000 steps (33.3% and 32.3% at 2,500), so reasoning no longer hurts control, but it does not help yet and the fixes did not beat stage 2b's 37.2%. The text is more honest: 53% of failures end on a false \"done\", down from 95% before the fixes",
             "name": "4 · fixed rerun"
+          },
+          {
+            "k": "5",
+            "from": 7,
+            "to": 7,
+            "cls": "rl",
+            "title": "5 · practice",
+            "sub": "the four test tasks · new start positions",
+            "detail": {
+              "title": "Stage 5 · practise the test tasks in the simulator",
+              "when": "from 27 Dec",
+              "from": "The best v1 model, Stage 2b at step 27,172.",
+              "want": "To let the robot practise the four SimplerEnv WidowX test tasks at new random start positions, keep the tries that work and train on them, round after round.",
+              "specs": [
+                [
+                  "start",
+                  "Stage 2b, step 27,172, raw weights: 116 of 288, 40.3%"
+                ],
+                [
+                  "round 1",
+                  "160 of 288, 55.6%"
+                ],
+                [
+                  "round 2",
+                  "171 of 288, 59.4%"
+                ],
+                [
+                  "round 2 by task",
+                  "spoon 39, carrot 45, stack 48, eggplant 39, each of 72"
+                ],
+                [
+                  "test",
+                  "24 standard positions, 3 seeds, 4 tasks; held out and never used to pick a round"
+                ]
+              ],
+              "pass": "a higher score on the held-out standard test positions than before practice",
+              "text": "After two rounds of practice, the robot finishes 59.4% of the standard test tries, up from 40.3% before practice. It practises the four test tasks at new random start positions, and each round trains on the tries that worked. This is practice on the test tasks themselves, so it is not a zero-shot score. Our zero-shot score stays 37.2%."
+            },
+            "status": "now",
+            "progress": 0.5,
+            "status_note": "we restarted Stage 5 on 27 December and two rounds are done. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores. More rounds are planned",
+            "name": "5 · practise the test tasks"
           }
         ]
       },
@@ -791,7 +854,7 @@
             },
             "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the fresh 4B stage 2a finished its 2,000 steps on 26 December and passed its gate: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before), text loss down from 1.56 to 0.83; it is the starting point for the v2 run, while we finish the data and label fixes for the launch"
+            "status_note": "a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs. Its box score at step 1,000 is 77.3, above the 73.6 we require, and it passed a stop-and-resume test. The main run waits for its full report. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before)"
           },
           {
             "k": "ev",
@@ -890,7 +953,7 @@
             "to": 7,
             "cls": "side",
             "title": "v2 data",
-            "sub": "about 3,950 hours, packed",
+            "sub": "about 3,950 hours packed, more being added",
             "detail": {
               "title": "Multi-robot data for v2",
               "when": "days 3–7, off the GPU",
@@ -917,8 +980,8 @@
               "pass": "packed, stats computed and loader tested before day 8",
               "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
-            "status": "done",
-            "status_note": "everything is packed and checked, about 3,950 hours",
+            "status": "now",
+            "status_note": "about 3,950 hours are packed and checked, and we are adding more. On 27 December we packed Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 hours) and EO-Data boxes and points (91,416 records), and HABIT is being packed",
             "name": "v2 robot data"
           }
         ]
@@ -951,14 +1014,14 @@
   "run_page": {
     "_about": "Every number on run.html. The field list, and which ones change at each check-in, is at the top of docs/assets/js/run.js.",
     "now": {
-      "status": "done",
-      "text": "The pilot is finished; v2 is being prepared",
+      "status": "waiting",
+      "text": "Practice on the test tasks is back on, with two rounds done",
       "block": "5",
       "from_step": 0,
-      "step": 5,
-      "to_step": 5,
+      "step": 1,
+      "to_step": 2,
       "eta": null,
-      "updated": "2026-12-26T07:30:00Z"
+      "updated": "2026-12-27T23:22:00Z"
     },
     "pilot_blocks": [
       "2a",
@@ -970,7 +1033,7 @@
       "5"
     ],
     "hero_video": "assets/rollouts/hero.mp4",
-    "hero_caption": "Example successes in the simulator, sped up. This version finishes 37% of 288 test tries.",
+    "hero_caption": "Example successes in the simulator, sped up. This version finishes 37% of 288 test tries, with no practice in the simulator.",
     "best": {
       "run": "2b",
       "step": 27172
@@ -1197,6 +1260,12 @@
         "note": "830 hours: Human-1M (550 h) and EgoDex (149 h) with tracked hands, plus EPIC-KITCHENS (63 h) and HoloAssist (68 h). It teaches future frames 0.6 and 1.2 seconds ahead (0.8 and 1.6 on robots). EgoDex and EPIC-KITCHENS are non-commercial, so our copies stay private"
       },
       {
+        "name": "More datasets",
+        "status": "now",
+        "progress": 0.67,
+        "note": "packed on 27 December: Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 hours) and EO-Data boxes and points (91,416 records). HABIT is being packed. The 3,950 hours above do not count these yet"
+      },
+      {
         "name": "Multi-robot reasoning chains",
         "status": "now",
         "note": "Bridge and the first 11,661 multi-robot chains are public. We read samples against the video every 6 hours, and only sources under 20% wrong steps go in. Fractal passed (11%) and keeps labelling. DROID stayed at 25% even with new checks and YAM at 37%, so their reasoning stays out of v2 for now; their actions and video stay in. One fresh DROID test on the final checks decides it for good. SO-100 sets now score 8 to 17% in our own read and get an independent read next",
@@ -1211,6 +1280,12 @@
         "name": "Full check on 8 H100s",
         "status": "done",
         "note": "passed on 25 December: 2.33 seconds a step (median), validation about 2% of the time, a clean stop saves all 8 GPUs within a minute, and a resumed run gives the same losses, weights and averaged weights"
+      },
+      {
+        "name": "Dress rehearsal of the 4B model",
+        "status": "now",
+        "progress": 0.33,
+        "note": "a 3,000-step run on 8 GPUs. Its box score at step 1,000 is 77.3, above the 73.6 we require, and it passed a stop-and-resume test. The main run waits for its full report"
       },
       {
         "name": "Fixes from four data audits",

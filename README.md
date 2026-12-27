@@ -17,7 +17,7 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 
 ## Now, next, then
 
-- **Now, getting v2 ready.** The pilot (v1) is finished: our best version finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. Practice in the simulator on other tasks rose from 32% to 85% there but did not lift the test tasks, so we stopped it after five rounds. Now we teach v2's language model to see and time its speed options.
+- **Now, more practice and getting v2 ready.** Our best pilot (v1) model finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. After two rounds of practice on the test tasks themselves, at new start positions, it finishes 59.4%, up from 40.3%; that is not a zero-shot score. For v2, a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs.
 - **Next, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 7 kinds of robot, some with two arms.
 - **Then, a release for SO-100 and SO-101 arms.** v2 learns from about 220 hours of their community demos from the start; then we release a base model and a LeRobot kit on Hugging Face for these low-cost arms.
 
@@ -26,7 +26,7 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 - **Text-only works.** A text-only language model learned to see and act from about 65 hours of real demos.
 - **It needs a sharper view.** 64 image pieces per frame miss grasps that need a turned wrist; v2 uses 256, a wrist camera and a short memory.
 - **Silent bugs, caught early.** Fake arm motion in the padding, cut-off arm poses, reasoning markers without word vectors of their own, and an early "done" in the reasoning text. All fixed for v2.
-- **Practice did not carry over.** Simulator practice on other objects and tables did not lift the four test tasks (30 of 96 tries on one round), so v2 learns from real variety instead.
+- **Practice helps the tasks it covers.** Practice on the four test tasks lifted their score from 40.3% to 59.4%. Earlier practice on other objects and tables did not.
 
 </details>
 
