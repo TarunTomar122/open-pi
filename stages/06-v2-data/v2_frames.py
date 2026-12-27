@@ -132,11 +132,12 @@ import fast_record  # noqa: E402
 import wrong_text  # noqa: E402
 import hand_pose as H  # noqa: E402
 from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
+import store_manifest  # noqa: E402
 import wrist_pair as WP  # noqa: E402
 from fd_lru import lru_open  # noqa: E402
 from loader import centred  # noqa: E402
 from load_options import NO_RANGE, LoadOptions  # noqa: E402
-from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
+from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, MANIFEST_LAST, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
                      SO100_IN_DEGREES, gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
@@ -246,8 +247,9 @@ ARM_CM, ARM_DEG, ARM_GRIP, ARM_HELD, ARM_LESS, ARM_SHUT = 12.0, 60.0, 25.0, 1.2,
 # (36.2% of the episodes). Under AGIBOT_LOW build_mix warns.
 AGIBOT_BOTH, AGIBOT_EPISODES, AGIBOT_LOW = {1.0: 41.3, 0.5: 58.5, 0.25: 73.8}, 36.2, 0.5
 T_REF_MIN_EPISODES = 5
-# A person drove these episodes of a paired domain (policy_type), so they give no value data; the stores that must say so.
-BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench",)
+# A person drove these episodes (policy_type), so they give no value data: some wins of a paired domain, and every episode of raiden_teleop, whose
+# robots and tasks are those of the rollouts in raiden_paired. The stores that must say so.
+BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench", "raiden_teleop")
 # The most slots of a V2Mix. The launch mix needs 143 million (321 million in its cool-down) for a slot for every row; at
 # 64 million, the limit until 25 Dec, yam_abc, fineart and agibot had none for over half of their rows. Slots cost no
 # memory (v2.shuffled), except under --frame-importance: 4 bytes each.
@@ -364,6 +366,17 @@ def reference_times(seconds: dict, task: dict, success: dict, min_eps: int = T_R
         by.setdefault(task.get(e, ""), []).append(seconds[e])
     med = {t: float(np.median(v)) for t, v in by.items() if len(v) >= min_eps}
     return {e: max(med.get(task.get(e, ""), base), 0.2) for e in seconds}
+
+
+def check_even(name: str, cells, lost, say=str):
+    """RuntimeError unless every cell holds as many failures as wins. cells: a label per episode or row, lost: whether it is a failure."""
+    cells, code = np.unique(np.asarray(cells), return_inverse=True)
+    n = np.stack([np.bincount(code[np.asarray(lost, bool) == x], minlength=len(cells)) for x in (False, True)], 1)
+    bad = np.flatnonzero(n[:, 0] != n[:, 1])
+    if len(bad):
+        raise RuntimeError(f"{name}: wins and failures are matched one for one, and {len(bad)} of {len(cells)} cells do not hold as many of each ("
+                           + "; ".join(f"{say(cells[k])}: {n[k, 0]:,} wins, {n[k, 1]:,} failures" for k in bad[:3]) + "). What was matched would tell "
+                           "the outcome. Match them again without what is gone")
 
 
 def read_wrist(folder: Path, shard: int):
@@ -830,6 +843,8 @@ class V2Frames:
         self.rel_scale: dict | None = None            # {stats key: [5]}: the scale of SO-100's relative targets, in the set's own units
         self.arm_ranges: dict = {}                    # so100_ranges of its sets, under one scale in degrees
         self.dir = root / source
+        if source in MANIFEST_LAST:
+            store_manifest.check(self.dir)
         self.info = json.load(open(H.meta_file(self.dir, "info.json")))
         emb = self.info["embodiment"]
         if (self.info.get("gripper_state"), self.info.get("gripper_action")) != (GRIPPER_STATE[emb], GRIPPER_ACTION[emb]):
@@ -932,6 +947,13 @@ class V2Frames:
         # and every pair holds both outcomes.
         self.match_group = col("match_group") if "match_group" in et.column_names else {}
         self.pair = col("pair") if "pair" in et.column_names else {}
+        # What a store's wins and failures were matched on, one for one, beside the task (raiden_paired: the length). One episode less, from a
+        # filter list say, and the length begins to tell the outcome again, so that is an error and not a warning.
+        self.matched: tuple = ()
+        if "length_bin" in et.column_names:
+            self.matched = ("length",)
+            cells = [f"{_task(t)}, length bin {b}" for t, b in zip(et["instruction"].to_pylist(), et["length_bin"].to_pylist())]
+            check_even(f"{source} ({split})", cells, [not self.success[e] for e in eps])
 
         parts = []
         self.wrist_keys = wrist_views(source)
@@ -1273,9 +1295,9 @@ class V2Frames:
             print(f"{self.source} ({split}): {len(off):,} episodes keep their task but lose their step texts, which name nothing of it", flush=True)
 
     def has_by_hand(self, all_eps, split) -> bool:
-        """Whether the store says which of a paired domain's wins a person drove (policy_type). A BY_HAND_SOURCES store that does not,
+        """Whether the store says which wins a person drove (policy_type), for a paired domain and BY_HAND_SOURCES. A BY_HAND_SOURCES store that does not,
         or that names nobody, is a problem train.py stops on: all its wins would count, and a person's motion would mean "win"."""
-        if not self.domain.endswith("_paired"):
+        if not self.domain.endswith("_paired") and self.source not in BY_HAND_SOURCES:
             return False
         there = "policy_type" in all_eps.column_names
         if self.source in BY_HAND_SOURCES and not (there and BY_HAND in set(all_eps["policy_type"].to_pylist())):
@@ -2376,6 +2398,10 @@ class MistakeView(V2Source):
         if not len(got):
             raise EmptySplit(f"{b.dir}: no task with labelled mistakes and clean episodes to set against them (at least {least} of each)")
         rows, wrong, self_on = M.samples(got, step)
+        number = {t: k for k, t in enumerate(sorted(tasks))}
+        job = np.array([number[task[e]] for e in b.ep_start if e in here], np.int64)[np.searchsorted([e for e in b.ep_start if e in here], b.ep[rows])]
+        check_even(name, job * M.TENTHS + b.frame[rows].astype(np.int64) * M.TENTHS // b.row_len[rows], wrong,
+                   lambda c: f"{sorted(tasks)[c // M.TENTHS]}, tenth {c % M.TENTHS}")
         self.__dict__.update(base.__dict__)
         self.f, self.rows, self.goes_on, self.pos_of = self._frames(b, src, rows, wrong), rows, self_on, None
         self.matched = dict(info, tasks=len({task[e] for e in np.unique(b.ep[rows]).tolist()}), least=least,
@@ -2411,6 +2437,7 @@ class MistakeView(V2Source):
             setattr(f, name, {e: was[e // 2] for e in used if e // 2 in was})
         f.success, f.pair = {e: e % 2 == 0 for e in used}, {e: e // 2 for e in used}
         f.unrated, f.match_group, f.prev, f._several = set(), {}, {}, None
+        f.matched = ("place",)
         f.source, f.family, f.role, f.domain, f.value_only, f.no_video = src.name, src.key_family, src.role, src.domain, True, True
         f.quality_problems = list(b.quality_problems)
         if b.stitched_dead is not None:
@@ -3506,6 +3533,14 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
             continue
         if src.role == VIDEO_ONLY and not video_on:   # it would train nothing in a run without video targets
             continue
+        if name in MANIFEST_LAST and (root / name).is_dir():
+            try:
+                store_manifest.check(root / name)
+            except RuntimeError as e:                 # never left out of a run that asks for it, and no bar to one that does not
+                if (name in only) if only is not None else table.get(name, 0) > 0:
+                    raise
+                print(f"v2 robot mix ({split}): WARNING {name}, which this mix does not name, is left out: {e}", flush=True)
+                continue
         if (root / name / "meta" / "stats.json").exists():
             lab = rdir / name / "label-off" / "reasoning.parquet"
             try:

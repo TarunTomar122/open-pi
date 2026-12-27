@@ -21,8 +21,13 @@
              rollouts, and no flag, as each draw counts by its weight in the value loss; without the weights the store alone tells
   planted    a text only failures have, wins with a wrist view, short wins, and negatives as they were drawn before 26 December
              (each text equally often, in lower case): each one flagged in its own column, the others not
-  position   failures drawn late in their episodes, wins early: the two position columns are flagged and nothing else; a place that goes
+  position   failures drawn late in their episodes, wins early: the position columns are flagged and nothing else; a place that goes
              with the outcome one way in one task and the other way in another is seen beside the task only
+  length     the same for the episode's length: longer failures, and failures longer in one task and shorter in another
+  priors     tasks that fail 40% and 60% of the time, each with episodes of its own length, and places that say nothing: no flag, although
+             the task and the place together reach 0.60
+  matched    wins and failures matched one for one by task and place: held-out folds miss a leak of 0.59, the validation split does not,
+             and a clean set passes; a probe without that split is refused
   two_arm_wrists   a two-arm robot's wrist pictures, old layout and new, are two views without being read
 """
 from __future__ import annotations
@@ -123,11 +128,12 @@ def test_planted():
     only = lambda bad, where, *names: bad and all(x.startswith(f"{where[0]}, {where[1]}: ") and x.split(": ")[1].rsplit(" ", 1)[0] in names for x in bad)
     # failures of one task say it in other words, a win of each wording exists, so the loader keeps both
     got, bad = run(text=lambda ok, k: TASKS[0] if (ok and k % 20) or (not ok and k % 20 == 1) else TASKS[2])
-    assert got[wins]["text"] > 0.8 and only(bad, wins, "text", "vlen", "task + position"), (got, bad)        # the last holds the task
+    assert got[wins]["text"] > 0.8 and only(bad, wins, "text", "vlen"), (got, bad)
     got, bad = run(wrist=lambda ok, k: ok or k % 10 == 1)
     assert got[wins]["wrist"] > 0.8 and only(bad, wins, "wrist", "vlen"), (got, bad)
     got, bad = run(rows=lambda ok, k: 14 if ok else 60)
-    assert got[wins]["past frames"] > 0.7 and only(bad, wins, "past frames", "vlen", "valid steps"), (got, bad)
+    assert got[wins]["past frames"] > 0.7 and only(bad, wins, "past frames", "vlen", "valid steps", "episode length", "task + length", "task + both"), (got, bad)
+    assert got[wins]["episode length"] == 1.0 and any("task + length" in x for x in bad), (got, bad)
     # the wrong instructions as before 26 December
     new = F.V2Frames.other_instruction
 
@@ -143,23 +149,112 @@ def test_planted():
     assert not [x for x in bad if x.startswith("win")], bad
 
 
+def told(*x, **kw) -> set[str]:
+    """The columns of by_place that would be flagged."""
+    import shortcut_probe as P
+    row = dict(question="win or failure", where="x", n=len(x[0]), y=0.5, auroc=dict(text=0.5, **P.by_place(*x, **kw)))
+    text = P.table([row])
+    assert len({line.count("|") for line in text.split("\n")}) == 1 and text.count("!") == len(P.flagged([row])), text
+    return {f.removeprefix("win or failure, x: ").rsplit(" ", 1)[0] for f in P.flagged([row])}
+
+
+def episodes(n=300, rows=40, seed=0):
+    """(failure, place, seconds, task, pair) of n episodes in pairs of a win and a failure, `rows` draws of each."""
+    g = np.random.default_rng(seed)
+    ep = np.repeat(np.arange(n), rows)
+    return ep % 2 == 1, g.random(len(ep)), g.normal(60, 10, n // 2)[ep // 2], np.array(TASKS, object)[ep // 2 % 4], np.array([f"pair {e // 2}" for e in ep], object)
+
+
 def test_position():
     import shortcut_probe as P
-    g = np.random.default_rng(0)
-    ep = np.repeat(np.arange(300), 40)
-    fail, job, place = ep % 2 == 1, np.array(TASKS, object)[ep // 2 % 4], g.random(len(ep))
-    group = np.array([f"pair {e // 2}" for e in ep], object)
-    none = P.by_place(fail, place, job, group)
-    late = P.by_place(fail, np.where(fail, place ** 0.5, place), job, group)
+    fail, place, long, job, group = episodes()
+    of = lambda place: (fail, np.c_[place, long], job, group)
     turn = np.isin(job, TASKS[:2]) == fail            # late failures in two tasks, early ones in the other two
-    both = P.by_place(fail, np.where(turn, place ** 0.4, 1 - place ** 0.4), job, group)
-    ends = P.by_place(fail, np.where(fail, 0.2 + 0.6 * place, place), job, group)          # no failure near either end: a rank sees nothing
-    row = lambda x: [dict(question="win or failure", where="x", n=len(ep), y=0.5, auroc=dict(text=0.5, **x))]
-    assert not P.flagged(row(none)), none
-    assert all(len(P.flagged(row(x))) == 2 for x in (late, ends)), (late, ends)
-    assert len(P.flagged(row(both))) == 1 and both["task + position"] > 0.7, both
-    assert not P.off("task + position", 0.2) and P.off("text", 0.2)
-    assert P.table(row(late)).count("!") == 2 and len({x.count("|") for x in P.table(row(late)).split("\n")}) == 1
+    beside = {"task + position", "task + both"}
+    assert told(*of(place)) == set()
+    assert told(*of(np.where(fail, place ** 0.5, place))) == {"position", *beside}
+    assert told(*of(np.where(fail, 0.2 + 0.6 * place, place))) == {"position", *beside}          # no failure near either end: a rank sees nothing
+    assert told(*of(np.where(turn, place ** 0.4, 1 - place ** 0.4))) == beside
+    assert P.off("task + position", 0.06) and not P.off("task + position", -0.2) and P.off("text", 0.2) and P.off("position", float("nan"))
+    assert not P.off("task + length", P.Unsure(0.3)) and P.shown("task + length", 0.06) == "+0.060"
+    row = dict(question="win or failure", where="x", n=9, y=0.5, auroc={"text": 0.5, "task + length": P.Unsure(0.09), "task + both": P.Unsure(0.01)})
+    assert "+0.090 ?" in P.line(row) and "+0.010 |" in P.line(row) and "!" not in P.line(row)
+
+
+def test_length():
+    fail, place, long, job, group = episodes()
+    of = lambda long: (fail, np.c_[place, long], job, group)
+    assert told(*of(long + 12 * fail)) == {"episode length", "task + length", "task + both"}
+    assert told(*of(long - 12 * fail)) == {"episode length", "task + length", "task + both"}
+    turn = np.isin(job, TASKS[:2]) == fail
+    assert {"task + length", "task + both"} <= told(*of(long + 25 * turn))
+    # in every task the same lengths for wins and failures, though the tasks' lengths are far apart
+    assert told(*of(long + 100 * np.isin(job, TASKS[:2]))) == set()
+
+
+def test_priors():
+    """Review finding M2 of 14A-2."""
+    import shortcut_probe as P
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    g = np.random.default_rng(1)
+    n, rows = 1200, 40
+    ep = np.repeat(np.arange(n), rows)
+    task = ep % 4
+    fail = (g.random(n) < np.array([0.4, 0.6, 0.4, 0.6])[np.arange(n) % 4])[ep]
+    x = np.c_[g.random(len(ep)), (np.array([30, 60, 90, 120])[np.arange(n) % 4] + g.normal(0, 8, n))[ep]]
+    group = np.array([f"e{e}" for e in ep], object)
+    y = fail.astype(int)
+    raw = P.held_out(y, np.c_[task, x[:, 0]], ep, lambda: HistGradientBoostingClassifier(min_samples_leaf=48, categorical_features=[0], random_state=0))
+    assert raw > 0.58 and P.auroc(y, x[:, 1]) > 0.52, raw                          # what would have been flagged
+    got = P.by_place(fail, x, np.array(TASKS, object)[task], group)
+    assert told(fail, x, np.array(TASKS, object)[task], group) == set(), got
+    # a place that does say something is still seen beside such tasks
+    late = np.c_[np.where(fail, x[:, 0] ** 0.6, x[:, 0]), x[:, 1]]
+    assert {"position", "task + position"} <= told(fail, late, np.array(TASKS, object)[task], group)
+    print(f"task and place together {raw:.3f}; the place adds {got['task + position']:+.3f}, the length {got['task + length']:+.3f}")
+
+
+def matched_rows(leak: float, seed: int, tasks=25, eps=16, cell=200):
+    """(failure, numbers, task, group): in every task and tenth of an episode as many failures as wins, out of a few episodes each, so that the
+    episodes of one fold hold more of one kind there and the others less. leak: the share of one outcome's rows taken out of a cell afterwards, of
+    the wins in five tenths of every task and of the failures in the other five, the same cells whatever the seed: the tasks stay even."""
+    g, h = np.random.default_rng(seed), np.random.default_rng(99)
+    sign = np.array([h.permutation(10) < 5 for _ in range(tasks)])
+    out = []
+    for t in range(tasks):
+        for k in range(10):
+            for lost in (False, True):
+                n = int(round(cell * (1 - leak))) if lost == sign[t, k] else cell
+                e = g.choice(eps, 2, replace=False)[g.integers(2, size=n)]                  # two episodes give this cell's rows
+                out += [(lost, (k + x) / 10, f"task {t:02d}", f"{t}/{i}") for x, i in zip(g.random(n), e.tolist())]
+    fail, place, job, group = zip(*out)
+    seconds = np.random.default_rng((seed, 5)).normal(60, 10, (tasks, eps))                 # which say nothing
+    return np.array(fail), np.c_[place, [seconds[tuple(map(int, x.split("/")))] for x in group]], np.array(job, object), np.array(group, object)
+
+
+def test_matched():
+    """Review finding M1 of 14A-2."""
+    import shortcut_probe as P
+    said = {}
+    for leak in (0.0, 0.3):
+        a, b = matched_rows(leak, 1), matched_rows(leak, 2)
+        folds, split = P.by_place(*a), P.by_place(*a, val=b)
+        # what is really there: every cell's own share of failures
+        cells = np.unique([f"{t} {int(10 * p)}" for t, p in zip(a[2], a[1][:, 0])], return_inverse=True)[1]
+        real = P.auroc(a[0], (np.bincount(cells, a[0]) / np.bincount(cells))[cells])
+        said[leak] = dict(real=round(real, 3), folds=round(folds["task + position"], 3), validation=round(split["task + position"], 3))
+        hit = {k for k, v in split.items() if P.off(k, v)}
+        assert ({"task + position"} <= hit <= {"position", "task + position", "task + both"}) if leak else not hit, (leak, said, hit)
+        assert folds["task + position"] < P.ADDS, said                             # held-out folds say nothing of it
+    assert said[0.0]["real"] == 0.5 and 0.57 < said[0.3]["real"] < 0.62, said
+    mix = SimpleNamespace(names=["m"], sets=[SimpleNamespace(f=SimpleNamespace(domain="m_paired", matched=("place",), unrated=set(), ep_start={0: 0}))])
+    try:
+        P.probe(mix, None, {})
+    except ValueError as e:
+        assert "m_paired" in str(e) and "validation" in str(e)
+    else:
+        raise AssertionError("matched outcomes were scored on folds")
+    print(said)
 
 
 def test_two_arm_wrists():
@@ -178,7 +273,7 @@ def test_two_arm_wrists():
 
 
 if __name__ == "__main__":
-    for f in (test_clean, test_demo_rate, test_planted, test_position, test_two_arm_wrists):
+    for f in (test_clean, test_demo_rate, test_planted, test_position, test_length, test_priors, test_matched, test_two_arm_wrists):
         t = time.time()
         f()
         print(f"PASS  {f.__name__}  ({time.time() - t:.1f} s)", flush=True)

@@ -522,7 +522,9 @@ NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v
                  # galaxea: non-commercial, share alike, and people's faces are in view; galaxea_modal.py makes it again
                  "datasets/v2/galaxea/*",
                  # habit: some faces in the wrist views are not blurred, so no copy leaves the volume; habit_modal.py makes it again
-                 "datasets/v2/habit/*"]
+                 "datasets/v2/habit/*",
+                 # Raiden: non-commercial, and people's hands and the lab are in view; raiden_modal.py makes both again
+                 "datasets/v2/raiden_teleop/*", "datasets/v2/raiden_paired/*"]
 
 
 # ---------------------------------------------------------------- helpers

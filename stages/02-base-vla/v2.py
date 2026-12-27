@@ -57,6 +57,7 @@ EMBODIMENT_TAGS = {"widowx": "widowx", "google_robot": "google robot", "franka":
                    "google_robot_fractal": "google robot fractal 3hz", "google_robot_bcz": "google robot bc-z",
                    "franka_taco": "franka taco play", "franka_droid": "franka droid",
                    "yam_abc": "yam two arms abc", "yam_molmoact": "yam two arms molmoact",
+                   "yam_raiden": "yam two arms raiden",
                    "aloha": "aloha two arms", "agibot": "agibot two arms", "r1lite": "r1 lite two arms",
                    "fr3_two_arms": "fr3 two arms",
                    # tracked human hands (sources.HAND_TAGS): the hands the chunk has
@@ -413,7 +414,7 @@ class AdvantageBuffer:
 # domain of its own, at 50/50 (stages/06-v2-data/sources.py names them; test_v2 checks that the two agree).
 # ArmnetBench's wins and failures are two sources (demonstrations and value only) of one booth: they share one.
 PAIRED_DOMAINS = ("soar_paired", "roboarena_paired", "robocolosseum_franka_paired", "robocolosseum_yam_paired",
-                  "armnetbench_paired")
+                  "armnetbench_paired", "raiden_paired")
 # Paired domains of sources that are not in the launch mix (sources.Source.view_of): balanced and measured in the same way, and left out of the mean
 # over PAIRED_DOMAINS, so that number stays comparable.
 VIEW_DOMAINS = ("yam_abc_mistake_paired",)
@@ -428,7 +429,7 @@ class OutcomeBalance:
     inside each domain and not "simulator picture = bad". The failure rate of each domain is a running
     count (decay per step) over the genuine value samples (not the wrong-instruction negatives); the
     rarer outcome keeps weight 1 and the commoner one is scaled down. A share of 0 leaves that domain
-    unweighted. Every paired source (PAIRED_DOMAINS: SOAR, RoboArena, RoboColosseum's Franka and its YAM, ArmnetBench) is a
+    unweighted. Every paired source (PAIRED_DOMAINS: SOAR, RoboArena, RoboColosseum's Franka and its YAM, ArmnetBench, Raiden) is a
     domain of its own when `real` is weighted: its store holds as many
     successes as failures, and at a target of 0.5 they stay equal in weight whatever the filters took.
     Counted as "real", its wins would be turned down with the demonstrations (about 1 failure in 10 draws),

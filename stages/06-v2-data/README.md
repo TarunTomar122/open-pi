@@ -18,6 +18,8 @@ Run v1 trains on BridgeData V2 alone. Run v2 trains on several robots. This fold
 | `agibot` | two AgiBot G1 arms (`agibot`) | `OpenWAM/AgiBotWorld-Beta`, head camera, about 350 h over 192 tasks | CC BY-NC-SA 4.0: non-commercial, private, never redistributed | about 3.9 TB, read as a stream (on Modal) | 127.9 GB, wrist 147.2 GB |
 | `galaxea` (not packed yet, no share in the mix) | two Galaxea R1 Lite arms (`r1lite`) | `griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0`, the 76 arms-only sets, head camera, 129 h | CC BY-NC-SA 4.0: non-commercial, private, never redistributed; faces are in view | 535 GB (on Modal) | about 135 GB with the wrists [est] |
 | `habit` (not packed yet, no share in the mix) | two Franka FR3 arms and a person (`fr3_two_arms`) | `configinc/HABIT`, 49 of 66 scenarios, front camera, 124 h | CC BY 4.0, but private and never uploaded: some faces in the wrist views are not blurred | 119 GB in about 33,000 files (on Modal) | about 145 GB with the wrists [est] |
+| `raiden_teleop` (not packed yet, no share in the mix) | two YAM arms (`yam`; split `yam_raiden`) | `TRI-ML/raiden-multitask-teleop`, top camera, 1,800 demonstrations of 9 tasks, 22 h, for the policy only | CC BY-NC 4.0: non-commercial, private, never redistributed | on Modal | not measured |
+| `raiden_paired` (not packed yet, no share in the mix) | as `raiden_teleop`, value only, wins and failures in pairs | `TRI-ML/raiden-multitask-eval-rollouts`, 135 pairs of its 2,327 rollouts, 4.7 h | as `raiden_teleop` | on Modal | not measured |
 | `droid_fail` (at 0 in the mix, D2) | Franka (`franka`), value only | `lerobot/droid_1.0.1`, the failed episodes | CC BY 4.0 | (droid's videos) | about 6 GB with free-text tasks, about 35 GB if all are labelled [est] |
 | `soar_fail` | WidowX (`widowx`), value only | SOAR's RLDS failure split from the RAIL server (not on the Hub) | not stated; attribute, never redistribute | 99.0 GB (about 54 GB on disk after compaction) | about 43 GB [est] |
 | `molmoact_household`, `_tabletop` | Franka (`franka`; split `franka_molmoact`) | `allenai/MolmoAct2-MolmoAct-Dataset-Household`, `-Tabletop`, camera `primary` | Apache-2.0 copy of CC BY 4.0 data (Ai2) | 17.5, 3.6 GB | see "Tier-1 sets" |
@@ -56,7 +58,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `soar.py` | SOAR's failure split: resumable fetch, compaction (goal images dropped, about half the bytes), the per-episode index, and the packing worker; actions relabelled as Bridge's (`convert.bridge_relabel`) |
 | `tfrecord_io.py` | reads (and, for tests, writes) TFRecord files of `tf.train.Example` without TensorFlow |
 | `droid_text_check.py` | Whether the instruction alone tells DROID's failures from its wins (D2 below); exits with 1 above an AUROC of 0.6 |
-| `shortcut_probe.py` | Whether the value prefix without its pictures (text, length, past frames, wrist view, real steps) tells a failure from a win or a wrong-instruction negative from a true draw, on training's own draws; and whether the place in the episode, alone or beside the task, tells a failure from a win; exits with 1 above an AUROC of 0.6 (0.55 for the place) (V2.md, section 5b) |
+| `shortcut_probe.py` | Whether the value prefix without its pictures (text, length, past frames, wrist view, real steps) tells a failure from a win or a wrong-instruction negative from a true draw, on training's own draws; and whether the place in the episode or the episode's length, alone or beside the task, tells a failure from a win; exits with 1 above an AUROC of 0.6 (0.55 for the place and the length alone, 0.05 for what they add to the task) (V2.md, section 5b) |
 | `droid_task_map.py` | DROID failures' instructions from DROID's raw metadata (`fetch` the 27 MB of failure metadata, then `build` a CSV of episode, task and kind) |
 | `sample_fetch.py`, `bench_decode.py` | the small laptop sample and the decode benchmark |
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters, the symmetric action scale and the relative SO-100 targets are on by default, the rest off (below) |
@@ -86,6 +88,9 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `galaxea.py`, `galaxea_modal.py` | the Galaxea source: which episodes and rows, the texts, the packing of a set, a review of each shard; and the Modal CPU jobs ("Galaxea R1 Lite") |
 | `habit.py`, `habit_modal.py` | the HABIT source: which scenarios, the task and step texts, the pose check, the packing of a shard, a sheet per scenario; and the Modal CPU jobs ("HABIT") |
 | `habit_scenarios.csv` | the audit of the pinned revision: per scenario its episodes, rows, source texts and steps, whether it is kept, and whether a person has held our text against its video (`checked`). The plan stops when it differs |
+| `raiden.py`, `raiden_modal.py` | the two TRI Raiden sources: the cut of the frozen tail, the plan, the packing of a shard, a sheet per shard; and the Modal CPU jobs ("TRI Raiden") |
+| `raiden_pairs.csv` | the 135 pairs of `raiden_paired`: episode numbers, start, task, policy, length, tail and length bin of each win and failure |
+| `store_manifest.py` | `meta/manifest.json`, written last into a store of `sources.MANIFEST_LAST`; the loader refuses such a store when the manifest or a listed file is missing |
 | `private_out.py` | stops a job that would write pictures of people into a git repository |
 | `galaxea_sets.csv`, `galaxea_left_out.csv` | the audit of the pinned revision: per set its task, episodes and how many are kept; each left-out episode and why. The plan stops when it differs |
 | `hours.py` | the hours of every source by group of the mix, packed and as the loader serves them |
@@ -260,6 +265,28 @@ modal run stages/06-v2-data/habit_modal.py::sheets --out <folder>         # 49 s
 Losses, `--accept-missing` and the ban on `--out` inside a repository are Galaxea's. `finish` makes the lists and statistics in a temporary folder and puts them into `meta/` when all of them are right, `info.json` last: a store without it is not finished.
 
 **After `finish`,** do as for Galaxea: `"habit": "derived/bimanual/habit/stage/datasets/v2/habit"` in `IN_VOLUME` (not before), then the filters, the text embeddings, FAST, a share, and the mix cache.
+
+## TRI Raiden
+
+Two stores from one lab with two YAM arms at 30 fps, both private (`raiden.py`). `raiden_teleop` holds demonstrations and trains the policy only: its `policy_type` is `teleoperated`, so the loader takes no value data from it. `raiden_paired` holds rollouts of four policies, one win and one failure from the same recorded start, and trains the value expert only. It is scaled by `raiden_teleop`'s statistics, so pack that one first and keep both side by side.
+
+- **Numbers.** `observation.state` and `action` are 20 end-effector numbers in this source and are never read. The 14 joints are `joint_state` and `joint_action`. Grippers are clipped to 0 ... 1.
+- **Tail.** The last 1 to 3 s of every rollout repeat one row of joints exactly while the pictures show the arms driving home. The episode ends where the joints freeze. Demonstrations have no such tail and are packed whole.
+- **Wrists.** The wrist pictures are upright in the source. Nothing is rotated.
+- **Pairs.** Failures run longer than wins. In the first list of 208 pairs the length alone told the outcome (AUROC 0.61). `raiden_pairs.csv` is a new choice of 135 pairs from 128 starts (121 in the training split, 14 in the validation split). Within each split, each task has as many wins as failures in every length bin, and as many of each policy. In the training split the episode's length now gives 0.51, and the policy, the task and the start give 0.50. Over the rows, policy and task together still give about 0.6, because wins and failures of one policy and task differ a little in length.
+- **A lost rollout.** The loader counts the length bins and stops when one is uneven. So a filter list may not remove a single rollout, and a rollout that cannot be packed means choosing the pairs again. `finish` accepts no losses.
+- **Personal fields.** The source's tables name stations, runs, checkpoints and dates and hold notes. Only the columns in `EPISODE_COLUMNS` and `ROLLOUT_COLUMNS` are read, and `finish` refuses a store with a column that is not in `STORE_COLUMNS`.
+
+```
+modal run stages/06-v2-data/raiden_modal.py::pilot --source raiden_teleop --out <folder>     # two data files; sheets and stats.json
+modal run stages/06-v2-data/raiden_modal.py::pilot --source raiden_paired --out <folder>
+modal run --detach stages/06-v2-data/raiden_modal.py::pack --source raiden_teleop            # refused before its pilot is finished
+modal run --detach stages/06-v2-data/raiden_modal.py::pack --source raiden_paired            # refused before raiden_teleop is finished
+```
+
+At most two containers download at once. Never start two runs, and none beside another packer that downloads from the Hub. `--out` must be outside every git repository.
+
+**After `finish`,** do as for Galaxea, with `"raiden_teleop": "derived/raiden/full/stage/datasets/v2/raiden_teleop"` and the same for `raiden_paired` in `IN_VOLUME` (not before). `meta/manifest.json` lists the size of every file. Run `raiden.py finish` again when a listed file changes, or to list one that was added later, such as the text embeddings. Then run `shortcut_probe.py` on the new mix.
 
 ## Training with it
 
@@ -510,7 +537,7 @@ modal run stages/06-v2-data/human1m_modal.py::overlays --source <store> --out <p
 
 ## Two wrist cameras
 
-The two-arm stores (`sources.TWO_WRISTS`: `yam_abc`, `yam_molmoact`, `fineart`, `agibot`, `galaxea`, `habit`, `robocolosseum_yam`, and the Human-1M studio) have one sidecar per camera, in the format of the section above (`wrist_pair.py`):
+The two-arm stores (`sources.TWO_WRISTS`: `yam_abc`, `yam_molmoact`, `fineart`, `agibot`, `galaxea`, `habit`, `robocolosseum_yam`, `raiden_teleop`, `raiden_paired`, and the Human-1M studio) have one sidecar per camera, in the format of the section above (`wrist_pair.py`):
 
 ```
 wrist_left/shard-XXXX.{parquet,tar}     the left arm's camera, 256 x 256, quality 90, 4:4:4
@@ -590,6 +617,7 @@ uv run stages/06-v2-data/test_bimanual.py                                     # 
 uv run stages/06-v2-data/test_step_texts.py                                   # steps that people wrote, made-up stores
 uv run stages/06-v2-data/test_galaxea.py                                      # Galaxea and the R1 Lite, made-up data
 uv run stages/06-v2-data/test_habit.py                                        # HABIT and the two FR3 arms, made-up data
+uv run stages/06-v2-data/test_raiden.py                                       # TRI Raiden and store_manifest.py, made-up data
 uv run stages/06-v2-data/test_episode_fixes.py                                # episode_fixes.py, made-up stores
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer

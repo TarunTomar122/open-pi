@@ -188,8 +188,8 @@ def test_gate_names_the_weights():
 
 # ---------- the value checks ----------
 def made_up_values(n=2000, seed=0, knows="source"):
-    """Mid-episode value samples in about the launch mix's proportions: 78% ordinary demonstrations (all wins) and the five paired
-    domains, half failed. knows "source": V reads only whether a sample is ordinary or paired. "success": V reads the outcome."""
+    """Mid-episode value samples in about the launch mix's proportions: 78% ordinary demonstrations (all wins) and the paired
+    domains (PAIRED_DOMAINS), half failed. knows "source": V reads only whether a sample is ordinary or paired. "success": V reads the outcome."""
     g = np.random.default_rng(seed)
     dom = np.where(g.random(n) < 0.78, "real", np.array(W.PAIRED_DOMAINS)[g.integers(0, len(W.PAIRED_DOMAINS), n)])
     ok = (dom == "real") | (g.random(n) < 0.5)
@@ -207,16 +207,16 @@ def test_value_knows_only_the_source():
     d = W.value_diagnostics(**x, group=list(zip(dom, key)))
     assert "auroc_mid" not in d and d[W.POOLED_AUROC] > 0.9 and "deprecated" in W.POOLED_AUROC, d
     assert W.value_diagnostics(**x)["auroc_mid"] == d[W.POOLED_AUROC]                # what the log said before
-    c = W.anti_cheat_diagnostics(x["v"], x["frame"], x["ep_len"], x["success"], x["fps"], dom, key, ep)
+    c, n = W.anti_cheat_diagnostics(x["v"], x["frame"], x["ep_len"], x["success"], x["fps"], dom, key, ep), len(W.PAIRED_DOMAINS)
     assert all(abs(c[f"{q}_auroc"] - 0.5) < 0.15 and c[f"{q}_auroc_lo"] < 0.5 < c[f"{q}_auroc_hi"] for q in W.PAIRED_DOMAINS), c
-    assert abs(c["paired_auroc"] - 0.5) < 0.05 and c["paired_auroc_domains"] == 5 and "real_auroc" not in c, c
+    assert abs(c["paired_auroc"] - 0.5) < 0.05 and c["paired_auroc_domains"] == n and "real_auroc" not in c, c
     lines = W.value_lines({f"value_{k}": v for k, v in {**d, **c}.items()})
     assert any("value real: no AUROC, wins only" in s for s in lines) and any("is no score" in s and "0.9" in s for s in lines), lines
-    assert sum("n " in s and "episodes" in s and " to " in s for s in lines) == 5 and any("mean of the 5 paired domains" in s for s in lines), lines
+    assert sum("n " in s and "episodes" in s and " to " in s for s in lines) == n and any(f"mean of the {n} paired domains" in s for s in lines), lines
     few = {k: v for k, v in c.items() if not k.startswith(("paired_auroc", "armnetbench_paired"))}                       # a store is missing
     few = {f"value_{k}": v for k, v in few.items()}
     few.update(W.paired_mean(few))
-    assert few["value_paired_auroc_domains"] == 4 and any("mean of only 4 paired domains" in s and "with all 5 domains" in s for s in W.value_lines(few)), few
+    assert few["value_paired_auroc_domains"] == n - 1 and any(f"mean of only {n - 1} paired domains" in s and f"with all {n} domains" in s for s in W.value_lines(few)), few
     one = dom == "soar_paired"
     s = W.value_diagnostics(**{k: v[one] for k, v in x.items()}, group=[("soar_paired", "x/soar_paired")] * int(one.sum()))
     assert "auroc_mid" in s and W.POOLED_AUROC not in s
@@ -241,19 +241,20 @@ def test_value_knows_only_the_source():
                           None, "cpu", None)
     want = np.mean([got["domain"][q][f"value_{q}_auroc"] for q in W.PAIRED_DOMAINS])
     assert abs(got["value"]["value_paired_auroc"] - want) < 1e-4 and "value_auroc_x_soar" in got["value"], got["value"]
-    assert not any("auroc_mid" in k for k in got["value"]) and sum("episodes" in s for s in W.value_lines(FV.domain_numbers(got))) == 5, got["value"]
+    assert not any("auroc_mid" in k for k in got["value"]) and sum("episodes" in s for s in W.value_lines(FV.domain_numbers(got))) == n, got["value"]
     return dict(over_all_sources=round(d[W.POOLED_AUROC], 3), judged_by=round(c["paired_auroc"], 3), honest=round(h["paired_auroc"], 3))
 
 
 def test_value_ranges():
     """The 95% ranges. They rest on episodes: three copies of every frame change nothing. On made-up values with the held-out sets'
     own episode counts, where 70% of the noise belongs to the episode, the range holds the truth about as often as it says, for one
-    set and for the mean over the five, where a range over frames would not. All pairs right is not certainty; one episode of an
+    set and for the mean over all of them, where a range over frames would not. All pairs right is not certainty; one episode of an
     outcome gives no range."""
     from math import erf, sqrt
     g = np.random.default_rng(3)
     sets = dict(soar_paired=(80, 71), roboarena_paired=(15, 15), robocolosseum_franka_paired=(10, 10), robocolosseum_yam_paired=(7, 7),
-                armnetbench_paired=(9, 18))
+                armnetbench_paired=(9, 18), raiden_paired=(14, 14))
+    assert set(sets) == set(W.PAIRED_DOMAINS)
     gap = 1.0                                                    # wins sit this far above failures, in standard deviations
     truth = 0.5 * (1 + erf(gap / 2))
 
