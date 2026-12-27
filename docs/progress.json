@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-26T23:15:00Z",
+  "updated": "2026-12-27T02:50:00Z",
   "current": 4,
   "next": "Stage 4 trains to step 30,000, likely around midday on 25 December (about 750 steps an hour). We test it in the simulator at 22,000, 24,000, 26,000, 28,000 and 30,000 steps. Stage 2b trains on to 30,000 beside it on the university cluster.",
   "current_run": null,
@@ -1161,7 +1161,7 @@
       {
         "name": "Automatic filters and calibration checks",
         "status": "done",
-        "note": "still, frozen, mislabelled and badly calibrated clips dropped; SO-100 sets checked one by one"
+        "note": "still, frozen, mislabelled and badly calibrated clips dropped; SO-100 sets checked one by one; all filter lists rebuilt on 27 December with a fairer rule for turning arms, which keeps 1,245 more DROID episodes"
       },
       {
         "name": "New robot sets",
@@ -1199,7 +1199,7 @@
       {
         "name": "Multi-robot reasoning chains",
         "status": "now",
-        "note": "Bridge and the first 11,661 multi-robot chains are public. Our second 6-hourly audit against the video found the improved request cuts wrong steps to 10% on DROID and 13% on Fractal, so we relabel both with it. YAM reasoning leaves out cloth folding, which stays about half wrong, and SO-100 gets one more fix for pushes and mismatched instructions before its test run",
+        "note": "Bridge and the first 11,661 multi-robot chains are public. Our second 6-hourly audit against the video found the improved request cuts wrong steps to 10% on DROID and 13% on Fractal. 6,052 chains with it are done, and the rest of DROID and Fractal is being relabelled now with a stricter checker. YAM reasoning leaves out cloth folding, which stays about half wrong; short test runs on YAM and SO-100 must show under 20% wrong steps before their chains go in",
         "progress": 0.35
       },
       {
@@ -1222,7 +1222,7 @@
         "name": "Loss weight check",
         "status": "now",
         "progress": 0.6,
-        "note": "eight short paired runs of the 1.7B on Bridge: we now weigh image-text twice as much and train most reasoning samples with the full text (about 2% lower reasoning loss). A side check found the bigger issue: with image-text on only every 8th step the model's box skill falls from 69% to about 44% by step 2,000 and climbs back only to about 55%, where it stays from step 4,000 to 6,000, while v1, with image-text on every step, climbed to 86%. Four short runs on the free A100 test heavier and more frequent image-text, and the best one runs on to step 4,000 to check the recovery"
+        "note": "eight short paired runs of the 1.7B on Bridge: we now weigh image-text twice as much and train most reasoning samples with the full text (about 2% lower reasoning loss). A side check found the bigger issue: with image-text on only every 8th step the model's box skill falls from 69% to about 44% by step 2,000 and climbs back only to about 55%, while v1, with image-text on every step, climbed to 86%. One check can swing 12 points in 1,000 steps, so we now judge on the mean of three checks. Four short runs on the free A100 test heavier and more frequent image-text from about 04:00 UTC today, and the best two run on to step 4,000"
       },
       {
         "name": "Speed options",
