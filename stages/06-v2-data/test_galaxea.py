@@ -18,9 +18,15 @@ Run from the repo root:
   gaps        no drawn chunk, TD partner's or mixed draw's included, reaches into skip_rows
   decoy       the packer in a process of its own with a decoy OPI_DATA: nothing in it is opened, listed or written
   store       that store: numbers, pictures, wrists, split, gaps and served steps, one set a shard; a second run changes nothing
+  videos      a video file that does not fit its episodes stops the plan and is named whole, --allow-odd-videos goes on
+  losses      an episode or a wrist view that does not decode: the shard is packed again, finish stops, --accept-missing goes on
+  outside     no sheet and no store inside a git repository, whatever git ignores, through a link or not
+  backup      hf_backup.py refuses a set with a file of a source that may not be passed on; no set of today has one
+  redirect    the Hub's relative redirects of small files are followed, and only the Hub gets the token
   sync        the picture-against-joints measure finds a shift it was given
   modal       the Modal job with a stand-in for modal: one function reads the Hub, at most 4 at once, one file at a time; no GPU,
-              no upload, the second head camera never fetched; the pilot runs through into a store of its own
+              no upload, the second head camera never fetched; the pilot runs through into a store of its own; a set with a damaged
+              video is a failed one until it is packed again
 """
 from __future__ import annotations
 
@@ -109,6 +115,8 @@ def test_registry():
     assert C.GRIPPER_ACTION[e] == C.GRIPPER_STATE[e] == "minmax" and F.WRIST_ROLL[e] == (5, 12)
     assert '"r1lite": "r1 lite two arms"' in (HERE.parent / "02-base-vla" / "v2.py").read_text()
     assert '"datasets/v2/galaxea/*"' in (HERE.parent / "00-set-the-table" / "data" / "hf_backup.py").read_text().split("NOT_BACKED_UP = [")[1].split("]")[0]
+    # one split tag, one scale: another source under this one has to borrow galaxea's statistics
+    assert not [n for n, s in SOURCES.items() if n != "galaxea" and SPLIT_TAGS.get(n, TAGS.get(n)) == "r1lite" and s.stats_from != "galaxea"]
     assert "galaxea" not in F.DEFAULT_MIX and "galaxea" not in F.COOLDOWN_MIX and F.group_of("galaxea") == "Bimanual"
 
 
@@ -293,6 +301,10 @@ def test_texts():
     n = 300
     e = plan_of(swing(n), labels(n, step={150: "left", 156: "grab"}))                    # a step under a second: its neighbour's text
     assert e["subtask_rows"] == [0] and e["subtasks"] == ["grab the cup with both hands"], e
+    e = plan_of(swing(n), labels(n, step={99: "null", 108: "idle", 117: "left"}))        # two in a row: both have the next real step's
+    assert e["subtask_rows"] == [0, 33] and e["subtasks"] == ["grab the cup with both hands", "push the door with the left hand"], e
+    e = plan_of(swing(n), labels(n, step={150: "left", 285: "null", 294: "grab"}))      # two at the end: the last real step's
+    assert e["subtask_rows"] == [0, 50] and e["subtasks"] == ["grab the cup with both hands", "push the door with the left hand"], e
     d = swing(n)
     for c in ("observation.state.left_arm", "action.left_arm"):
         d[c][150:] = d[c][150]
@@ -506,11 +518,7 @@ def test_store():
     plan, info = json.loads((d / "meta" / "plan.json").read_text()), json.loads((d / "meta" / "info.json").read_text())
     assert [{u["extra"]["source_task"] for u in s} for s in plan["shards"]] == [{n} for n in sorted(SETS)], "one set a shard"
     assert plan["report"]["left_out"] == {"commands do not match the joints": 1} and plan["report"]["rows_skipped"] == 8
-    assert plan["report"]["table_file_put_right"] == 2 and plan["report"]["odd_video_times"] == []
-    from lerobot_io import LeRobotSet
-    ds = LeRobotSet(raw_sets() / "subsets" / "Pour_Water_20250614_001", cameras=G.cameras())
-    ds.episodes[1]["video"][G.cameras()[1]]["t0"] += 0.2                                # one wrong time in one camera
-    assert G.video_times(ds, G.cameras()) == {1}
+    assert plan["report"]["table_file_put_right"] == 2 and plan["report"]["odd_video_times"] == {}
     et = pq.read_table(d / "meta" / "episodes.parquet").to_pylist()
     assert [(e["source_task"], e["src_episode"]) for e in et] == [("Make_Tea_20250701_002", 0), ("Make_Tea_20250701_002", 1), ("Pour_Water_20250614_001", 0), ("Pour_Water_20250614_001", 2)]
     assert [e["n_rows"] for e in et] == [34, 37, 40, 30] and [e["skip_rows"] for e in et] == [[], [], [18, 26], []], "packed whole, the gap marked"
@@ -555,6 +563,194 @@ def test_store():
     assert again.returncode == 0 and again.stdout.strip() == "" and keep == {n: v for n, v in tree(d).items() if n in keep}, again.stdout + again.stderr
     p = run("plan")
     assert p.returncode != 0 and "packed shards" in p.stderr
+
+
+def stops(f, *a, **kw) -> str:
+    try:
+        f(*a, **kw)
+    except SystemExit as e:
+        return str(e)
+    raise AssertionError(f"{f.__name__} did not stop")
+
+
+def test_videos():
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    def times(where, lens=(150, 120, 90, 60, 75)):
+        """video_times where episode e is said to be in file where[e][0] from where[e][1] seconds on."""
+        ds = types.SimpleNamespace(episodes=[dict(episode_index=e, length=n, video={"c": dict(file=(0, f), t0=t0, t1=t0 + n / 15)})
+                                             for e, ((f, t0), n) in enumerate(zip(where, lens))])
+        ds.video = lambda e, c: (Path(f"file-{ds.episodes[e]['video'][c]['file'][1]}"), 0)
+        return G.video_times(ds, ["c"])
+    good = [(0, 0), (0, 10), (0, 18), (1, 0), (1, 4)]
+    assert times(good) == {}
+    # episode 2 is said to be in the other file: a check per episode blamed 3. The file is named, with 2 among its episodes.
+    odd = times([(0, 0), (0, 10), (1, 0), (1, 0), (1, 4)])
+    assert set(odd) == {"file-1"} and "episodes 2, 3, 4;" in odd["file-1"], odd
+    odd = times([(0, 0), (1, 10), (0, 18), (1, 0), (1, 4)])
+    assert set(odd) == {"file-0", "file-1"} and "episodes 0, 2;" in odd["file-0"] and "episodes 1, 3, 4;" in odd["file-1"], odd
+    odd = times([(0, 0), (0, 10), (1, 9), (1, 0), (1, 4)])                            # it follows on by chance, but out of order
+    assert set(odd) == {"file-1"} and "episode 2 comes after episode 4" in odd["file-1"], odd
+
+    raw, root = Path(tempfile.mkdtemp(prefix="opi-odd-")) / "raw", Path(tempfile.mkdtemp(prefix="opi-odd-"))
+    shutil.copytree(raw_sets(), raw)
+    name, cam = "Pour_Water_20250614_001", G.cameras()[1]
+    f = raw / "subsets" / name / "meta" / "episodes" / "chunk-000" / "file-000.parquet"
+    t = pq.read_table(f).to_pydict()
+    t[f"videos/{cam}/from_timestamp"][1] += 0.2                                        # one wrong time in one camera, of a left-out episode
+    pq.write_table(pa.table(t), f)
+    file = f"subsets/{name}/videos/{cam}/chunk-000/file-000.mp4"
+    run = lambda *a: subprocess.run([sys.executable, str(HERE / "galaxea.py"), "plan", "--raw", str(raw), "--root", str(root), "--made-up", *a],
+                                    capture_output=True, text=True)
+    p = run()
+    assert p.returncode != 0 and file in p.stderr and "episodes 0, 1, 2;" in p.stderr and "--allow-odd-videos" in p.stderr and not any(root.iterdir()), p.stderr
+    p = run("--allow-odd-videos")
+    assert p.returncode == 0 and list(json.loads(p.stdout)["odd_video_times"]) == [file], p.stdout + p.stderr
+
+
+def cut_video(path: Path, frames: int, shade: int):
+    """A video that ends early: what follows in it does not decode."""
+    path.unlink()
+    im = np.full((90, 160, 3), shade, np.uint8)
+    im[:45] += 20
+    video(path, [im] * frames)
+
+
+def test_losses():
+    raw, root = Path(tempfile.mkdtemp(prefix="opi-lost-")) / "raw", Path(tempfile.mkdtemp(prefix="opi-lost-"))
+    shutil.copytree(raw_sets(), raw)
+    store, tea, gone = root / "galaxea", "Make_Tea_20250701_002", "Make_Tea_20250701_002/1"
+    G.write_plan(store, G.make_plan({s: G.plan_episodes(raw, s) for s in SETS}))
+    head, left = (raw / "subsets" / tea / "videos" / c / "chunk-000" / "file-000.mp4" for c in G.cameras()[:2])
+    pack = lambda k: T.quiet(G.pack, store, raw, k, 1)
+    meta = lambda: sorted(p.name for p in (store / "meta").iterdir())
+    good = {f: f.read_bytes() for f in (head, left)}
+    assert pack(1)["lost"] == {} and G.todo(store) == {tea: [0]}
+    assert "1 of 2 shards are not packed: 0 (Make_Tea" in stops(G.finish, root, False)
+
+    # the head video ends before episode 1: a loss, not a done shard, and nothing is finished
+    cut_video(head, 100, 60)
+    r = pack(0)
+    assert list(r["lost"]) == [gone] and r["lost"][gone].startswith("not packed: ") and (r["episodes"], r["planned"]) == (1, 2), r
+    assert G.packed(store, 0) and G.todo(store) == {tea: [0]} and meta() == ["plan.json"]
+    said = stops(G.finish, root, False)
+    assert "3 of 4 planned episodes are packed" in said and f"--accept-missing {gone}" in said and meta() == ["plan.json"], said
+    assert "not 7013" in stops(G.finish, root, True, gone) and meta() == ["plan.json"], "the real store holds the whole plan"
+    for wrong in ("Make_Tea_20250701_002/7", f"{gone},Nothing/1"):
+        assert "not in the plan" in stops(G.finish, root, False, wrong) and "not in the plan" in stops(G.todo, store, None, wrong)
+    assert G.todo(store, accept=gone) == {}
+    done = T.quiet(G.finish, root, False, gone)
+    info = json.loads((store / "meta" / "info.json").read_text())
+    assert done["packed"] == info["episodes"] == 3 and list(info["accepted_missing"]) == [gone]
+
+    # the next run, with a good head video and a left wrist video that ends early: all of the shard is packed again
+    head.write_bytes(good[head])
+    cut_video(left, 100, 110)
+    tars = [store / "frames" / f"shard-0000.tar.tmp{n}" for n in (7, 4711)] + [store / "data" / "shard-0000.parquet.tmp7"]
+    other = store / "frames" / "shard-0001.tar.tmp7"
+    for f in (*tars, other):
+        f.write_bytes(b"x")
+    r = pack(0)
+    assert r["episodes"] == 2 and list(r["lost"]) == [gone] and r["lost"][gone].startswith("no wrist view: left "), r
+    assert not any(f.exists() for f in tars) and other.exists(), "the half files of this shard go, another shard's stay"
+    assert "4 of 4 planned episodes are packed, and 1 of them lack a wrist view" in stops(G.finish, root, False) and G.todo(store) == {tea: [0]}
+    assert T.quiet(G.finish, root, False, gone)["packed"] == 4
+
+    # and with everything good: only the wrist views are packed again, and there is nothing to accept
+    left.write_bytes(good[left])
+    tar = store / "frames" / "shard-0000.tar"
+    before = tar.stat().st_mtime_ns
+    assert pack(0)["lost"] == {} and tar.stat().st_mtime_ns == before and G.todo(store) == {}
+    assert T.quiet(G.finish, root, False)["packed"] == 4 and json.loads((store / "meta" / "info.json").read_text())["accepted_missing"] == {}
+
+    # a shard of which nothing decodes is not packed at all, and the next run tries again
+    cut_video(head, 1, 60)
+    head.write_bytes(head.read_bytes()[:40])
+    for f in (store / "reports").glob("*shard-0000.json"):
+        f.unlink()
+    try:
+        pack(0)
+    except ValueError as e:
+        assert "no episode of shard 0 decodes" in str(e)
+    else:
+        raise AssertionError("a shard without episodes passed")
+    assert not G.packed(store, 0) and G.todo(store) == {tea: [0]}
+    head.write_bytes(good[head])
+    assert pack(0)["lost"] == {} and G.todo(store) == {}
+
+
+def test_outside():
+    from private_out import outside_repo
+    tmp = Path(tempfile.mkdtemp(prefix="opi-out-")).resolve()
+    repo, tree_ = tmp / "repo", tmp / "worktree"
+    (repo / ".git").mkdir(parents=True)
+    tree_.mkdir()
+    (tree_ / ".git").write_text("gitdir: elsewhere\n")                                 # a worktree has a file there
+    (repo / ".gitignore").write_text("outputs/\n")
+    (tmp / "link").symlink_to(repo)
+    assert outside_repo(tmp / "sheets" / "new") == tmp / "sheets" / "new"
+    for d in (repo, repo / "docs" / "pilots" / "x", repo / "outputs" / "x", tree_ / "x", tmp / "link" / "x", tmp / "sheets" / ".." / "repo" / "x",
+              HERE, HERE.parents[1] / "outputs" / "x"):
+        said = stops(outside_repo, d)
+        assert "inside the repository" in said and "--out" in said, d
+    cwd = os.getcwd()
+    try:                                              # a relative one is read from where the command runs
+        os.chdir(repo)
+        assert "inside the repository" in stops(outside_repo, "sheets")
+    finally:
+        os.chdir(cwd)
+    p = subprocess.run([sys.executable, str(HERE / "galaxea.py"), "sheet", "--root", str(repo / "outputs")], capture_output=True, text=True)
+    assert p.returncode != 0 and "--root" in p.stderr and "inside the repository" in p.stderr and sorted(x.name for x in repo.iterdir()) == [".git", ".gitignore"]
+
+
+def test_backup():
+    import hf_backup as H
+    assert [s.name for s in H.SETS if H.not_ours_to_share(s, [f"{p.path}/x" for p in s.parts])] == [], "a set of today is stopped"
+    s = lambda private: H.Set("made-up", private, "", [H.Part("datasets/v2")], "", "", "", "", "")
+    files = ["datasets/v2/galaxea/frames/shard-0000.tar", "derived/bimanual/galaxea/stage/datasets/v2/galaxea/meta/info.json", "raw/v2/soar_fail/x",
+             "datasets/v2/yam_abc/frames/shard-0000.tar", "docs/galaxea/x", "datasets/v2/galaxea.md"]
+    assert H.not_ours_to_share(s(True), files) == files[:3]
+    hub = types.ModuleType("huggingface_hub")
+    hub.create_repo = mock.Mock(side_effect=AssertionError("a repository was made"))
+    api, said = mock.Mock(), []
+    for private in (False, True):
+        with (mock.patch.dict(sys.modules, huggingface_hub=hub), mock.patch.object(H, "private_used_bytes", lambda: (0, [])), mock.patch.object(H, "say", said.append),
+              mock.patch.object(H, "plan_set", lambda api, s, root, rehash: ({f: (1, 1) for f in files}, {}, {}, files, None, False))):
+            try:
+                H.cmd_sync(api, [s(private)], Path("/nowhere"), types.SimpleNamespace(private_limit_gb=100, rehash=False))
+            except SystemExit:
+                pass
+        assert not api.mock_calls and any("STOPPED: 3 files" in x and "redistribute=False" in x for x in said), said
+        said.clear()
+
+
+def test_redirect():
+    """bimanual_modal._get with a stand-in for requests: the Hub sends small files to a path on itself, large ones to another host."""
+    import importlib
+    stub, requests, asked = mock.MagicMock(), types.ModuleType("requests"), []
+    stub.App.return_value.function = lambda **kw: (lambda f: f)
+    stub.App.return_value.local_entrypoint = lambda *a, **kw: (lambda f: f)
+    requests.RequestException = type("RequestException", (OSError,), {})
+    to = {"small": "/api/resolve-cache/datasets/x/small", "large": "https://files.example/large"}
+
+    def get(url, headers, **kw):
+        if not url.startswith("https://"):
+            raise requests.RequestException("no scheme")
+        asked.append((url, headers))
+        name = url.rsplit("/", 1)[1]
+        first = "/resolve/" in url
+        return types.SimpleNamespace(status_code=307 if first else 200, headers={"location": to[name]} if first else {}, is_redirect=first, raise_for_status=lambda: None)
+    requests.get = get
+    with mock.patch.dict(sys.modules, modal=stub, requests=requests), mock.patch.dict(os.environ, HF_TOKEN="made-up"), mock.patch("time.sleep", side_effect=AssertionError("it waited")):
+        sys.modules.pop("bimanual_modal", None)
+        BM = importlib.import_module("bimanual_modal")
+        for name, url in (("small", "https://huggingface.co/api/resolve-cache/datasets/x/small"), ("large", to["large"])):
+            asked.clear()
+            assert BM._get("a/b", "rev", name).status_code == 200
+            assert [u for u, _ in asked] == [f"https://huggingface.co/datasets/a/b/resolve/rev/{name}", url]
+            assert ("Authorization" in asked[1][1]) == (name == "small")
+    sys.modules.pop("bimanual_modal", None)
 
 
 def test_sync():
@@ -638,7 +834,34 @@ def test_modal():
         pick = lambda spec="", pilot=False, known=None: real(spec, False, known or list(SETS))
         with (mock.patch.object(BM, "_save", save), mock.patch.object(M, "WORK", str(tmp / "vol")), mock.patch.object(M, "RAW", str(tmp / "raw")),
               mock.patch.object(M, "WORKERS", 1), mock.patch.object(G, "pick_sets", pick), mock.patch.object(G, "check_plan", lambda eps, whole: None)):
+            inside = HERE.parents[1] / "outputs" / "sheets"
+            assert "inside the repository" in stops(M.pilot, str(inside)) and "inside the repository" in stops(M.sheets, str(inside), "", True)
+            assert not order and not inside.exists() and not (tmp / "vol").exists(), "refused before anything was read"
             T.quiet(M.pilot, str(tmp / "out"))
+            first = list(order)
+            # the same with a video that arrives damaged: its set has failed, nothing is finished, and the next run packs that set alone
+            tea = "Make_Tea_20250701_002"
+            head = f"subsets/{tea}/videos/{G.cameras()[0]}/chunk-000/file-000.mp4"
+
+            def damaged(source, name, root):
+                save(source, name, root)
+                if name == head:
+                    cut_video(Path(root) / name, 100, 60)
+            with mock.patch.object(M, "WORK", str(tmp / "vol2")), mock.patch.object(BM, "_save", damaged):
+                assert "some sets failed" in stops(T.quiet, M.pilot, str(tmp / "out2"))
+                store = M._root(True) / "galaxea"
+                assert not (tmp / "out2").exists() and not (store / "meta" / "info.json").exists() and G.todo(store) == {tea: [0]}
+                assert "some sets failed" in stops(T.quiet, M.shards, "", True)          # still damaged: still failed
+                assert T.quiet(M._shards, "", True, f"{tea}/1") == 0 and f"{tea}/1" in stops(T.quiet, M.finish, True)
+                T.quiet(M.finish, True, f"{tea}/1")
+                assert list(json.loads((store / "meta" / "info.json").read_text())["accepted_missing"]) == [f"{tea}/1"]
+                order.clear()
+                BM._save = save
+                T.quiet(M.shards, "", True)
+                assert order and all(tea in n for n in order) and G.todo(store) == {}
+                T.quiet(M.finish, True)
+                assert json.loads((store / "meta" / "info.json").read_text())["episodes"] == 4
+            order[:] = first
             try:
                 M.plan("Pour", False)
             except SystemExit as e:

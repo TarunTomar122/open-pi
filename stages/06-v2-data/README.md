@@ -83,6 +83,7 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `yam_mistakes.py` | which rows of `yam_abc` the value-only view `yam_abc_mistake` draws |
 | `bimanual.py`, `bimanual_modal.py` | the FineART and AgiBot sources: which episodes, what is left out and why, the check of pictures against joints; and the Modal CPU jobs that measure, pack and (FineART only) upload them |
 | `galaxea.py`, `galaxea_modal.py` | the Galaxea source: which episodes and rows, the texts, the packing of a set, a review of each shard; and the Modal CPU jobs ("Galaxea R1 Lite") |
+| `private_out.py` | stops a job that would write pictures of people into a git repository |
 | `galaxea_sets.csv`, `galaxea_left_out.csv` | the audit of the pinned revision: per set its task, episodes and how many are kept; each left-out episode and why. The plan stops when it differs |
 | `hours.py` | the hours of every source by group of the mix, packed and as the loader serves them |
 | `smoke_fixes.py` | a quick loader check on the packed stores with the options of the environment (no torch) |
@@ -193,18 +194,27 @@ With `train.py --reasoning`, a robot store can have the policy write its annotat
 
 `galaxea` is the arms-only part of Galaxea's Open-World dataset: homes and offices, 15 fps, a head camera and two wrist cameras. The robot (`r1lite_bimanual`, id 12, tag `r1lite`) and its converter `convert.r1lite` belong to the R1 Lite, not to this source: the next R1 Lite set uses them as they are. The layout is the two-arm one above.
 
+**The tag is shared, the scale is not.** Every store has its own `stats.json`, so under one tag the same normalised number would be two different angles. A second R1 Lite source (BodenAI's) needs `stats_from="galaxea"` in `sources.py`, or a split tag of its own in `SPLIT_TAGS`. `test_galaxea.py` stops until it has one of the two.
+
 - **Grippers are 0 to 100 in the source** (100 = open). `convert.yam` would multiply them by 100 again. `finish` stops when the store's grippers are not in 0 ... 100.
 - **Actions** are the leader arms' commands, 4 frames ahead of the joints in the median, usually 2 to 6. In 312 episodes they do not match the joints or run at the wrong time. Those are left out: the whole Bedside_Console set (109), 139 of the 201 in `Pour_Water_20250806_011`, 64 elsewhere. 18 more go for smaller faults. 7,013 of 7,343 episodes stay.
 - **Rows never trained on.** An episode is packed whole. Rows that the source marks "unqualified" (6.05%), in which the base drives or the torso moves (0.5%), or whose label says nothing happens are its `skip_rows`. The loader draws no chunk that touches one, so no chunk joins the two sides of a gap. They stay as past frames.
 - **Texts.** The source's task is a folder name, so each set has a sentence (`TASKS`, 52 different ones). The annotators' steps are in `subtask_rows` and `subtasks`. Where a step says nothing about the arms, it is the task's text.
 - **Table files.** For the first episode of a set's second table file, `meta/episodes` names the first file. The plan reads the file off the tables.
+- **Video files.** The videos have no episode numbers in them, so a wrong file or time in `meta/episodes` would give an episode another one's pictures. `plan` stops when the episodes of a video file do not fill it one after the other, and names the file with every episode in it (the times do not tell which one is wrong). After a look at the file, `--allow-odd-videos` plans all the same. The plan's report keeps the list (`odd_video_times`).
 
 ```
 modal run stages/06-v2-data/galaxea_modal.py::pilot --out <folder>        # two sets into a store of their own; sheets and stats.json
-modal run stages/06-v2-data/galaxea_modal.py::plan                        # stops unless 7,013 episodes and 2,327,108 rows
+modal run stages/06-v2-data/galaxea_modal.py::plan                        # stops unless 7,013 episodes and 2,327,108 rows, or when a video file is odd
 modal run --detach stages/06-v2-data/galaxea_modal.py::shards             # 75 sets, 95 shards; a done shard is skipped; --sets a,b for some
 modal run stages/06-v2-data/galaxea_modal.py::finish
 ```
+
+`plan` prints 221 left out of 7,234 episodes, not 330 of 7,343: Bedside_Console has nothing to pack, so its 109 are never planned.
+
+**Nothing is lost quietly.** An episode or a wrist view that does not decode makes its set a failed one, and its shard is not done: run `shards` again and that shard is downloaded and packed again. `finish` stops, before it writes anything, while a shard, an episode or a wrist view is missing, or when the plan does not hold all 7,013 episodes. Its message lists what is missing. After a person has looked, `--accept-missing <set>/<episode>,...` on `shards` and `finish` goes on without the named ones, and `info.json` keeps the list (`accepted_missing`). A shard of which nothing decodes, or none of one camera's pictures, cannot be accepted this way.
+
+**The sheets show people's faces.** `--out` (and `--root` of `galaxea.py`) stops at a folder inside any git repository, `outputs/` included.
 
 **At most four downloads at once.** One function reads the Hub. It has at most `HF_WORKERS` (4) containers, and each reads one file at a time. Two runs do not share that limit, so never start two, and none beside another packer that reads the Hub.
 

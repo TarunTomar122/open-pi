@@ -426,7 +426,9 @@ TAGS["agibot"] = SPLIT_TAGS["agibot"] = "agibot"
 
 
 # Galaxea R1 Lite: two six-joint arms on a mobile base (convert.r1lite; joints in degrees, grippers 0 ... 100). The id, the
-# tag and the converter belong to the robot, not to this source: another R1 Lite set is to use the same three.
+# tag and the converter belong to the robot, not to this source: another R1 Lite set is to use the same three. The scale does not come
+# with the tag. Each store has its own stats.json, so under one tag the same normalised number would be two different angles. A second
+# R1 Lite source (BodenAI's) therefore needs stats_from="galaxea", or a split tag of its own in SPLIT_TAGS, as DROID's sets have.
 EMBODIMENTS["r1lite_bimanual"] = 12
 GALAXEA_ATTRIBUTION = ("Galaxea Open-World Dataset (Galaxea), CC BY-NC-SA 4.0, read from the LeRobot copy "
                        "griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0. Non-commercial, share alike: private, never redistributed.")

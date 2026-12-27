@@ -27,6 +27,8 @@ deleted locally stay on the Hub: this is a backup. An interrupted sync resumes w
 
 Safety rules:
 - A private set is never uploaded into a repository that is public; the sync stops that set.
+- A set with a file of a source that may not be passed on (sources.py, redistribute=False) is never uploaded, public or
+  private; the sync stops that set.
 - A public set is scanned for leaks first (tools/leak_patterns.txt, plus the private pattern
   file named by OPI_LEAK_PATTERNS when it is set): text files whole, and the string columns of
   Parquet files. A match stops that set. Raw third-party downloads are not scanned.
@@ -507,7 +509,7 @@ BY_NAME = {s.name: s for s in SETS}
 # simulator asset folder, the raw web image-text downloads (dropped on 21 Dec 2026 to free private
 # storage; on the Hub at the pinned revisions in raw/image_text/manifest.json), and download caches.
 # SOAR's data has no stated licence: we never redistribute it, raw or packed (stages/06-v2-data/sources.py,
-# redistribute=False). A future set for datasets/v2 must exclude soar_fail/* too.
+# redistribute=False). This list only keeps `coverage` quiet; what stops an upload is not_ours_to_share().
 NOT_BACKED_UP = ["raw/weights/*", "raw/image_text/*", "raw/sim_assets/*", "raw/v2/soar_fail/*", "datasets/v2/soar_fail/*", "raw/v2/soar/*", "datasets/v2/soar/*",  # soar: never redistributed
                  # Human video: ssv2 and egodex may not be passed on, epic_kitchens is non-commercial, and the private Hub quota has no
                  # room for their stores, so they stay on the packing volume and the box. human_modal.py makes them again.
@@ -594,6 +596,18 @@ def local_files(s: Set, root: Path) -> dict[str, tuple[int, int]]:
                 st = p.stat()
                 out[rel] = (st.st_size, st.st_mtime_ns)
     return out
+
+
+def not_ours_to_share(s: Set, files) -> list[str]:
+    """Of a set's files, those of a source that may not be passed on: under a v2/<source>/ folder (raw or packed, on whatever volume) of
+    a source with redistribute=False in stages/06-v2-data/sources.py."""
+    v2 = str(REPO_ROOT / "stages" / "06-v2-data")
+    if v2 not in sys.path:
+        sys.path.append(v2)
+    from sources import SOURCES
+    never = {n for n, src in SOURCES.items() if not src.redistribute}
+    parts = {f: (Path(s.base) / f).parts for f in files}
+    return [f for f, p in parts.items() if any(a == "v2" and b in never for a, b in zip(p, p[1:-1]))]
 
 
 def exists(s: Set, root: Path) -> bool:
@@ -828,6 +842,10 @@ def cmd_sync(api, sets, root, args):
             loc, rem, st, todo, c, card_todo = plan_set(api, s, root, args.rehash)
             if not loc:
                 results[s.name] = "no local files yet; nothing to do"
+                continue
+            if never := not_ours_to_share(s, loc):
+                results[s.name] = f"STOPPED: {len(never)} files of a source that may not be passed on (redistribute=False), e.g. {never[0]}"
+                say(results[s.name])
                 continue
             nb = sum(loc[r][0] for r in todo)
             say(f"== {s.name} -> {s.repo} ({'private' if s.private else 'public'}): "
