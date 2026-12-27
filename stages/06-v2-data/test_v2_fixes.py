@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import os
 import shutil
 import sys
@@ -1288,8 +1289,7 @@ def test_fractal_fast_valid():
     src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
     call = next(x.value for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "LOADER")
     env = {k.arg: k.value.value for k in call.keywords}
-    draws = next(ast.literal_eval(x.value) for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id == "DRAWS")
-    env = {k: v for k, v in env.items() if k not in draws}         # the launch may choose draw weights there
+    env = {k: v for k, v in env.items() if k not in LoadOptions().draw_options()}         # the launch may choose draw weights there
     assert env == dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1"), env
     view = next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view")
     calls = [ast.unparse(x) for x in view.body]
@@ -2522,10 +2522,10 @@ def test_every_row_has_a_slot():
 
 # ---------- the draw weights: AgiBot's one-arm episodes, common tasks (OPI_V2_AGIBOT_STATIC_WEIGHT, OPI_V2_TASK_TEMP) ----------
 def two_arm_episode(n, moving=(True, True), text=TEXT, source="agibot", **kw):
-    """n rows of a two-arm robot; an arm that does not move holds its pose and its gripper."""
+    """n rows of a two-arm robot; an arm that does not move keeps its pose and its open jaw."""
     s, t = np.zeros((n, 14)), np.arange(n)
     for a, on in enumerate(moving):
-        s[:, 7 * a: 7 * a + 7] = [30, 10, 40, 20, 5, -10, 50]
+        s[:, 7 * a: 7 * a + 7] = [30, 10, 40, 20, 5, -10, 100]
         if on:
             s[:, 7 * a: 7 * a + 3] += np.outer(t, [1.0, -0.8, 0.5])
             s[:, 7 * a + 6] = np.where(t < n // 2, 90, 10)
@@ -2636,66 +2636,96 @@ def test_agibot_static_arm():
     assert "draw_options" not in a.contents()
 
 
-def test_arm_use_by_length():
-    """Whether an arm counts as used does not follow the episode's length: a twitch does not make a short episode a two-arm one,
-    a few seconds of work near the end of a long one do, and the same motion for the same share of the time gives the same
-    answer at every length. The left arm always works here; what the right one does, for either arm."""
+def test_arm_use():
+    """When an arm counts as used: its hand goes somewhere, however slowly, its jaw really opens or closes, or it holds something; not for a
+    twitch, a sway, a small move and back, a bad reading or a sensor that wavers, and the episode's length does not matter.
+    The left arm always works here; what the right one does, for either arm."""
     import v2_frames as F
 
-    def hold(n):
-        return np.tile([30.0, 10, 40, 20, 5, -10, 50], (n, 1))
+    def rest(n, jaw=100.0):
+        return np.tile([30.0, 10, 40, 20, 5, -10, jaw], (n, 1))
 
-    def twitch(n, cm=0.6, rows=1, deg=0.0):            # away and back again
-        s = hold(n)
+    def path(x, slot=0, **kw):                         # the hand follows x along one slot
+        s = rest(len(x), **kw)
+        s[:, slot] += x
+        return s
+
+    def bump(n, cm, rows, deg=0.0):                    # out for some rows, and back
+        s = rest(n)
         s[n // 2: n // 2 + rows, 0] += cm
         s[n // 2: n // 2 + rows, 4] += deg
         return s
 
-    def work(n, seconds, start, cm=2.0, grip=True):    # cm a row (0.2 s), there and back, then the gripper closes
-        s, k = hold(n), int(5 * seconds)
-        s[start: start + k, 0] += cm * np.minimum(np.arange(k), np.arange(k)[::-1])
-        if grip:
-            s[start + k:, 6] = 5
-        return s
+    def work(n, seconds, start, cm=2.0):               # cm a row (0.2 s), there and back
+        k = np.arange(int(5 * seconds))
+        x = np.zeros(n)
+        x[start: start + len(k)] = cm * np.minimum(k, k[::-1])
+        return path(x)
 
-    def grip(n, rows, by):
-        s = hold(n)
-        s[n // 2: n // 2 + rows, 6] += by
+    def jaw(n, *stretches):                            # (from row, rows, by how much)
+        s = rest(n)
+        for a, k, by in stretches:
+            s[a: a + k, 6] += by
         return s
-
-    def shake(n, cm):                                  # a sensor that wavers, all the time
-        s = hold(n)
-        s[:, :3] += np.random.default_rng(n).uniform(-cm, cm, (n, 3))
-        return s
-
-    def pole(n):                                       # pitch near 90 degrees: roll and yaw run together, the hand itself is at rest
-        s = hold(n)
-        s[:, 4], s[:, 3], s[:, 5] = 90, 3.0 * np.arange(n), 3.0 * np.arange(n)
-        return s
-    cases = [(f"twitch, {n} rows", twitch(n), False) for n in (10, 20, 40, 75, 100, 300, 500)]
-    cases += [(f"3 cm and 10 degrees for half a second, {n} rows", twitch(n, 3, 3, 10), False) for n in (15, 40, 75, 500)]
-    cases += [("4 s of 60, late", work(300, 4, 270), True), ("8 s of 100, late", work(500, 8, 450), True), ("4 s of 60, no gripper", work(300, 4, 270, grip=False), True),
-              ("8 s of 100, no gripper", work(500, 8, 450, grip=False), True), ("3 s of 8", work(40, 3, 10), True), ("3 s of 15", work(75, 3, 50, grip=False), True)]
-    cases += [("the gripper closes for 1 s", grip(75, 5, -40), True), ("a gripper reading jumps", grip(75, 1, -40), False), ("the gripper gives a little", grip(75, 30, -8), False)]
-    cases += [(f"wavers by 3 mm, {n} rows", shake(n, 0.3), False) for n in (40, 500)] + [(f"at rest, pitch 90, {n} rows", pole(n), False) for n in (40, 300)]
-    cases += [(f"turns on the spot, {n} rows", twitch(n, 0, n // 3, 30) + np.outer(np.arange(n), [0, 0, 0, 2, 0, 0, 0]), True) for n in (40, 300)]
-    cases += [(f"works all along, {n} rows", work(n, n / 5, 0, grip=False), True) for n in (4, 6, 10, 20)]
-    for share, want in ((0.01, False), (0.12, True), (0.5, True)):       # the same share of the time at every length from 20 s on
-        cases += [(f"{share:.0%} of {n} rows", work(n, share * n / 5, n // 4, grip=False), want) for n in (100, 200, 400, 1600)]
-    eps, want = [], []
-    for k, (_, right, on) in enumerate(cases):
-        left = work(len(right), len(right) / 5, 0, grip=False)
+    N = (10, 20, 40, 75, 300, 500)
+    t = lambda n: np.arange(n) / 5
+    noise = lambda n, a: np.random.default_rng(n).uniform(-a, a, n)
+    no = [(f"0.6 cm twitch, {n} rows", bump(n, 0.6, 1)) for n in N] + [(f"3 cm and 10 degrees for half a second, {n} rows", bump(n, 3, 3, 10)) for n in N]
+    no += [(f"1.2 cm out, back after {k / 5:g} s, {n} rows", bump(n, 1.2, k)) for n in N[1:] for k in (4, 5, 10)]          # the review's case
+    no += [("1.2 cm and it stays", path(1.2 * (t(n) > 1))) for n in (10, 75)] + [("two shifts of 1.2 cm", path(1.2 * (t(75) > 3) + 1.2 * (t(75) > 9)))]
+    no += [(f"sways 0.6 cm each way in {p} s", path(0.6 * np.sin(2 * np.pi * t(75) / p))) for p in (2, 3)]
+    no += [(f"wavers by 3 mm, {n} rows", path(noise(n, 0.3)) + np.c_[np.zeros(n), noise(n + 1, 0.3)[:n], noise(n + 2, 0.3)[:n], np.zeros((n, 4))]) for n in (40, 500)]
+    no += [("a pose reading jumps", bump(75, 30, 1, 60)), ("the first reading jumps", path(30.0 * (np.arange(75) == 0))), ("the last reading jumps", path(30.0 * (np.arange(75) == 74)))]
+    no += [(f"{k} bad jaw readings apart, {n} rows", jaw(n, *((5 + 9 * i, 1, -40) for i in range(k)))) for n in (40, 75, 300) for k in (1, 2, 3)]
+    no += [("two bad jaw readings in a row", jaw(75, (30, 2, -90))), ("the open jaw gives a little", jaw(75, (20, 30, -15)))]
+    pole = rest(300)                                   # pitch 90 degrees: roll and yaw run together, the hand itself is at rest
+    pole[:, 4], pole[:, 3], pole[:, 5] = 90, 3.0 * np.arange(300), 3.0 * np.arange(300)
+    no += [("at rest, pitch 90", pole), ("rests, jaw open", rest(75))]
+    yes = [(f"lifts at {v} cm/s for 20 s", path(v * t(100))) for v in (0.3, 0.95, 1.05)] + [(f"turns at {v} degrees/s for 20 s", path(v * t(100), 3)) for v in (1.5, 3.9)]
+    yes += [("10 cm in 0.6 s, and it stays", path(np.clip(np.arange(75) - 30, 0, 3) * 10 / 3)), ("5 cm each way in 4 s", path(5 * np.sin(2 * np.pi * t(75) / 4)))]
+    yes += [("4 s of 60, late", work(300, 4, 270)), ("8 s of 100, late", work(500, 8, 450)), ("3 s of 8", work(40, 3, 10)), ("3 s of 15", work(75, 3, 50))]
+    yes += [(f"works all along, {n} rows", work(n, n / 5, 0)) for n in (10, 20, 75, 500)]
+    yes += [("the jaw closes for 1 s", jaw(75, (30, 5, -40))), ("the jaw closes for 0.6 s", jaw(300, (30, 3, -40))), ("the jaw closes at the end", jaw(75, (70, 5, -95)))]
+    yes += [(f"holds something, jaw at {g}, {n} rows", rest(n, g)) for g in (0, 3, 40, 70) for n in N] + [("closes in 0.4 s, then holds", jaw(75, (2, 73, -95)))]
+    yes += [("holds, one reading open", rest(75, 40.0) + np.c_[np.zeros((75, 6)), 60.0 * (np.arange(75) == 40)])]
+    cases, eps = [(name, right, on) for part, on in ((no, False), (yes, True)) for name, right in part], []
+    for k, (_, right, _) in enumerate(cases):
+        left = work(len(right), len(right) / 5, 0)
         s = np.c_[left, right] if k % 2 else np.c_[right, left]
         eps.append(episode(len(s), s, np.r_[s[1:], s[-1:]], robot=SOURCES["agibot"].embodiment, fps=float(SOURCES["agibot"].fps), step=SOURCES["agibot"].step))
-        want.append(on)
     root = Path(tempfile.mkdtemp(prefix="opi-arms-"))
     make_store(root, "agibot", eps)
     with clean_env(OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="off"):
         f = F.V2Frames("agibot", "train", root=root)
-    got, use = f.static_arm(), f.arm_use()
-    wrong = [(cases[e][0], use[e].round(2).tolist()) for e in f.ep_start if got[e] == want[e]]
+    got, use, parts = f.static_arm(), f.arm_use(), f.arm_parts()
+    wrong = [(cases[e][0], use[e].round(2).tolist()) for e in f.ep_start if got[e] == cases[e][2]]
     assert len(got) == len(cases) and not wrong, wrong
-    assert all(use[e][k] >= 1 for e in f.ep_start for k in [1 - e % 2] if len(cases[e][1]) > 12), use       # the arm that works
+    assert all(use[e][1 - e % 2] >= 1 for e in f.ep_start), use       # the arm that works
+    # what the log counts apart: used for the held jaw alone, closed all the way or on something thick
+    for e, (name, _, _) in enumerate(cases):
+        p = parts[e][e % 2]
+        assert (p[2] >= 1 and p[:2].max() < 1) == ("holds" in name), (name, p)
+        assert (p[3] >= 1) == ("jaw at 0" in name or "jaw at 3" in name or "then holds" in name), (name, p)
+
+
+def test_arm_use_log():
+    """The start-up line names the episodes to look at on video: nearest the line, any one-arm ones, and those that count as two-arm for
+    a jaw that holds still, closed all the way or part of the way; it gives their shares."""
+    import v2_frames as F
+    eps = [two_arm_episode(24, m) for m in [(True, True)] * 3 + [(True, False)] * 6]
+    for jaw in (0.0, 45.0, 45.0):
+        e = two_arm_episode(24, (True, False))
+        e["state"][:, 13] = jaw
+        eps.append(e)
+    root = Path(tempfile.mkdtemp(prefix="opi-arms-"))
+    make_store(root, "yam_abc", [two_arm_episode(24, source="yam_abc")])
+    make_store(root, "agibot", eps)
+    m, said = weight_mix(root, OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_ROW_PASSES="0")
+    assert "episodes that use both arms are 50.0% of the episodes" in said, said
+    assert "both only by a jaw that holds still: 25.0% of the episodes (8.3% closed all the way, 16.7% part of the way)" in said, said
+    assert "one arm, any: 3 4 5 6 7 8, jaw closed all the way: 9, jaw part of the way: 10 11\n" in said, said
+    w = m.row_weights["agibot"][::24]
+    assert np.allclose(w / w[0], [1] * 3 + [0.25] * 6 + [1] * 3)
 
 
 def test_task_balance():
@@ -2850,6 +2880,12 @@ def test_draw_weights_math():
             assert "--turn-boost 3 takes rows of agibot above OPI_V2_ROW_PASSES" in str(e)
         else:
             raise AssertionError("not refused")
+        # a run that is too long without the boost gets the warning it gets without it; a boost that changes nothing is not blamed
+        line, = only.pass_report(3000, 256, 0.12, 1.1)
+        assert line.endswith("WARNING above the limit, without --turn-boost too"), line
+        assert only.pass_report(3000, 256, 0.12)[0].endswith("WARNING above the limit")
+        F.large_turns = lambda f, rows, deg=45.0, block=0: np.zeros(len(rows), bool)
+        assert "WARNING" not in only.pass_report(1000, 256, 0.12, 3.0)[0] and "without --turn-boost too" in only.pass_report(3000, 256, 0.12, 3.0)[0]
     finally:
         F.large_turns = was
 
@@ -2880,20 +2916,24 @@ def test_draw_weights_cache():
     assert [got.partner(i) for i in range(0, got.span, 5)] == [m.partner(i) for i in range(0, m.span, 5)]
 
 def test_draw_weights_modal():
-    """modal/v2_gates.py: a draw option set in the shell, or in the container by something else, that LOADER does not pass on stops the
-    command; view() asks before it clears the OPI_V2_ variables. The names are those load_options reads."""
+    """modal/v2_gates.py: any loader option set in the shell, or in the container by something else, that LOADER does not pass on stops
+    the command; view() asks before it clears the OPI_V2_ variables. Every variable the loader and train.py read is covered."""
     import ast
     src = ast.parse((HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text())
     ns = {}
-    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "DRAWS") or isinstance(x, ast.FunctionDef) and x.name == "refuse_lost"]
+    keep = [x for x in src.body if isinstance(x, ast.Assign) and x.targets[0].id in ("LOADER", "NOT_LOADER") or isinstance(x, ast.FunctionDef) and x.name == "refuse_lost"]
     exec(compile(ast.Module(keep, []), "v2_gates", "exec"), ns)
-    assert set(ns["DRAWS"]) == set(LoadOptions().draw_options()) and len(keep) == 3
+    read = set()
+    for p in (HERE / "load_options.py", HERE / "v2_frames.py", HERE.parent / "02-base-vla" / "train.py"):
+        read |= set(re.findall(r"OPI_V2_[A-Z0-9_]*[A-Z0-9]", p.read_text()))
+    assert len(keep) == 3 and read >= {*LoadOptions().draw_options(), "OPI_V2_MIX", "OPI_V2_STATE_DROPOUT", "OPI_V2_SO100_SCALE", "OPI_V2_SO100_CALIB"}
+    assert read & set(ns["NOT_LOADER"]) == {"OPI_V2_MIX_CACHE"}, read & set(ns["NOT_LOADER"])
     calls = [ast.unparse(x) for x in src.body]
     assert "refuse_lost(os.environ)" in calls
     view = [ast.unparse(x) for x in next(x for x in src.body if isinstance(x, ast.FunctionDef) and x.name == "view").body]
     assert view.index("refuse_lost(os.environ)") < next(i for i, x in enumerate(view) if "startswith('OPI_V2_')" in x)
     ns["refuse_lost"](dict(ns["LOADER"], PATH="x", OPI_V2_MIX_CACHE="y", OPI_V2_TASK_TEMP=""))
-    for k in ns["DRAWS"]:
+    for k in sorted(read - {"OPI_V2_MIX_CACHE"}):
         for loader in ({}, {k: "0.5"}):
             ns["LOADER"] = loader
             try:

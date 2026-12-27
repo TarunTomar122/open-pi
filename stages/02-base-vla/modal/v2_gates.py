@@ -43,15 +43,15 @@ BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the p
 # The arm's movements are scaled around 0, so "do not move" is 0 on every source (V2.md, section 2), SO-100 too: its targets are
 # relative, over one scale in degrees (load_options.SO100_SCALE).
 LOADER = dict(OPI_V2_TAGS="split", OPI_V2_FAST_STEPS="valid", OPI_V2_ACTION_SCALE="symmetric", OPI_V2_SO100_RELATIVE="1")
-# The loader options that weight a run's draws (stages/06-v2-data/README.md, "Draw weights"). A container never sees the shell's
-# variables and view() clears its own: a job runs with LOADER and nothing else. Set in the shell alone, one of these would
-# be lost without a word, so every command that reads this file then stops (v2_train.py's too).
-DRAWS = ("OPI_V2_AGIBOT_STATIC_WEIGHT", "OPI_V2_TASK_TEMP", "OPI_V2_TASK_MAX_RATIO", "OPI_V2_ROW_PASSES")
+# A container never sees the shell's variables and view() clears its own: a job runs with LOADER and nothing else. A loader option set
+# in the shell alone (OPI_V2_MIX, the draw weights, ...) would be lost without a word, so every command that reads this file
+# then stops (v2_train.py's too). NOT_LOADER: each job sets its own cache folder, and the rest is for tools on this machine.
+NOT_LOADER = ("OPI_V2_MIX_CACHE", "OPI_V2_REF", "OPI_V2_STORE", "OPI_V2_FAST", "OPI_V2_SAMPLE")
 
 
 def refuse_lost(env) -> None:
-    """SystemExit when env sets one of DRAWS to something that LOADER does not pass on."""
-    lost = [f"{k}={env[k]}" for k in DRAWS if env.get(k) and env[k] != LOADER.get(k)]
+    """SystemExit when env sets an OPI_V2_ variable, but those in NOT_LOADER, to something that LOADER does not pass on."""
+    lost = [f"{k}={v}" for k, v in sorted(env.items()) if k.startswith("OPI_V2_") and k not in NOT_LOADER and v and v != LOADER.get(k)]
     if lost:
         raise SystemExit(f"{', '.join(lost)}: a Modal job would not get this. Write it into LOADER in stages/02-base-vla/modal/v2_gates.py (then make the "
                          "mix cache again, and deploy again what is deployed), or unset it")

@@ -8141,6 +8141,77 @@ def test_draw_weights_run():
     return dict(line=line[25:])
 
 
+def test_demo_rate_and_draw_weights():
+    """--demo-wrong-text-rate 0.03 with OPI_V2_AGIBOT_STATIC_WEIGHT=0.25 and OPI_V2_TASK_TEMP=0.5, in one run. Neither changes the other: the
+    draws are the weighted ones with and without the swap rate; 3% of them are swapped, two-arm clips and one-arm ones, common tasks and rare ones
+    alike; their loss weights undo that; and a swapped text comes as often as the weighted true draws show it. Then train.py with all
+    three: it logs both, resumes, and stops when either is missing."""
+    from collections import Counter
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    root, on = TF.weight_store(), dict(OPI_V2_AGIBOT_STATIC_WEIGHT="0.25", OPI_V2_TASK_TEMP="0.5", OPI_V2_ROW_PASSES="0")
+    try:
+        mix, _ = TF.weight_mix(root, **on)
+        draws = list(itertools.islice(iter(W.PairedNumbered(range(len(mix)), 0, mix.partner)), 12_000))
+        S = dict(S5, demo_wrong_text_rate=0.03)
+        texts = {n: [f.task[int(e)] for e in f.ep] for n, f in ((n, s.f) for n, s in zip(mix.names, mix.sets))}
+        src = [(mix.names[k], r) for k, r in (mix.locate(i) for i, _ in draws)]
+        # which draws are swapped, without their pictures: V2Samples' own stream; the samples below agree with it
+        u = np.array([np.random.default_rng((0, 61, d)).random() for _, d in draws])
+        neg = dict(all=u < 0.15, few=u < 0.03)
+        both = np.array([n == "agibot" and TF.AGIBOT_ARMS[int(mix.sets[mix.names.index(n)].f.ep[r])] == (True, True) for n, r in src])
+        agi = np.array([n == "agibot" for n, _ in src])
+        rare = np.array([n == "yam_abc" and texts[n][r] != TF.YAM_TASKS[0] for n, r in src])
+        w = mix.row_weights["agibot"]
+        ep = mix.sets[mix.names.index("agibot")].f.ep
+        want = w[[TF.AGIBOT_ARMS[int(e)] == (True, True) for e in ep]].sum() / w.sum()
+        assert abs(both[agi].mean() - want) < 0.02 and want > 1.8 * np.mean([TF.AGIBOT_ARMS[int(e)] == (True, True) for e in ep]), (both[agi].mean(), want)
+        for part in (both, agi & ~both, rare, ~agi & ~rare):
+            assert abs(neg["few"][part].mean() - 0.03) < 0.012, neg["few"][part].mean()
+        # the samples themselves, a few hundred of them
+        few = [d for d, x in zip(draws, neg["few"]) if x][:40] + draws[:260]
+        old, new = ([W.V2Samples(mix, prompter(), s, seed=0)[d] for d in few] for s in (S5, S))
+        hit = np.array([x["v_neg"] for x in new])
+        at = {d: k for k, d in enumerate(draws)}
+        assert [bool(x) for x in hit] == [bool(neg["few"][at[d]]) for d in few] and [bool(x["v_neg"]) for x in old] == [bool(neg["all"][at[d]]) for d in few]
+        v = np.array([x["v_weight"] for x in new])
+        assert np.allclose(v[hit], 5) and np.allclose(v[~hit], 0.85 / 0.97) and abs(0.03 * 5 + 0.97 * 0.85 / 0.97 - 1) < 1e-12
+        assert all(a["ids"] == b["ids"] for a, b in zip(old, new) if a["v_neg"] == b["v_neg"])
+        # which other text: YAM's, for the rows of its commonest task, as often as the weighted draws show the others
+        said = Counter(mix.other_instruction(i, d) for (i, d), (n, r) in zip(draws, src) if n == "yam_abc" and texts[n][r] == TF.YAM_TASKS[0])
+        k = mix.names.index("yam_abc")
+        true = Counter()
+        for t, x in zip(texts["yam_abc"], mix.row_weights["yam_abc"]):
+            true[t] += float(x)
+        rest = sum(x for t, x in true.items() if t != TF.YAM_TASKS[0])
+        assert len(said) == 3 and all(abs(c / sum(said.values()) - true[t] / rest) < 0.03 for t, c in said.items()), (said, true)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    # train.py with all of it
+    tmp, rid = Path(tempfile.mkdtemp(prefix="opi-wt-")), "v2wt-demo"
+    _fresh(rid)
+    try:
+        shutil.copytree(smoke_data.make_two_arm_root(TWO_ARMS), tmp / "data", symlinks=True)
+        clips = [((True, True), "Lift the box.", "train"), *[((True, False), "Open the bag.", "train")] * 3, ((True, True), "Lift the box.", "val")]
+        TF.make_store(tmp / "data" / "datasets" / "v2", "agibot", [TF.two_arm_episode(30, m, text=t, split=s, frames=[TF.jpeg(60 + 7 * r % 120, 20, r, size=256) for r in range(30)])
+                                                                 for m, t, s in clips])
+        on.update(OPI_V2_MIX="agibot=0.6,yam_abc=0.2,droid=0.2", OPI_V2_TASK_TEMP="agibot=0.5")
+        args = ["--steps", "4", "--val-every", "2", "--data-root", tmp / "data", "--wrong-instruction", "0.15"]
+        rate = ["--demo-wrong-text-rate", "0.03"]
+        said = _v2_loader_run(args + rate + ["--stop-at", "2"], rid, **on)
+        line = next(x for x in said.splitlines() if x.startswith("v2 draw weights (train): agibot"))
+        assert "tasks to the power 0.5" in line and "episodes that use both arms are 25.0% of the episodes" in line, line
+        err = _smoke_fail(args, rid, **on)
+        assert "demo_wrong_text_rate=0.03, not -1" in err and "another robot mix" not in err, err[-2000:]
+        err = _smoke_fail(args + rate, rid, **{k: x for k, x in on.items() if k == "OPI_V2_MIX"})
+        assert "another robot mix (draw weights OPI_V2_AGIBOT_STATIC_WEIGHT=0.25 OPI_V2_TASK_TEMP=agibot=0.5" in err, err[-2000:]
+        _v2_loader_run(args + rate, rid, **on)
+        assert (OUT / rid / "final.pt").exists()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dict(two_arm_draws=round(float(both[agi].mean()), 3), swapped=round(float(neg["few"].mean()), 4), line=line[25:])
+
+
 def test_turn_boost_run():
     """train.py --turn-boost on the v2 loader, with reasoning views and a cool-down: the start-up log gives each source's
     share before and after, validation gives its numbers per source and per robot, and a stopped run resumes bit for bit.
@@ -8342,7 +8413,7 @@ def _rows_of(sd):
     return t
 
 
-TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_device_feed, test_turn_boost, test_turn_boost_run, test_draw_weights, test_draw_weights_run, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
+TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_device_feed, test_turn_boost, test_turn_boost_run, test_draw_weights, test_draw_weights_run, test_demo_rate_and_draw_weights, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
          test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_whole_range, test_fast_refit_steps, test_video_targets,
          test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,

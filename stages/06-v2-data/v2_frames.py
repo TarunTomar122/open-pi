@@ -231,10 +231,9 @@ PRUNED_FAILURES = ("droid_fail", "roboarena_fail", "armnetbench_fail")
 # The sources one number in OPI_V2_TASK_TEMP balances by task: many hours, few instructions (yam_abc 196 in 871 h, fineart 142,
 # fractal 577, bc_z 104).
 TASK_SOURCES = ("yam_abc", "fineart", "fractal", "bc_z")
-# When an arm counts as used in an episode (V2Frames.arm_use): seconds, centimetres and degrees of the hand, a share of the episode,
-# points of the gripper's 0 ... 100. One quick change of place is seen for up to ARM_WINDOW seconds, so ARM_SECONDS is above that.
-ARM_WINDOW, ARM_CM, ARM_DEG, ARM_SECONDS, ARM_SHARE = 1.0, 1.0, 4.0, 2.0, 0.03
-ARM_GRIP, ARM_GRIP_SECONDS = 25.0, 0.6
+# When an arm counts as used in an episode (V2Frames.arm_parts): centimetres and degrees that its hand covers, the change of its jaw and
+# the place under which the jaw is on something (points of 0 = closed ... 100 = open), and the seconds that a change of the jaw has to last.
+ARM_CM, ARM_DEG, ARM_GRIP, ARM_OPEN, ARM_SHUT, ARM_HELD = 4.0, 20.0, 25.0, 80.0, 10.0, 0.6
 T_REF_MIN_EPISODES = 5
 # A person drove these episodes of a paired domain (policy_type), so they give no value data; the stores that must say so.
 BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench",)
@@ -1613,30 +1612,48 @@ class V2Frames:
             still = (move < IDLE_POS * scale) & (rot < IDLE_ROT * scale) & (cmd < IDLE_POS * scale)
         return still & (grip < IDLE_GRIP)
 
-    def arm_use(self) -> np.ndarray:
-        """float [episodes, 2], in the order of ep_start, for a two-arm robot with hand poses (convert.ROTATIONS): how much the left and
-        the right arm do in the episode, 1 or more = the arm is used. An arm is used when its hand is somewhere else ARM_WINDOW seconds
-        later (by ARM_CM or ARM_DEG) for ARM_SECONDS of the episode in all (half of a shorter one), and for ARM_SHARE of it; or when its gripper is
-        more than ARM_GRIP (of 0 ... 100) away from where it mostly is for ARM_GRIP_SECONDS. So a twitch does not count in a short episode, and work
-        near the end of a long one does. Measured poses only, from the tables in memory."""
+    def arm_parts(self) -> np.ndarray:
+        """float [episodes, 2, 4], in the order of ep_start, for a two-arm robot with hand poses (convert.ROTATIONS; the jaw 0 = closed ...
+        100 = open): what the left and the right arm do in the episode. Each of the first three is 1 or more when it makes the arm a used one:
+          0  reach: the box around the hand's places, corner to corner, against ARM_CM, or its largest turn away from the
+             first pose against ARM_DEG. However slow; a single bad reading does not count
+          1  jaw: the longest time without a break that the jaw is over ARM_GRIP away from where it mostly is, against ARM_HELD
+          2  hold: twice the share of the episode with the jaw under ARM_OPEN, so at least half of it on something (or closed on nothing:
+             the numbers cannot tell). The grasp is often in the episode before, since AgiBot's are single steps of a longer one
+          3  twice the share with the jaw under ARM_SHUT: closed all the way, a thin thing or none. To count, not to decide.
+        Measured poses only, from the tables in memory."""
         first = np.fromiter(self.ep_start.values(), np.int64)
-        n, rate = np.asarray(self.row_len)[first].astype(np.int64), np.array([self.fps[e] for e in self.ep_start])
+        n = np.asarray(self.row_len)[first].astype(np.int64)
         at = np.repeat(np.arange(len(first)), n)      # the rows of an episode follow each other, in this order
-        here = np.arange(len(at))
-        later = np.minimum(here + np.maximum(1, np.round(ARM_WINDOW * rate)).astype(np.int64)[at], (first + n - 1)[at])
-        sec = lambda hit: np.bincount(at, hit, len(first)) / rate
-        out = np.zeros((len(first), 2))
+        here, end = np.arange(len(at)), (first + n - 1)[at]
+        k = max(1, int(round(ARM_HELD * float(np.median([self.fps[e] for e in self.ep_start])))))
+        mid = np.minimum(np.maximum(here, first[at] + 1), end - 1)
+        rows = [np.clip(mid + d, first[at], end) for d in (-1, 0, 1)]
+
+        def calm(x):                                  # the middle one of three rows: a single bad reading does not count
+            a, b, c = (x[r].astype(np.float64) for r in rows)
+            return np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))
+        out = np.zeros((len(first), 2, 4))
         for a, r in enumerate(ROTATIONS[self.info["embodiment"]]):
-            moved = np.zeros(len(here), bool)
-            for b in range(0, len(here), 1 << 18):
-                s0, s1 = (self.state[x[b: b + (1 << 18)], r - 3: r + 3].astype(np.float64) for x in (here, later))
-                turn = np.einsum("nij,nij->n", rpy_to_matrix(np.radians(s0[:, 3:])), rpy_to_matrix(np.radians(s1[:, 3:])))
-                moved[b: b + (1 << 18)] = (np.linalg.norm(s1[:, :3] - s0[:, :3], axis=1) > ARM_CM) | ((turn - 1) / 2 < np.cos(np.radians(ARM_DEG)))
+            box = [np.maximum.reduceat(x, first) - np.minimum.reduceat(x, first) for x in map(calm, self.state[:, r - 3: r].T)]
+            turn = np.empty(len(at))
+            for b in range(0, len(at), 1 << 18):
+                c = slice(b, b + (1 << 18))
+                R, R0 = (rpy_to_matrix(np.radians(self.state[x, r: r + 3].astype(np.float64))) for x in (here[c], first[at[c]]))
+                turn[c] = np.degrees(np.arccos(np.clip((np.einsum("nij,nij->n", R, R0) - 1) / 2, -1, 1)))
+            out[:, a, 0] = np.maximum(np.linalg.norm(box, axis=0) / ARM_CM, np.maximum.reduceat(calm(turn), first) / ARM_DEG)
             g = self.state[:, r + 3].astype(np.float64)
             mostly = g[np.lexsort((g, at))][first + n // 2]
-            away = np.abs(g - mostly[at]) > ARM_GRIP
-            out[:, a] = np.maximum(sec(moved) / np.maximum(np.minimum(ARM_SECONDS, n / rate / 2), ARM_SHARE * n / rate), sec(away) / ARM_GRIP_SECONDS)
+            stop = np.maximum.accumulate(np.where(np.abs(g - mostly[at]) > ARM_GRIP, -1, here))
+            out[:, a, 1] = np.maximum.reduceat(here - np.maximum(stop, first[at] - 1), first) / k
+            for c, limit in ((2, ARM_OPEN), (3, ARM_SHUT)):
+                out[:, a, c] = 2 * np.add.reduceat(g < limit, first, dtype=np.int64) / n
         return out
+
+    def arm_use(self) -> np.ndarray:
+        """float [episodes, 2]: how much the left and the right arm do in the episode; 1 or more = the arm is used (arm_parts: it goes
+        somewhere, moves its jaw or holds something)."""
+        return self.arm_parts()[:, :, :3].max(2)
 
     def static_arm(self) -> dict[int, bool]:
         """{episode: one of the two arms (or both) is not used in it, by arm_use()}, for OPI_V2_AGIBOT_STATIC_WEIGHT."""
@@ -2301,8 +2318,9 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
         raw *= np.bincount(tasks, n)[tasks] ** (temp - 1)
         cap = np.minimum(cap, o.task_max_ratio)
     if static < 1:
-        use = dict(zip(f.ep_start, f.arm_use().min(1).tolist()))
-        use = np.array([use[e] for e in eps.tolist()])
+        order = {e: k for k, e in enumerate(f.ep_start)}
+        parts = f.arm_parts()[[order[e] for e in eps.tolist()]]
+        use = parts[:, :, :3].max(2).min(1)
         still = use < 1 - 1e-9
         raw *= np.where(still, static, 1.0)
     cap[np.isin(eps, np.asarray(sorted(labelled), eps.dtype))] = 1.0
@@ -2324,8 +2342,16 @@ def draw_weights(name: str, src, passes: float, labelled=()) -> tuple[np.ndarray
         thirds = [x for x in np.array_split(np.argsort(n, kind="stable"), 3) if len(x)]
         line += "; by length, " + ", ".join(f"{n[x].min()} to {n[x].max()} rows {100 * both[x].mean():.1f}%" for x in thirds)
         near = np.argsort(np.abs(np.log(np.maximum(use, 1e-9))), kind="stable")
-        line += "".join(f"; nearest the line, {what}: episodes {' '.join(map(str, eps[near[pick[near]][:10]].tolist()))}"
-                        for what, pick in (("one arm", still), ("both", both)) if pick.any())
+        # both only because an arm's jaw is on something: right if it holds a thing, wrong if the arm is parked with an empty jaw
+        idle = parts[:, :, :2].max(2) < 1 - 1e-9
+        shut = both & (idle & (parts[:, :, 3] >= 1)).any(1)
+        part = both & idle.any(1) & ~shut
+        line += (f"; both only by a jaw that holds still: {100 * (shut | part).mean():.1f}% of the episodes ({100 * shut.mean():.1f}% closed all the "
+                 f"way, {100 * part.mean():.1f}% part of the way)")
+        even = lambda x: x[np.linspace(0, len(x) - 1, min(10, len(x))).astype(int)]
+        line += "; to look at" + "".join(f", {what}: {' '.join(map(str, eps[x].tolist()))}" for what, x in (
+            ("one arm, nearest the line", near[still[near]][:10]), ("both, nearest the line", near[both[near]][:10]), ("one arm, any", even(np.flatnonzero(still))),
+            ("jaw closed all the way", even(np.flatnonzero(shut))), ("jaw part of the way", even(np.flatnonzero(part)))) if len(x))
     return w[at].astype(np.float32), line
 
 
@@ -2508,23 +2534,25 @@ class V2Mix:
     def pass_report(self, steps: int, batch: int, cooldown: float, boost: float = 1.0, deg: float = 45.0) -> list[str]:
         """Log lines for train.py, for the sources with draw weights: how often an average row and the most drawn one come round in a
         run of this length, --turn-boost included. Above OPI_V2_ROW_PASSES a warning (the weights are made for REASON_RUN);
-        SystemExit when --turn-boost has a part in it, since it multiplies rows after the limit was applied."""
+        SystemExit when only --turn-boost takes a source there, since it multiplies rows after the limit was applied."""
         if not self.row_weights:
             return []
         cool = self.cooldown().share if cooldown > 0 else self.share
         lines, over = [], []
         for n, w in self.row_weights.items():
             s, top = self.sources[n], float(w.max())
+            plain = top
             x = view_passes(self.share[n], cool.get(n, 0.0), len(s), steps, batch, cooldown)
             if boost > 1:
                 big = w[large_turns(s.f, frame_rows_of(s, np.arange(len(s))), deg)]
                 if len(big):
                     top = max(top, boost * float(big.max())) / (1 + (boost - 1) * big.sum(dtype=np.float64) / w.sum(dtype=np.float64))
-            high = self.row_passes > 0 and x * top > 1.05 * self.row_passes
+            high, before = (self.row_passes > 0 and x * t > 1.05 * self.row_passes for t in (top, plain))
             lines.append(f"v2 draw weights over {steps:,} steps of {batch}: {n}: an average row {x:.1f} plain passes, the most drawn {x * top:.1f}"
-                         + (f" (limit {self.row_passes:g})" if self.row_passes else " (no limit)") + ("  <- WARNING above the limit" if high else ""))
-            over += [n] if high else []
-        if over and boost > 1:
+                         + (f" (limit {self.row_passes:g})" if self.row_passes else " (no limit)") + (
+                             "" if not high else "  <- WARNING above the limit" + (", without --turn-boost too" if boost > 1 and before else "")))
+            over += [n] if high and not before else []
+        if over:
             raise SystemExit("\n".join(lines) + f"\nv2: --turn-boost {boost:g} takes rows of {', '.join(over)} above OPI_V2_ROW_PASSES={self.row_passes:g}. "
                              "Lower --turn-boost or the draw weights, or set OPI_V2_ROW_PASSES higher (0: no limit) on purpose.")
         return lines
