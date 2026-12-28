@@ -1516,7 +1516,7 @@ class V2Frames:
     def _skipped_chunks(self, et):
         """bool per row, or None: the row's chunk (its horizon steps) touches a segment the store marks as not
         to be trained on (episodes.parquet skip_rows: packed rows a0, b0, a1, b1, ..., each [a, b); yam_abc's
-        "mistake" segments, and what episode_fixes.py adds). Those rows are never drawn; they stay as past frames and in the episode's
+        "mistake" segments, and what episode_fixes.py and a filter list add). Those rows are never drawn; they stay as past frames and in the episode's
         length, so the value expert's time to go is the true one."""
         if "skip_rows" not in et.column_names:
             return None
@@ -1590,6 +1590,7 @@ class V2Frames:
                                          "after it was made?)")
             print(f"{self.source}: WARNING {self.quality_problems[-1]}; they are kept. Run filter_v2.py again.", flush=True)
         et = et.filter(pa.array(keep, pa.bool_()))
+        et = self._listed_skips(et, lists, split)
         trims = {}
         if self.opts.trim:
             trims = {e: (r["trim_start"], r["trim_end"]) for e, r in lists.items()
@@ -1600,6 +1601,19 @@ class V2Frames:
               + (f"; idle ends trimmed on {sum(1 for e in et['episode'].to_pylist() if e in trims):,}" if trims else ""),
               flush=True)
         return et, trims
+
+    def _listed_skips(self, et, lists, split):
+        """The episode table with the filter list's skip_rows (steps that the person did, human_steps.py) joined to its own, unless human_done is in
+        $OPI_V2_FILTER_IGNORE. A list without any changes nothing."""
+        eps = et["episode"].to_pylist()
+        more = [lists.get(e, {}).get("skip_rows") or [] for e in eps] if "human_done" not in self.opts.filter_ignore else []
+        if not any(more):
+            return et
+        has = "skip_rows" in et.column_names
+        old = et["skip_rows"].to_pylist() if has else [None] * len(et)
+        v = pa.array([[*(a or ()), *b] for a, b in zip(old, more)], et.schema.field("skip_rows").type if has else pa.list_(pa.int64()))
+        print(f"{self.source} ({split}): {sum(map(bool, more)):,} episodes with steps that the person did; their rows are not drawn", flush=True)
+        return et.set_column(et.column_names.index("skip_rows"), "skip_rows", v) if has else et.append_column("skip_rows", v)
 
     def _set_rules(self, et, split):
         """A community store without the sets and episodes whose packed camera has a fault (sources.camera_faulty; always), then

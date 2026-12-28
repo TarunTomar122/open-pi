@@ -35,6 +35,9 @@ Rules, each one a reason in the lists (an episode can have several):
                       The loader leaves these out by itself; here they decide which of two copies stays. So do, without
                       a reason of their own, the sets that the per-set check or so100_calib.py's verdicts leave out:
                       run so100_calib.py first
+  human_done          HABIT: every step of the episode, or most of its scenario, is done by the person while the robot waits
+                      (human_steps.py). Where only some steps are, the episode stays and the list's skip_rows names their rows
+                      ("a0 b0 a1 b1", packed rows, each [a, b)): the loader draws no chunk that touches them
 Trims (computed, not applied; the same rule on successes and failures, so the value expert cannot tell
 an outcome by its idle tail): the rows before the arm first moves and after it last moves, beyond
 --keep-idle seconds (default 1) at each end.
@@ -71,6 +74,7 @@ import pyarrow.parquet as pq  # noqa: E402
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from convert import MEASURED_TURNS, turn_angle  # noqa: E402
+import human_steps  # noqa: E402
 from episode_faults import Faults  # noqa: E402
 from load_options import LoadOptions  # noqa: E402
 from sources import MIN_GRIPPER_SPAN, SOURCES, camera_faulty, gripper_slots, label_problem, value_only  # noqa: E402
@@ -90,9 +94,9 @@ GRASP = re.compile(r"\b(pick|picks|picking|put|puts|putting|place|places|placing
                    r"grasps|grab|grabs|lift|lifts|take|takes)\b")
 SAMPLE_PER_SHARD = 4000
 REASONS = ("blank_frames", "frozen_video", "no_motion", "gripper_never_moves", "short", "action_spike", "label",
-           "duplicate", "fault")
+           "duplicate", "fault", "human_done")
 SHORT_NAMES = dict(blank_frames="blank", frozen_video="frozen", no_motion="no_motion", gripper_never_moves="no_grip",
-                   short="short", action_spike="spike", label="label", duplicate="duplicate", fault="fault")
+                   short="short", action_spike="spike", label="label", duplicate="duplicate", fault="fault", human_done="human")
 
 
 def low_priority(nice: int = 19):
@@ -306,6 +310,8 @@ def episode_job(job):
                             trim_start=ts, trim_end=te, idle_start_s=round(lead / hz, 3), idle_end_s=round(tail / hz, 3),
                             blank_share=round(blank, 4), frozen_s=round(frozen, 3), motion=round(motion, 4),
                             gripper_span=round(gspan, 4), max_spike_sd=round(spike, 2), hash=dup))
+            if "steps" in m:
+                out[-1].update(scenario=m["scenario"], screen=human_steps.screen(S, A, *m["steps"]))
     finally:
         os.close(fd)
     return out
@@ -341,6 +347,8 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
             meta_by.setdefault(r["shard"], {})[r["episode"]] = dict(
                 hz=float(r["fps"]) / int(r["step"]), text=r.get("instruction") or "", set=r.get("set") or "",
                 key=r["stats_key"])
+            if name in human_steps.SCREENED:
+                meta_by[r["shard"]][r["episode"]].update(scenario=r["source_task"], steps=(r["subtask_rows"], r["subtasks"]))
         jobs = [(str(store), s, meta_by[s], stats, joint, turn, community, bc, spikes, keep_idle) for s in shards]
         found = [x for res in run(episode_job, jobs) for x in res]
     finally:
@@ -358,6 +366,8 @@ def run_source(store: Path, workers: int, keep_idle: float = KEEP_IDLE_S, seed: 
                  spike_rule="turn" if turn else "number")
         if x["episode"] in listed.drop or x["episode"] in camera:
             x["reasons"].append("fault_" + listed.drop.get(x["episode"], "camera"))
+    if name in human_steps.SCREENED:
+        human_steps.decide(found)
     log(f"{name}: {len(found)} episodes checked in {time.time() - t0:.0f} s", flush=True)
     return found
 
@@ -402,15 +412,17 @@ def write_lists(out: Path, name: str, rows: list[dict]):
     out.mkdir(parents=True, exist_ok=True)
     tmp = out / f"{name}.csv.tmp"
     with open(tmp, "w", newline="") as f:
-        w = csv.DictWriter(f, COLUMNS, extrasaction="ignore")
+        more = ("skip_rows",) if any("screen" in x for x in rows) else ()      # human_steps.SCREENED; the other sources' lists stay as they are
+        w = csv.DictWriter(f, COLUMNS + more, extrasaction="ignore")
         w.writeheader()
         for x in sorted(rows, key=lambda r: r["episode"]):
-            w.writerow(dict(x, keep="no" if x["reasons"] else "yes", reasons=";".join(x["reasons"])))
+            w.writerow(dict(x, keep="no" if x["reasons"] else "yes", reasons=";".join(x["reasons"]),
+                            skip_rows=" ".join(map(str, x.get("skip_rows") or ()))))
     os.replace(tmp, out / f"{name}.csv")
 
 
 def read_lists(folder, source: str) -> dict[int, dict] | None:
-    """{episode: dict(keep, reasons, trim_start, trim_end)} from <folder>/<source>.csv, or None."""
+    """{episode: dict(keep, reasons, trim_start, trim_end, skip_rows)} from <folder>/<source>.csv, or None."""
     p = Path(folder) / f"{source}.csv"
     if not p.exists():
         return None
@@ -418,7 +430,8 @@ def read_lists(folder, source: str) -> dict[int, dict] | None:
     with open(p, newline="") as f:
         for r in csv.DictReader(f):
             out[int(r["episode"])] = dict(keep=r["keep"] == "yes", reasons=[x for x in r["reasons"].split(";") if x],
-                                          trim_start=int(r["trim_start"]), trim_end=int(r["trim_end"]))
+                                          trim_start=int(r["trim_start"]), trim_end=int(r["trim_end"]),
+                                          skip_rows=[int(x) for x in (r.get("skip_rows") or "").split()])   # older lists have none
     return out
 
 

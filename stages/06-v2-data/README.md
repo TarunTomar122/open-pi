@@ -258,7 +258,9 @@ modal run stages/06-v2-data/habit_modal.py::finish
 modal run stages/06-v2-data/habit_modal.py::sheets --out <folder>         # 49 sheets and index.csv
 ```
 
-**Look at all 49 sheets before HABIT gets a share.** Only 11 of our task texts were held against video. Each sheet has our text and the source's above six episodes, and says when the text is unchecked. To repair one, change `TASKS` or `STEPS` and run `finish` again: the store keeps the steps' numbers, so nothing is packed again. Then set `checked` in `habit_scenarios.csv` to 1. `info.json` lists the rest (`texts_not_checked`).
+**Look at all 49 sheets after a new packing.** On 28 December every task text was held against the video of at least three episodes, and nine scenarios whose texts name a side against 42. Two were wrong: S5243 (the bag goes to the left) and the steps of S9242 (the cans come in any order). Each sheet has our text and the source's above six episodes, and says when the text is unchecked. To repair one, change `TASKS` or `STEPS` and run `finish` again: the store keeps the steps' numbers, so nothing is packed again. Then set `checked` in `habit_scenarios.csv` to 1. `info.json` lists the rest (`texts_not_checked`).
+
+**Steps that the person did** (`human_steps.py`, part of `filter_v2.py`): a step whose text is about handling something, in which both grippers stay over 95% open and neither hand's positions span 10 cm. Its rows go into the filter list's `skip_rows`, and the loader draws no chunk that touches them. An episode of such steps alone leaves, and so does a scenario with more than half of its rows in them (`human_done`). `habit_modal.py::screen --out <folder>` is a dry run that writes nothing to the volume. On the packed store of 27 December it finds none: where both hands stay open (S5696, S8186, a few of S8097), the robot spreads, presses or shuts the box with open hands.
 
 **The limit is the number of requests.** One function reads the Hub, in at most four containers that each read one file at a time (`OPI_HABIT_DOWNLOADS` makes it fewer). Never start two runs, and none beside another packer that downloads from the Hub.
 

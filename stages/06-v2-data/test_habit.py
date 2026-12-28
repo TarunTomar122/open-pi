@@ -29,6 +29,7 @@ Run from the repo root:
   modal       habit_modal.py with a stand-in for modal: no GPU, one downloader, at most four of it, the pilot end to end
   image       only the files that habit_modal.py puts into its image, in a process that cannot see the repo: every function runs, twice, and reads
               the volume again first
+  person      steps that the person did (human_steps.py): what counts and what does not, the scenario rule, the filter list and the loader that reads it
   real        the plan of the source's own lists (only with OPI_HABIT_META)
 """
 from __future__ import annotations
@@ -301,7 +302,7 @@ def test_texts():
         assert all(k in H.STEPS for k in have[s]["step_ids"]), s
         steps = {H.STEPS[k].format(arm="left") for k in have[s]["step_ids"]}
         assert t not in steps, f"{s}: the task is one of its own steps"
-    assert len(set(H.TASKS.values())) == 49 and sum(have[s]["checked"] for s in H.TASKS) == 11 and not any(have[s]["checked"] for s in OUT)
+    assert len(set(H.TASKS.values())) == 49 and all(have[s]["checked"] for s in H.TASKS) and not any(have[s]["checked"] for s in OUT)
     assert all(t.isascii() and t == t.strip().lower() for t in H.STEPS.values())
     n = 100
     S = np.zeros((n, 14))
@@ -671,7 +672,7 @@ def test_sheets():
     im = Image.open(out / "S6759.jpg")
     assert im.width == 1200 and im.height == 96 + 3 * 422 and np.asarray(im.convert("L"))[:32, :700].min() < 60, "our text is written on it"
     index = H.sheet_index(H.pick_sets()).splitlines()
-    assert len(index) == 50 and index[0].endswith("text_fits") and sum(",1," in x for x in index[1:]) == 11 and all(any(t in x for x in index) for t in H.TASKS.values())
+    assert len(index) == 50 and index[0].endswith("text_fits") and sum(",1," in x for x in index[1:]) == 49 and all(any(t in x for x in index) for t in H.TASKS.values())
     # one for each of the 49, and a stop when one of them has nothing packed
     plan = dict(shards=[[dict(extra=dict(source_task=s))] for s in H.TASKS])
     with mock.patch.object(H.G, "read_plan", lambda store: plan), mock.patch.object(H, "packed", lambda store, k: True):
@@ -873,6 +874,8 @@ if __name__ == "__main__":
         names = call(M.names_remote, "sheets", "", True)
         jpegs = [call(M.sheet_remote, s, True)[0][:2] for s in names]
         index = call(M.index_remote, names)
+        lists = call(M.screen_remote, True)
+        assert sorted(lists) == ["habit.csv", "scenarios.csv", "summary.txt"] and len(lists["habit.csv"].splitlines()) == 6, lists
     assert set(reloads) == set(seen["open-pi-habit"]), "a function was not run"
     files = {n: str(Path(m.__file__).resolve()) for n, m in list(sys.modules.items()) if getattr(m, "__file__", None)}
     assert not [f for f in files.values() if f.startswith(str(repo))], files
@@ -925,6 +928,94 @@ def test_image():
     assert out["shards"] == 2 and out["packed"] == 5 and out["names"] == ["S6759", "S9876"] and out["jpegs"] == ["ffd8"] * 2 and out["index"] == 3, out
     assert {"habit", "habit_modal", "bimanual_modal", "v2_frames", "stats_v2", "pack_v2", "common", "fast_record", "wrong_text", "fd_lru", "loader", "latents"} <= set(out["modules"]), out
     print(f"  {len(shipped)} files in the image, {len(out['modules'])} of our modules imported from there", flush=True)
+
+
+def arms(n, left=0.0, right=0.0, grip=100.0):
+    """A step's state (= its targets): each hand goes this many centimetres along x, both grippers at grip."""
+    S = np.zeros((n, 14), np.float32)
+    S[:, 0], S[:, 7] = np.linspace(0, left, n), np.linspace(0, right, n)
+    S[:, GRIPS] = grip
+    return S
+
+
+def test_person():
+    import filter_v2 as Fl
+    import human_steps as P
+    from load_options import LoadOptions
+    from v2_frames import V2Frames
+    put, n = "put an item into the mailer box", 30
+    one = lambda S, text=put, A=None: P.judge(S, S if A is None else A, 0, len(S), text)
+    assert one(arms(n)) == "human" and one(arms(n, 3, 4)) == "human", "both hands open and near-still on a text of handling"
+    assert one(arms(n, 0, 10.1)) == one(arms(n, 40, 0)) == "open_moved", "open hands that push a lid or spread flaps are the robot's work"
+    assert one(arms(n, grip=95)) == "" and one(arms(n, grip=95.1)) == "human"
+    held, asked = arms(n), arms(n)
+    held[12, 13], asked[12, 6] = 60, 60
+    assert one(held) == "" and one(arms(n), A=asked) == "", "one row of a shut gripper, measured or commanded, on either hand"
+    for t in ("", None, "release the box", "lift both hands away from the flaps", "putty"):
+        assert one(arms(n), t) == "", t
+    steps = {t.format(arm="left") for t in H.STEPS.values() if t}
+    free = {t for t in steps if not P.VERBS.match(t)}
+    assert free and all(t.startswith(("release ", "lift both hands")) for t in free), free
+    back = np.r_[arms(10, 30), arms(10, 30)[::-1]]
+    assert one(back) == "open_moved", "a hand that returns to where it began has moved"
+    # an episode: the robot's step, two of the person's side by side, the robot's, the person's
+    S = np.concatenate([arms(20, 30, grip=20), arms(20), arms(10), arms(20, 30, grip=20), arms(10)])
+    rows, texts = [0, 20, 40, 50, 70], [put] * 5
+    got = P.screen(S, S, rows, texts)
+    assert got == dict(steps=5, human=3, open_moved=0, skip=[20, 50, 70, 80]) and P.skipped(got["skip"]) == 40, got
+    assert P.screen(S, S, None, None)["skip"] == P.screen(S, S, [], [])["skip"] == [], "an episode without step labels"
+
+    # filter_v2.py on a store: A has one episode with a person's step and two clean ones; the person does most of B; one episode of C is all the person's
+    work = lambda n, k: np.r_[arms(n // 2, 30 + k, 5, grip=100), arms(n - n // 2, 20, 30 + k, grip=10)]
+    mixed = np.concatenate([work(40, 0), arms(20), work(40, 1)])
+    eps = [("A", mixed, [0, 40, 60]), ("A", work(80, 2), [0]), ("A", work(80, 3), [0, 40]),
+           ("B", np.concatenate([arms(60), work(20, 4)]), [0, 60]), ("B", work(20, 5), [0]),
+           ("C", arms(40), [0]), ("C", work(80, 6), [0]), ("C", work(80, 7), None)]
+    store = lambda: make_store(Path(tempfile.mkdtemp(prefix="opi-habit-person-")), "habit", [episode(len(s), s, np.r_[s[1:], s[-1:]], robot=E, fps=10.0, step=2) for _, s, _ in eps])
+
+    def label(root):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        f = root / "habit" / "meta" / "episodes.parquet"
+        t = pq.read_table(f).append_column("source_task", pa.array([s for s, _, _ in eps]))
+        t = t.append_column("subtask_rows", pa.array([r for *_, r in eps], pa.list_(pa.int32())))
+        pq.write_table(t.append_column("subtasks", pa.array([None if r is None else [put] * len(r) for *_, r in eps], pa.list_(pa.string()))), f)
+        return root
+    root = label(store())
+    found = T.quiet(Fl.run_source, root / "habit", 1)
+    human = [P.REASON in x["reasons"] for x in sorted(found, key=lambda x: x["episode"])]
+    assert human == [False, False, False, True, True, True, False, False], human
+    lines = {x["scenario"]: x for x in P.table(found)}
+    assert [lines[s]["verdict"] for s in "ABC"] == ["drop steps", "drop scenario", "drop steps"] and [lines[s]["rows_dropped"] for s in "ABC"] == [20, 100, 40], lines
+    lists = root / "lists"
+    Fl.write_lists(lists, "habit", found)
+    text, summ = Fl.summarise({"habit": found})
+    assert summ["habit"]["reasons"]["human_done"] == 3 and "human" in text.splitlines()[0]
+    read = Fl.read_lists(lists, "habit")
+    assert read[0]["skip_rows"] == [40, 60] and all(not read[e]["skip_rows"] for e in range(1, 8)) and read[3]["reasons"][-1] == "human_done" and not read[3]["keep"]
+
+    # the loader: only this rule's reasons, so that the made-up pictures and arms do not decide
+    plain = [dict(x, reasons=[r for r in x["reasons"] if r == P.REASON], trim_start=0, trim_end=0) for x in found]
+    Fl.write_lists(lists, "habit", plain)
+    load = lambda **kw: T.quiet(V2Frames, "habit", "train", root=root, options=LoadOptions(idle=0, **kw))
+    f = load(filter_dir=str(lists))
+    drawn = lambda f, e: set(range(f.ep_len[e])) if f.sample_rows is None else set(f.stored_row[f.sample_rows[f.ep[f.sample_rows] == e]].tolist())
+    assert set(f.ep_len) == {0, 1, 2, 6, 7} and f.ep_len[0] == 100, "the episode keeps its length"
+    assert drawn(f, 0) == set(range(100)) - set(range(40 - f.horizon + 1, 60)), "no chunk reaches into the person's step"
+    assert drawn(f, 1) == set(range(80))
+    f = load(filter_dir=str(lists), filter_ignore=("human_done",))
+    assert set(f.ep_len) == set(range(8)) and drawn(f, 0) == set(range(100))
+    # with the ends trimmed the packed rows still count
+    Fl.write_lists(lists, "habit", [dict(x, trim_start=5 if x["episode"] == 0 else 0) for x in plain])
+    f = load(filter_dir=str(lists), trim=True)
+    assert f.ep_len[0] == 95 and drawn(f, 0) == set(range(5, 100)) - set(range(40 - f.horizon + 1, 60))
+    # a list from before this column: read as it was, and nothing is skipped
+    p = lists / "habit.csv"
+    p.write_text("\n".join(x.rsplit(",", 1)[0] for x in p.read_text().splitlines()) + "\n")
+    assert "skip_rows" not in p.read_text() and all(r["skip_rows"] == [] for r in Fl.read_lists(lists, "habit").values())
+    assert drawn(load(filter_dir=str(lists)), 0) == set(range(100))
+    # another source is not screened, whatever its steps say
+    assert P.SCREENED == ("habit",)
 
 
 def test_real():
