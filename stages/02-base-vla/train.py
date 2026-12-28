@@ -2910,6 +2910,7 @@ def train(a, dist):
                     end_workers(robot_it)                # the main mix's, before the cool-down's start
                     robot_it = None
                     gc.unfreeze()                        # settle_garbage's: what is frozen is never freed
+                    gc.set_threshold(*gc.get_threshold()[:2], 10)   # Python's own, so the cool-down's forked workers collect
                     gc.collect()
                     cooling, (_, robot_it) = True, cooldown_stream(step)
                     settle_garbage()                     # the cool-down's sources are new

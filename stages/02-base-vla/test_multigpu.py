@@ -788,6 +788,22 @@ def test_background_save():
     assert raw(whole) != before and raw(snap) == before
     assert snap["view"].untyped_storage()._cdata == snap["same"].untyped_storage()._cdata and not set(
         x.untyped_storage()._cdata for x in snap["model"].values()) & set(x.untyped_storage()._cdata for x in whole["model"].values())
+    import gc
+    import weakref
+    gc.disable()                                       # snapshot's copies go when the copy does, without a full collection
+    try:
+        snap2 = MG.snapshot(dict(w=torch.ones(1000), v=[torch.zeros(3)]))
+        refs = [weakref.ref(snap2["w"].untyped_storage()), weakref.ref(snap2["v"][0].untyped_storage())]
+        assert all(r() is not None for r in refs)
+        del snap2
+        assert all(r() is None for r in refs), "snapshot() left its copies to the garbage collector"
+    finally:
+        gc.enable()
+    import train as T
+    T.settle_garbage()                                 # the start-up objects frozen, and no full collection by itself
+    assert gc.get_freeze_count() > 0 and gc.get_threshold()[2] >= 1 << 30, (gc.get_freeze_count(), gc.get_threshold())
+    gc.unfreeze()
+    gc.set_threshold(*gc.get_threshold()[:2], 10)
     alone = MG.BackgroundSave(MG.Dist(), 5)
     done = []
     alone.start("a", [lambda: (time.sleep(0.2), done.append(1))])

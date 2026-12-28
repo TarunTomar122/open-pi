@@ -596,7 +596,9 @@ def snapshot(tree):
         if type(x) in (list, tuple):
             return type(x)(go(v) for v in x)
         return copy.deepcopy(x, seen)
-    return go(tree)
+    out = go(tree)
+    memory.clear()                               # go holds itself, so only a full collection would free the copies
+    return out
 
 
 class BackgroundSave:

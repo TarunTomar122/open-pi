@@ -906,7 +906,7 @@ def test_launch_command():
                 assert (a.device_prefetch, a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.parallel_val) == (1, 1, 4, 0, 1), argv
                 assert (a.text_weight, a.text_every, a.flow_draws, a.tau_strata) == (0.4, 4, 4, 1), argv
                 assert (a.varlen_lm, a.two_backward, a.no_expert_checkpointing, a.pack) == (1, 1, True, 1), argv
-                assert a.async_save == 0 and a.ckpt_every_min == 60
+                assert (a.async_save, a.fuse_vision) == (1, 1) and a.ckpt_every_min == 60
                 assert T.auto_lm_skip(79.18, 36, bool(a.two_backward), bool(a.sort_buckets), a.no_expert_checkpointing, rows=a.micro_batch, encoder_gib=0.4 * a.video_encode_chunk) == 4      # as on the rehearsal's cards
         assert (a.steps, a.balance_ranks, a.log_every) == (200, 1, 5)
         with mock.patch.dict(os.environ, exports):                                    # --extra comes later, so it wins; one GPU has nobody to share with
