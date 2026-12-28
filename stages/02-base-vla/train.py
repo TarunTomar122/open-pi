@@ -1868,19 +1868,24 @@ def text_hash(strings) -> bytes:
 def settle_text(a, recs, was_args=None):
     """The training image-text records go into the run's arguments, so into every checkpoint: their ids in order (a draw is a position in that
     list, so with a file more or less the same position is another question) and their questions and answers (record_fixes.py and turn_fixes.py
-    rewrite some under the same id). A resume on others is refused."""
+    rewrite some under the same id), and the mix's shares (imagetext_loader.MIXES), which can change under the same name. A resume on others is refused."""
     turns = recs.turns.combine_chunks() if hasattr(recs.turns, "chunks") else recs.turns
     said, per = turns.flatten(), np.asarray(turns.value_lengths().fill_null(0), np.int64)
     short = lambda *parts: hashlib.sha256(b"".join(parts)).hexdigest()[:16]
     names, n = np.unique(np.asarray(recs.source, dtype=str), return_counts=True)
     a.text_used = dict(hash=short(text_hash(recs.ids)), turns=short(per.tobytes(), *(text_hash(said.field(k)) for k in ("q", "a"))),
-                       rows=dict(zip(names.tolist(), n.tolist())))
+                       rows=dict(zip(names.tolist(), n.tolist())), shares=copy.deepcopy(MIXES[a.mix]))
     if was_args is None:
         return
     was = was_args.get("text_used")
     if was is None:
         print("WARNING the checkpoint does not say which image-text records it was made on (an older one): not compared", flush=True)
-    elif was != a.text_used:
+        return
+    if was.get("shares") is None:
+        print("WARNING the checkpoint does not say which image-text shares it was made with (an older one): not compared", flush=True)
+    elif was["shares"] != a.text_used["shares"]:
+        refuse_change(a, f"other shares of the image-text mix {a.mix} ({was['shares']}, now {a.text_used['shares']})")
+    if any(was[k] != a.text_used[k] for k in ("hash", "turns", "rows")):
         rows, now = was["rows"], a.text_used["rows"]
         diff = [f"{k} {rows.get(k, 0):,} records, now {now.get(k, 0):,}" for k in dict.fromkeys([*rows, *now]) if rows.get(k) != now.get(k)]
         same = "the same records, other questions or answers" if was["hash"] == a.text_used["hash"] else "the same counts, other records or another order"
@@ -1905,7 +1910,8 @@ def check_resume_args(a, was_args):
                                "turn_boost": 1.0, "video_augment": 0, "clean_latent_dropout": 0.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id"
-                     + (f", or OPI_V2_ACTION_SCALE={was}" if k == "action_scale" else ""))
+                     + (f", or OPI_V2_ACTION_SCALE={was}" if k == "action_scale" else
+                        ", or resume from the run's own commit" if k == "text_every" else ""))
     same = lambda x, y: (tuple(x) if isinstance(x, list) else x) == (tuple(y) if isinstance(y, list) else y)
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
                + (RESUME_V2 if a.stage == "2b" and a.recipe == "v2" else ()) if k in was_args and not same(was_args[k], getattr(a, k))]

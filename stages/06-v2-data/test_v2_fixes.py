@@ -2517,9 +2517,29 @@ def test_every_row_has_a_slot():
         k = mix.names.index("yam_abc")
         j = np.random.default_rng(0).integers(0, mix.L[k], 1000)              # the first slot of row j is row j
         assert all(mix.locate(int(mix.offsets[k] - (-x * mix.n[k] // mix.L[k]))) == (k, x) for x in j.tolist())
+    # and no source's average row comes round more than 22 times over the launch run
+    cool = F.cooldown_weights(F.DEFAULT_MIX)
+    passes = {k: F.view_passes(w, cool[k], rows[k], **F.REASON_RUN) for k, w in F.DEFAULT_MIX.items() if w > 0}
+    assert set(passes) <= set(rows) and all(0 < x <= 22 for x in passes.values()), passes
     old = F.V2Mix(src, F.DEFAULT_MIX, max_pool=64_000_000)
     lost = {n: 1 - a / b for n, a, b in zip(old.names, old.n, old.L)}
     assert all(lost[n] > 0.5 for n in ("yam_abc", "fineart", "agibot")), lost
+
+
+def test_reasoning_share():
+    """5.0% of the launch run's draws carry reasoning, with no labelled row above 16 passes (V2.md, section 5f): the shares that build_mix makes
+    from the row counts of 28 December on the full stores (labelled rows, all rows)."""
+    import v2_frames as F
+    rows = dict(bridge=(773_150, 1_123_434), so100_v1=(103_949, 490_053), armnetbench=(40_471, 57_082), molmoact_household=(12_904, 315_762),
+                molmoact_tabletop=(3_767, 119_907))
+    assert set(rows) == set(F.REASON_MIX) and F.REASON_PASSES == 16
+    keep = F.reason_keep(F.DEFAULT_MIX, {s: n for s, (n, _) in rows.items()}, F.REASON_PASSES, {s: n for s, (_, n) in rows.items()})
+    main, cool = (F.scale_reasoning(F.with_reasoning(w, list(rows), x), keep) for w, x in ((F.DEFAULT_MIX, F.REASON_SHARE), (F.COOLDOWN_MIX, F.REASON_SHARE_COOLDOWN)))
+    part = [sum(x for k, x in w.items() if k.endswith(F.REASON_SUFFIX)) for w in (main, cool)]
+    assert np.allclose(part, (0.0490, 0.0598), atol=5e-4) and abs(0.88 * part[0] + 0.12 * part[1] - 0.0503) < 5e-4, part
+    for s, (n, size) in rows.items():
+        view, plain = F.view_passes(main[s + "+reason"], cool[s + "+reason"], n, **F.REASON_RUN), F.view_passes(main[s], cool[s], size, **F.REASON_RUN)
+        assert view + plain < 16 + 1e-9, (s, view, plain)
 
 
 # ---------- the draw weights: AgiBot's one-arm episodes, common tasks (OPI_V2_AGIBOT_STATIC_WEIGHT, OPI_V2_TASK_TEMP) ----------
