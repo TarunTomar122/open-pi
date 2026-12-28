@@ -9,6 +9,7 @@
 #   "pillow==13.0.0",
 #   "scipy==1.18.1",
 #   "diffusers==0.39.0",
+#   "accelerate==1.14.0",
 # ]
 #
 # # On Linux, take torch and torchvision from the PyTorch CUDA 12.6 index. The plain PyPI wheels
@@ -17,6 +18,8 @@
 # # diffusers is for run v2's video encoder (video_encoder.py, the Wan 2.1 VAE as P8 runs it): P8
 # # pins 0.43.0, whose huggingface_hub cannot sit beside transformers 4.57; 0.39.0 can, and gives
 # # the same latents bit for bit (test_video_encoder.py; V2.md, section 5c). It adds packages only.
+# # accelerate: diffusers and transformers load weights with less memory with it, and warn without it
+# # (the 4B rehearsal, 27 December). It adds itself and psutil. The Modal images are made from this list.
 # [[tool.uv.index]]
 # name = "pytorch-cu126"
 # url = "https://download.pytorch.org/whl/cu126"

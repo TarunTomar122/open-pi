@@ -9,6 +9,7 @@
 #   "pillow==13.0.0",
 #   "scipy==1.18.1",
 #   "diffusers==0.39.0",
+#   "accelerate==1.14.0",
 # ]
 #
 # [[tool.uv.index]]

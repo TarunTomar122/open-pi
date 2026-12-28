@@ -9,9 +9,10 @@
 #   "pillow==13.0.0",
 #   "scipy==1.18.1",
 #   "diffusers==0.39.0",
+#   "accelerate==1.14.0",
 # ]
 #
-# # diffusers: the Wan VAE that encodes the current frame for a --action-latent checkpoint (as train.py).
+# # diffusers: the Wan VAE that encodes the current frame for a --action-latent checkpoint (as train.py). accelerate: as in train.py.
 # [[tool.uv.index]]
 # name = "pytorch-cu126"
 # url = "https://download.pytorch.org/whl/cu126"

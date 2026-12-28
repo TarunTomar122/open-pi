@@ -42,6 +42,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import traceback
 import types
 from pathlib import Path
@@ -226,6 +227,46 @@ def test_lock_same_call():
         assert b.acquire() and b.n == 2
         assert K.STALE - 10 <= clock.t - t0 <= K.STALE + 20, clock.t - t0
         assert not K.Lock(table, "run", None, clock=clock).acquire()           # no id of its own is not the same call
+
+
+def test_lock_ended_call():
+    """A holder whose call has ended, as Modal says, is dead after 45 seconds without a beat, not after three minutes. One that still beats has the
+    lock whatever Modal says: a cancelled call's container may be saving. While Modal says that the call runs, or says nothing, the time decides."""
+    for says, dead_at in ((True, K.SILENT), (False, K.STALE), (ConnectionError("no route"), K.STALE)):
+        table, clock, asked = Table(), Clock(), []
+
+        def ended(call):
+            asked.append(call)
+            if isinstance(says, Exception):
+                raise says
+            return says
+        lock = lambda call: K.Lock(table, "run", call, beat=10_000, clock=clock, sleep=clock.sleep, ended=ended)
+        with quiet():
+            a = lock("fc-a")
+            assert a.acquire()
+            clock.t += K.SILENT - 1
+            assert not lock("fc-b").acquire() and not asked, (says, asked)      # it beats, or did just now
+            for _ in range(3):
+                a.entry = dict(a.entry, beat=clock())                           # and it goes on: a save after the cancel
+                table.put("run#1", a.entry)
+                clock.t += K.BEAT
+                assert not lock("fc-b").acquire() and lock(None).holder() == "fc-a" and not asked, (says, asked)
+            t0 = a.entry["beat"]
+            clock.t = t0 + dead_at - 1
+            assert lock(None).holder() == "fc-a" and not lock("fc-b").acquire(), says
+            clock.t = t0 + dead_at
+            assert lock(None).holder() is None, says
+            b = lock("fc-b")
+            assert b.acquire() and b.n == 2 and set(asked) == {"fc-a"}, (says, asked)
+            K.Lock._beat(types.SimpleNamespace(beat=0, _end=threading.Event(), numbers=a.numbers, n=1, name="run", lost=a.lost))      # the old one sees it
+            assert a.lost.is_set()
+            # a preempted call that starts again here is this very call: it waits for its old container by the time alone
+            asked.clear()
+            c, t0 = lock("fc-b"), clock.t
+            c.sleep = lambda s: clock.sleep(K.BEAT)
+            assert c.acquire() and c.n == 3 and clock.t - t0 >= K.STALE and not asked, (clock.t - t0, asked)
+            for x in (a, b, c):
+                x._end.set()
 
 
 # ---------- the training process ----------
@@ -560,7 +601,14 @@ def test_respawn_takes_over():
 
 def test_dead_holder():
     """The real lock and the keeper together: containers that die without letting go look alive for three minutes more. The keeper waits for that and
-    starts the next attempt then, so no container starts to be sent away, and only real failures count."""
+    starts the next attempt then, so no container starts to be sent away, and only real failures count. When Modal says that the dead one's call has
+    ended, it waits for 45 seconds. Without the pause after a failure (60 s in the launch), which would hide them."""
+    assert (K.STALE, K.SILENT, K.BEAT) == (180.0, 45.0, 20.0)
+    dead_holder(lambda call: False, K.STALE)
+    dead_holder(lambda call: True, K.SILENT)
+
+
+def dead_holder(ended, wait):
     table, clock, BOOT = Table(), Clock(), 30.0
     with folder() as tmp:
         ran, plan = {}, ["die", "die", "save", "die", "final"]
@@ -568,7 +616,7 @@ def test_dead_holder():
         def start():
             call, what = f"fc-{len(ran) + 1}", plan[len(ran)]
             clock.t += BOOT
-            lock = K.Lock(table, "run", call, beat=10_000, clock=clock, sleep=clock.sleep)
+            lock = K.Lock(table, "run", call, beat=10_000, clock=clock, sleep=clock.sleep, ended=ended)
             if not lock.acquire():
                 ran[call] = ("busy", dict(busy=lock.why, holder=(lock.last()[1] or {}).get("call")))
                 return call
@@ -584,11 +632,11 @@ def test_dead_holder():
             ran[call] = (what, dict(error="RemoteError: out of memory") if what == "die" else dict(exit=0, why=""))
             return call
         with quiet():
-            got = K.respawn(start, lambda c: ran[c][1], lambda: K.finished(tmp, 1), lambda: K.saved(tmp), clock=clock, sleep=clock.sleep,
-                            holder=K.Lock(table, "run", None, clock=clock).holder)
+            got = K.respawn(start, lambda c: ran[c][1], lambda: K.finished(tmp, 1), lambda: K.saved(tmp), clock=clock, sleep=clock.sleep, pause=0.0,
+                            holder=K.Lock(table, "run", None, clock=clock, ended=ended).holder)
         assert got["done"] and got["attempts"] == 5 and [w for w, _ in ran.values()] == plan, (got, ran)
         took = clock.t - 1_000_000 - 5 * (3600 + BOOT)
-        assert 3 * K.STALE <= took <= 3 * (K.STALE + K.BEAT), took            # three minutes for each of the dead, not more
+        assert 3 * wait <= took <= 3 * (wait + K.BEAT), took                 # that long for each of the dead, not more
 
 
 # ---------- the data ----------
@@ -788,13 +836,13 @@ def launcher():
 
 
 def test_launcher_settings():
-    """What the launcher asks of Modal: 24 hours, containers of their own, H100 without the "!" that would rule out a faster GPU at the same price, a B200 function
+    """What the launcher asks of Modal: 24 hours, containers of their own, H100 with the "!" that rules out a card other than the rehearsal's, a B200 function
     with the CUDA 13 build, the volumes and the secrets; and the image every other job uses is as it was."""
     with launcher() as (L, _):
         F = L.app.functions
-        for name, gpu in (("train_remote", "H100:8"), ("train_b200", "B200:8")):
+        for name, gpu in (("train_remote", "H100!:8"), ("train_b200", "B200:8")):
             kw = F[name].kw
-            assert kw["gpu"] == gpu and "!" not in kw["gpu"], kw["gpu"]
+            assert kw["gpu"] == gpu, kw["gpu"]
             assert kw["timeout"] == 24 * 3600 and kw["single_use_containers"] is True and kw["retries"] == 0 and kw["max_containers"] == 1
             assert {v.name for v in kw["volumes"].values()} == {"opi-data", "opi-runs"}, kw["volumes"]
             assert [v.name for v in kw["volumes"].values() if v.kw.get("read_only")] == ["opi-data"]
@@ -807,11 +855,14 @@ def test_launcher_settings():
         old = [f"cd /root/open-pi && uv venv -q /opt/venv/train --python 3.12 && uv export -q --script {train} --no-hashes "
                "> /tmp/req.txt && uv pip install -q --python /opt/venv/train/bin/python -r /tmp/req.txt "
                "--extra-index-url https://download.pytorch.org/whl/cu126 --index-strategy unsafe-best-match",
-               "/opt/venv/train/bin/python -c 'import torch, numpy, transformers, diffusers'"]
+               "/opt/venv/train/bin/python -c 'import torch, numpy, transformers, diffusers, accelerate'"]
         assert a == old, a
         assert "cu126" in b[0].split("&&")[1] and f"s/cu126/cu130/g' {train} > /tmp/train.py" in b[0]       # the sed
         assert "--script /tmp/train.py" in b[0] and "--extra-index-url https://download.pytorch.org/whl/cu130 " in b[0]
-        assert 'endswith("+cu130")' in b[1]
+        assert 'endswith("+cu130")' in b[1] and "diffusers, accelerate;" in b[1]
+        head = lambda f: (HERE / f).read_text().split("# /// script\n")[1].split("# ///\n")[0]
+        pins = [set(tomllib.loads("".join(x[2:] or "\n" for x in head(f).splitlines(True)))["dependencies"]) for f in ("train.py", "sim_server.py")]
+        assert pins[0] == pins[1] and any(x.startswith("accelerate==") for x in pins[0]), pins      # the images install train.py's list
         assert "cu126" in (HERE / "train.py").read_text().split("# ///")[1]                                   # what the sed finds
 
 
@@ -852,7 +903,71 @@ def test_launch_command():
             for argv in (got, more):
                 a = T.parse_args(argv[2:])
                 assert a.stage == "2b" and a.recipe == "v2" and a.gpus == 8 and a.no_publish and a.max_hours > 0
+                assert (a.device_prefetch, a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.parallel_val) == (1, 1, 4, 0, 1), argv
+                assert (a.text_weight, a.text_every, a.flow_draws, a.tau_strata) == (0.4, 4, 4, 1), argv
+                assert (a.varlen_lm, a.two_backward, a.no_expert_checkpointing, a.pack) == (1, 1, True, 1), argv
+                assert a.async_save == 0 and a.ckpt_every_min == 60
+                assert T.auto_lm_skip(79.18, 36, bool(a.two_backward), bool(a.sort_buckets), a.no_expert_checkpointing, rows=a.micro_batch, encoder_gib=0.4 * a.video_encode_chunk) == 4      # as on the rehearsal's cards
         assert (a.steps, a.balance_ranks, a.log_every) == (200, 1, 5)
+        with mock.patch.dict(os.environ, exports):                                    # --extra comes later, so it wins; one GPU has nobody to share with
+            a = T.parse_args(L.train_cmd("drill", "none", 200, 8, 0.25, "--wan-prefetch 0 --lm-checkpoint-skip 0 --val-at-start 1 --async-save 1 --ckpt-every-min 3")[2:])
+            assert (a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.async_save, a.ckpt_every_min) == (0, 0, 1, 1, 3)
+        assert "--parallel-val" not in L.train_cmd("one", "none", 200, 1, 0.25)
+
+
+def _parsed(T, argv):
+    """train.py's settings, or None when it refuses the command."""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return T.parse_args(argv)
+    except SystemExit:
+        return None
+
+
+def test_extra_clashes():
+    """--extra beside the launch's flags: --two-backward 0 takes --no-expert-checkpointing away, --device-prefetch 0 takes --wan-prefetch away, however they
+    are spelled. What train.py would refuse on the GPUs, launch refuses before it writes or starts anything, and what launch takes train.py takes."""
+    import train as T
+    expert, wan = "--no-expert-checkpointing", "--wan-prefetch"
+    with launcher() as (L, m):
+        cmd = lambda x, steps=750_000: L.train_cmd("r", "none", steps, 8, 1.0, x)[2:]
+        for extra, two, feed in (("", 1, 1), ("--log-every 1", 1, 1), ("--two-backward 1", 1, 1), ("--two-backward 0 --two-backward 1", 1, 1), ("--two-backward 0", 0, 1),
+                                 ("--two-backward=00", 0, 1), ("--two-b 0 --log-every 1", 0, 1), ("--two-backward 1 --two-backward=0", 0, 1), ("--device-prefetch 0", 1, 0),
+                                 ("--device-p=0", 1, 0), ("--video-all 0 --action-latent 0", 1, 0), ("--no-video --action-latent 0", 1, 0), (f"{wan} 0", 1, 0), (expert, 1, 1),
+                                 ("--pack 0 --two-backward 0 --varlen-lm 0", 0, 1), ("--quality-start 900000", 1, 1), ("--quality 0 --quality-start 5", 1, 1),
+                                 ("--two-backward 0 --quality-start 5 --fail-policy low_q", 0, 1), ("--video-encode-chunk 32", 1, 1)):
+            a = _parsed(T, cmd(extra))
+            assert a is not None and not L.bad_extra(extra), (extra, L.bad_extra(extra))
+            assert (a.two_backward, a.no_expert_checkpointing, a.wan_prefetch) == (two, bool(two), feed), (extra, a.two_backward, a.no_expert_checkpointing, a.wan_prefetch)
+            assert a.lm_checkpoint_skip == 4, extra
+        m.Function = types.SimpleNamespace(from_name=lambda app, name: L.app.functions[name])
+        for extra, steps, said in ((f"{expert} --two-backward 0", 750_000, "with --two-backward 0"), ("--no-expert --two-b 0", 750_000, "with --two-backward 0"),
+                                   (f"--device-prefetch 0 {wan} 1", 750_000, "--wan-prefetch 1 needs"), ("--pack 0", 750_000, "--pack 0 needs"),
+                                   ("--pack 0 --two-backward 0", 750_000, "--pack 0 needs"), ("--fail-policy low_q", 750_000, "low_q needs"),
+                                   ("--quality-start 749999", 750_000, "--quality-start 750000"), ("", 750_002, "--quality-start 750002"),
+                                   ("--text-ratio 0.25", 750_000, "use --text-every"), ("--two-backward x", 750_000, "no number")):
+            try:
+                L.launch(init="none", run_id="r", steps=steps, extra=extra)
+                raise AssertionError(extra)
+            except SystemExit as e:
+                assert said in str(e), (extra, e)
+            if "x" not in extra.split() and expert[:11] not in extra:         # that one and the memory rule: train.py's parser has no word on the second
+                assert _parsed(T, cmd(extra, steps)) is None, extra
+        assert not L.table.d and not L.app.functions["keeper"].spawned
+        with quiet():
+            L.launch(init="none", run_id="r")
+            assert L.app.functions["keeper"].spawned[0][3:5] == ("H100!", 8)
+            # more steps than the quality token's start: --allow-more-steps is not enough for train.py, since --quality-start changes with them
+            more = "--quality-start 800000"
+            for x in (more, f"{more} --allow-more-steps"):
+                try:
+                    L.launch(init="none", run_id="r", steps=800_000, change=True, extra=x)
+                    raise AssertionError(x)
+                except SystemExit as e:
+                    assert f'--change --extra="{more} --allow-resume-changes"' in str(e), e
+            L.launch(init="none", run_id="r", steps=800_000, change=True, extra=f"{more} --allow-resume-changes")
+            L.launch(init="none", run_id="r", steps=800_000 - 1, change=True, extra=more)
+            L.launch(init="none", run_id="r", steps=800_000, change=True, extra=f"{more} --allow-more-steps")      # the start stays: only the steps change
 
 
 def test_attempt():
@@ -974,8 +1089,9 @@ def test_keeper():
     takes only the arguments the run has, unless --change is there; halt and status do what they say."""
     with launcher() as (L, m), folder() as tmp:
         L.HOME, L.Pf.RUNS, L.Pf.LAUNCH_CACHE = str(tmp / "runs" / "v2-train"), str(tmp / "runs"), str(tmp / "cache")
+        ended = L.ended
         out, F = tmp / "runs" / "v2-train" / "r", L.app.functions
-        args = ("r", "a/final.pt", 5, "H100", 8, 23.0, "local", "", 60)
+        args = ("r", "a/final.pt", 5, "H100!", 8, 23.0, "local", "", 60)
         keeper = F["keeper"]
         with quiet():
             r = keeper(*args)
@@ -1007,7 +1123,7 @@ def test_keeper():
             plan[:] = [None, "save", None, "final"]
             r = keeper(*args)
             assert r["done"] and r["attempts"] == 2, r
-            assert spawned == [("train_remote", "H100:8", ("r", "a/final.pt", 5, 8, 23.0, "local", ""))] * 2, spawned
+            assert spawned == [("train_remote", "H100!:8", ("r", "a/final.pt", 5, 8, 23.0, "local", ""))] * 2, spawned
             assert L.table.get("r call") is None and L.table.get("r keeper#2")["done"]
             assert L.table.get("r tally")["attempts"] == 2 and L.table.get("r args") == dict(zip(L.ARGS, args[1:])), L.table.d
             # the count survives a change of keeper, and a refused command is not tried again
@@ -1068,6 +1184,7 @@ def test_keeper():
             # two keepers
             held = L.K.Lock(L.table, "r keeper", "fc-other", beat=30)
             assert held.acquire()
+            L.ended = lambda call: False                                                  # what Modal says of a call: tested below
             assert "has it" in keeper(*args)["why"]
             m.Function = types.SimpleNamespace(from_name=lambda app, name: F[name] if app == L.APP else None)
             try:
@@ -1075,7 +1192,28 @@ def test_keeper():
                 raise AssertionError("a second launch")
             except SystemExit as e:
                 assert "has a keeper already (fc-other)" in str(e), e
-            held.release()
+            # after an app stop: its call has ended, so launch, status and the next keeper do not wait three minutes for it
+            held._end.set()
+            held._thread.join()
+            L.table.put(f"r keeper#{held.n}", dict(held.entry, beat=time.time() - K.SILENT - 1))
+            for over in (False, True):
+                L.ended = lambda call: over and call == "fc-other"
+                lock = L.K.Lock(L.table, "r keeper", None, ended=L.ended)
+                assert (lock.holder() is None) is over
+                said = io.StringIO()
+                L.runs_vol.iterdir = lambda path, recursive: iter(())
+                with contextlib.redirect_stdout(said):
+                    L.status(run_id="r")
+                assert f"({held.call}), " + ("dead" if over else "alive") in said.getvalue(), said.getvalue()
+                before, n = copy.deepcopy(L.table.d), len(keeper.spawned)
+                try:
+                    L.launch(init="a/final.pt", run_id="r", steps=5)
+                    assert over and len(keeper.spawned) == n + 1
+                except SystemExit as e:
+                    assert not over and "has a keeper already" in str(e), e
+                keeper.spawned[n:] = []
+                L.table.d = before
+            assert keeper(*args)["done"] and L.table.get(f"r keeper#{held.n + 1}")["done"]      # it took over, and found final.pt
             for bad in (dict(), dict(init="a", max_attempts=-1), dict(init="a", max_hours=24.0), dict(init="a", max_hours=0.0), dict(init="a", data="x"),
                         *(dict(init="a", extra=x) for x in ("--log-every 5 --stop-at 9", "--stop-at=9", "--stop 9", "--steps 9", "--max-hours 1"))):
                 try:
@@ -1136,6 +1274,15 @@ def test_keeper():
             m.FunctionCall = say(x)
             with quiet():
                 assert L.wait("fc-1", 0.01) == want, x
+        L.ended = ended
+        T_ = named("TimeoutError")                                                    # Modal's own, which is not Python's
+        for x, over in ((TimeoutError(), False), *((x, False) for x in gone), (named("AuthError")("x"), False), (named("NotFoundError")("x"), False),
+                        (ValueError("x"), False), (E.FunctionTimeoutError("24 h"), True), (named("OutputExpiredError", T_)(), True),
+                        (named("RemoteError")(""), True), (named("FunctionCallError", named("RemoteError"))("x"), True), (named("InternalFailure")("x"), True)):
+            m.FunctionCall = say(x)
+            assert L.ended("fc-1") is over, x
+        m.FunctionCall = types.SimpleNamespace(from_id=lambda c: types.SimpleNamespace(get=lambda timeout: dict(exit=0)))
+        assert L.ended("fc-1") is True
 
 
 def test_most_attempts():
@@ -1254,6 +1401,50 @@ def whole_run(gpus):
     return [(h["exit"], h["why"], h["step"]) for h in how]
 
 
+def test_launch_flags_stop_and_resume():
+    """The launch's own flags and its hourly save, with the v2 loader on 2 processes. An attempt whose time is over long before the hour saves at the end
+    of its step, exits with 0 and leaves no final.pt; one that gets a halt's SIGTERM while it trains saves too. The next attempt goes on from there to the
+    weights of a run that never stopped, bit for bit."""
+    import torch
+    import test_v2 as T2
+    ids = ("keep-budget", "keep-halt", "keep-flags-straight")
+    T2._fresh(*ids)
+    T2.smoke_data.make_v2_root(T2.DATA)
+    with launcher() as (L, _):
+        f = _flags(L.train_cmd("x", "none", 8, 2, 1.0)[2:])
+        ours = [w for w in (*L.LEARN, *L.FASTER, *L.AHEAD, L.KEEP_EXPERT, "--parallel-val") if w.startswith("--")]
+    base = ["--steps", "8", "--val-every", "2", "--batch", "16", "--micro-batch", "8", "--text-batch", "4", "--text-micro-batch", "2", "--workers", "1", "--log-every", "1",
+            "--quality-start", "8", *(w for k in (*ours, "--ckpt-every-min", "--keep-ckpts", "--wrist") for w in (k, f[k]) if w),
+            "--lm-checkpoint-skip", "2"]                                      # the small model has 3 layers
+    final = lambda rid: torch.load(T2.OUT / rid / "final.pt", map_location="cpu", weights_only=False)
+    T2._v2_loader_run(base, ids[2], gpus=2)
+    want, out = final(ids[2]), T2.OUT / ids[0]
+
+    def goes_on(rid, at):
+        out = T2.OUT / rid
+        assert K.saved(out) == at and not (out / "final.pt").exists() and (out / "ckpt" / "sharded" / "meta.pt").exists(), (rid, at, K.saved(out))
+        said = T2._v2_loader_run([*base, "--max-hours", "1"], rid, gpus=2)
+        assert f"resumed from step {at}" in said and K.saved(out) == 8 and K.finished(out, 8), said[-3000:]
+        got = final(rid)
+        assert all(torch.equal(got[p][k], want[p][k]) for p in ("model", "ema") for k in want[p]), rid
+    said = T2._v2_loader_run([*base, "--max-hours", "0.00001"], ids[0], gpus=2)
+    assert "stopping at step 1 (time budget)" in said, said[-3000:]
+    for line in ("device prefetch: a thread", "encodes their video targets", "each GPU measures its share", "two backward passes", "4 noise draws a sample"):
+        assert line in said, (line, said[-3000:])
+    goes_on(ids[0], 1)
+    seen = []
+    with mock.patch.object(T2.subprocess, "run", lambda cmd, **kw: seen.append((cmd, kw["env"])) or types.SimpleNamespace(returncode=0, stdout="")):
+        T2._v2_loader_run(base, ids[1], gpus=2)                               # the command alone, for K.run
+    with folder() as tmp, quiet(), mock.patch.object(K, "BEAT", 0.05):
+        log = tmp / "log"
+        r = K.run([seen[0][0][0], "-u", *seen[0][0][1:]], seen[0][1], T2.V.REPO, log, poll=0.02,
+                  halt=lambda: log.exists() and re.search(r"^step +3 \|", log.read_text(), re.M))
+        text = log.read_text()
+    assert r["why"] == "asked to stop" and 3 <= r["step"] < 8 and f"stopping at step {r['step']} (signal 15)" in text, (r, text[-3000:])
+    goes_on(ids[1], r["step"])
+    return dict(halted_at=r["step"])
+
+
 def test_failure_after_the_last_step():
     """The real train.py under the real keeper, when every step is trained and final.pt cannot be written: each attempt resumes at the last step, trains
     nothing, saves that step again and fails. The keeper gives up after three of those. A resume that train.py refuses ends it at once."""
@@ -1284,9 +1475,9 @@ def test_failure_after_the_last_step():
         assert not got["done"] and got["attempts"] == 1 and "steps=4, not 6" in got["why"] and results["fc-5"]["exit"] == 78, (got, results["fc-5"])
 
 
-TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_signals_forwarded, test_run, test_saved,
+TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_lock_ended_call, test_signals_forwarded, test_run, test_saved,
          test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_copy_pack, test_plant_times, test_read_packs, test_launcher_settings,
-         test_launch_command, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_whole_run]
+         test_launch_command, test_extra_clashes, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_launch_flags_stop_and_resume, test_whole_run]
 
 
 def main():

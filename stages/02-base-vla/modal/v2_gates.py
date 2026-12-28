@@ -110,8 +110,8 @@ def make_image(index: str = TORCH_INDEX):
     """train.py's environment and this checkout. index: another CUDA build of the same torch (v2_train.py: cu130 for the B200)."""
     cuda = index.rsplit("/", 1)[1]
     script = f"sed 's/{TORCH_INDEX.rsplit('/', 1)[1]}/{cuda}/g' {TRAIN} > /tmp/train.py && " if index != TORCH_INDEX else ""
-    check = f"import torch, numpy, transformers, diffusers; assert torch.__version__.endswith(\"+{cuda}\"), torch.__version__" if script else (
-        "import torch, numpy, transformers, diffusers")
+    check = f"import torch, numpy, transformers, diffusers, accelerate; assert torch.__version__.endswith(\"+{cuda}\"), torch.__version__" if script else (
+        "import torch, numpy, transformers, diffusers, accelerate")
     img = (
         modal.Image.debian_slim(python_version="3.12")
         .apt_install("git", "curl", "ca-certificates", "build-essential", "rsync", "libgl1", "libglib2.0-0")
