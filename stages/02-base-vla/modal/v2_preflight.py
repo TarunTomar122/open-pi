@@ -3,6 +3,7 @@ steps, to measure start-up, memory, speed and the loader before the long run; th
 V2_PREFLIGHT.md next to this file has the results.
 
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::loader   # CPU: builds the mix's start-up cache; the loader's speed and memory
+  modal run --detach stages/02-base-vla/modal/v2_preflight.py::probe    # CPU: the shortcut probe on the launch mix (V2.md, section 5b)
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::pack     # CPU: the bytes the run will read, in one file
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::tiny     # 2 x L4: the tiny model on the full stores, stop and resume
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::one      # 1 x H100: a few 4B steps, then the serving benchmark
@@ -174,6 +175,23 @@ def cache_remote() -> str:
                  e, Path(WORK) / "log" / "cache.log", 70 * 60)  # 28 Dec: the train mix alone took 25 min with the four new stores
     keep("launch")
     return "\n".join(x for x in out.splitlines() if "mix cache" in x or "reasoning samples" in x) + (out[-3000:] if rc else "")
+
+
+@app.function(image=image, volumes=vols, cpu=16.0, memory=131072, timeout=75 * 60, single_use_containers=True)
+def probe_remote(draws: int) -> str:
+    """shortcut_probe.py on the launch recipe's mix; its table and log also go to v2-probe/ in the opi-runs volume."""
+    e = Gt.view()                  # no OPI_V2_MIX_CACHE: the probe builds the mix with every picture replaced, which no run may read back
+    out = Path(RUNS) / "v2-probe"
+    out.mkdir(parents=True, exist_ok=True)
+    table = out / "probe.md"
+    table.unlink(missing_ok=True)
+    # the one package that the probe needs and train.py does not
+    subprocess.run(["uv", "pip", "install", "-q", "--python", VENV, "scikit-learn==1.7.2"], check=True)
+    rc, text = sh([VENV, "stages/06-v2-data/shortcut_probe.py", "--draws", str(draws), "--out", str(table), "--",
+                   *recipe("--run-id", "v2-probe")], e, Path(WORK) / "log" / "probe.log", 70 * 60)
+    shutil.copy(Path(WORK) / "log" / "probe.log", out / "probe.log")
+    runs_vol.commit()
+    return (table.read_text() if table.exists() else text[-6000:]) + f"\nexit {rc} (1: something is flagged, or an error)"
 
 
 @app.function(image=image, volumes=vols, cpu=32.0, memory=131072, ephemeral_disk=512 * 1024, timeout=40 * 60, single_use_containers=True)
@@ -597,6 +615,12 @@ def serve_remote() -> str:
 def cache():
     Gt.refuse_lost(os.environ)
     print(cache_remote.remote())
+
+
+@app.local_entrypoint()
+def probe(draws: int = 8000):
+    Gt.refuse_lost(os.environ)
+    print(probe_remote.remote(draws))
 
 
 @app.local_entrypoint()
