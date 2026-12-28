@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-27T23:31:00Z",
+  "updated": "2026-12-28T00:10:00Z",
   "current": 6,
   "next": "Stage 5 goes on with more practice rounds: we found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The main run waits for the full report of its dress rehearsal, which is running on 8 GPUs.",
   "current_run": null,
@@ -937,14 +937,14 @@
                 ],
                 [
                   "next",
-                  "empty the public Fractal and DROID reasoning tables"
+                  "empty the public Fractal reasoning table"
                 ]
               ],
               "pass": "labels done and checked before v2 starts on day 8",
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "now",
-            "status_note": "Bridge is done and public. One new SO-100 set passed our check and goes into v2. The reasoning for Fractal, DROID, YAM and the other two SO-100 sets failed and stays out. We will empty the public Fractal and DROID reasoning tables, so nobody trains on them",
+            "status_note": "Bridge is done and public. One new SO-100 set passed our check and goes into v2. The reasoning for Fractal, DROID, YAM and the other two SO-100 sets failed and stays out. The Fractal table is being emptied. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
             "name": "Reasoning dataset",
             "progress": 0.9
           },
@@ -1269,7 +1269,7 @@
       {
         "name": "Multi-robot reasoning chains",
         "status": "now",
-        "note": "the checks are finished. A separate model read 20 sample chains from each new set, and a set had to be under 20% wrong to go in. One SO-100 set passed (about 11% wrong) and goes into v2. Fractal (49% wrong), DROID, YAM and the other two SO-100 sets failed, so their reasoning stays out of v2. Reasoning is about 6% of what v2 trains on. Still to do: we will empty the public Fractal and DROID reasoning tables, so nobody trains on them",
+        "note": "the checks are finished. A separate model read 20 sample chains from each new set, and a set had to be under 20% wrong to go in. One SO-100 set passed (about 11% wrong) and goes into v2. Fractal (49% wrong), DROID, YAM and the other two SO-100 sets failed, so their reasoning stays out of v2. Reasoning is about 6% of what v2 trains on. The Fractal table is being emptied. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
         "progress": 0.9
       },
       {
