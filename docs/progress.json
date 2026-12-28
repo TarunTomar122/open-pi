@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T23:28:00Z",
+  "updated": "2026-12-28T23:32:00Z",
   "current": 6,
   "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Drawing wrist turns more often did not help, so we leave it out and test a new fix: predicting the grasp angle. That test runs next, once the check of the reasoning weight is scored. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a is done and passed its gate, and stage 2b comes next, after a 400-step drill.",
   "current_run": null,
@@ -993,7 +993,7 @@
                 ],
                 [
                   "objects boxed well",
-                  "79.8% (IoU of at least 0.5); 69.5% with 64 tokens"
+                  "79.8% (IoU of at least 0.5); 69.5% with 64 tokens, 83.6% for the 4B model"
                 ],
                 [
                   "VQAv2",
@@ -1019,7 +1019,7 @@
                 "name": "Stage 2a: learn to see",
                 "status": "done",
                 "progress": 1.0,
-                "note": "done on 28 December, and the gate passed: 2,000 steps in 4.5 hours on a university GPU. It boxes 79.8% of objects well (69.5% with 64 image tokens, about 83% for the 4B model). It answers 63.4% of VQAv2 questions right (58.7% with 64 tokens, 65.8% for the 4B model)"
+                "note": "done on 28 December, and the gate passed: 2,000 steps in 4.5 hours on a university GPU. It boxes 79.8% of objects well (69.5% with 64 image tokens, 83.6% for the 4B model). It answers 63.4% of VQAv2 questions right (58.7% with 64 tokens, 65.8% for the 4B model)"
               },
               {
                 "name": "Stage 2b: the full v2 recipe",
