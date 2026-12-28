@@ -22,7 +22,7 @@ The check before the launch (V2_VERIFY.md), about an hour: validation on the 4B 
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify --tag a --no-prepare                              # 8 x H100
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::verify_clean             # deletes its read pack
 
-The launch recipe's mix cache alone (about 6 minutes on a CPU machine), for runs on Modal; its name covers the paths and
+The launch recipe's mix cache alone (about 6 minutes on a CPU machine; 25+ since the four new stores of 28 December), for runs on Modal; its name covers the paths and
 file times, so the training machine builds its own at its first start:
 
   modal run --detach stages/02-base-vla/modal/v2_preflight.py::cache
@@ -166,12 +166,12 @@ def loader_remote(workers: str, batches: int, local: bool, tokens: bool) -> str:
     return "\n".join(x for x in out.splitlines() if "BENCH" in x) + (out[-3000:] if rc else "")
 
 
-@app.function(image=image, volumes=vols, cpu=32.0, memory=131072, timeout=30 * 60, single_use_containers=True)
+@app.function(image=image, volumes=vols, cpu=32.0, memory=131072, timeout=75 * 60, single_use_containers=True)
 def cache_remote() -> str:
     """Both mixes of the launch recipe, built once into LAUNCH_CACHE."""
     e = dict(Gt.view(), OPI_V2_MIX_CACHE=LAUNCH_CACHE)
     rc, out = sh([VENV, "stages/02-base-vla/modal/v2_loader_bench.py", "--build-only", "--", *recipe("--run-id", "v2-launch-cache")],
-                 e, Path(WORK) / "log" / "cache.log", 25 * 60)
+                 e, Path(WORK) / "log" / "cache.log", 70 * 60)  # 28 Dec: the train mix alone took 25 min with the four new stores
     keep("launch")
     return "\n".join(x for x in out.splitlines() if "mix cache" in x or "reasoning samples" in x) + (out[-3000:] if rc else "")
 
