@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T18:45:00Z",
+  "updated": "2026-12-28T19:42:00Z",
   "current": 6,
-  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a started on 28 December.",
+  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Drawing wrist turns more often did not help, so we leave it out and test a new fix: predicting the grasp angle. The check of the reasoning weight is running, with results expected at about 23:25 UTC on 28 December. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a started on 28 December.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -529,7 +529,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days. A block may hold 'steps' (same fields as v2_prep items): the page shows them as a tracker whose % is their mean. The 1.7B block (v2s) does not count in the main run's %.",
     "days": 14,
-    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a started on 28 December.",
+    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Drawing wrist turns more often did not help, so we leave it out and test a new fix: predicting the grasp angle. The check of the reasoning weight is running, with results expected at about 23:25 UTC on 28 December. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a started on 28 December.",
     "open": "4",
     "lanes": [
       {
@@ -976,7 +976,7 @@
             "sub": "full v2 recipe · 256 image tokens · on our free A100",
             "status": "now",
             "progress": 0,
-            "status_note": "stage 2a is running since 28 December. Stage 2b comes next, after checks B and C",
+            "status_note": "stage 2a is running since 28 December. Stage 2b comes next, after check B",
             "detail": {
               "title": "v2 recipe on the 1.7B model, 256 image tokens",
               "when": "from 28 Dec",
@@ -1016,7 +1016,7 @@
               {
                 "name": "Stage 2b: the full v2 recipe",
                 "status": "next",
-                "note": "on our free A100, about 6 days. It starts after checks B and C"
+                "note": "on our free A100, about 6 days. It starts after check B"
               },
               {
                 "name": "Test on the same 288 tries as v1",
@@ -1450,13 +1450,13 @@
         "name": "Check B: reasoning weight",
         "status": "now",
         "progress": 0,
-        "note": "It tests how strongly reasoning should count in training. It is delayed, and we expect the result on the night of 28 December"
+        "note": "It tests how strongly reasoning should count in training. It started on 28 December at 19:39 UTC, and we expect the result at about 23:25 UTC"
       },
       {
         "name": "Check C: turn boost",
-        "status": "now",
-        "progress": 0,
-        "note": "It tests giving wrist turns more weight in training. It is delayed, and we expect the result on the night of 28 December"
+        "status": "done",
+        "progress": 1.0,
+        "note": "it did not help. Drawing turning moments twice as often barely raised how often the 1.7B model turns its wrist (5.4% to 6.1%), and the angle got worse, so we leave it out. A study found the model locates objects but ignores their angle. A new fix (predicting the grasp angle) gets a 3-hour test on the night of 28 December"
       },
       {
         "name": "8 x H100 systems check (step stalls and speed flags)",
