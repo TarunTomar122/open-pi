@@ -25,7 +25,8 @@ How it works:
 - *A preemption*: Modal interrupts the container, kills it 30 s later and starts the same call again on another machine. The interrupt goes on to
   torchrun as SIGTERM, but a save of 94 GB takes longer than 30 s, so expect to lose the steps since the last one (--ckpt-every-min 60).
 
-"H100", not "H100!": Modal may then give a faster GPU, for the price of the H100. The stores are copied since the loader gets a third of the samples it needs
+"H100!", with the "!": the very card of the rehearsal (80 GB). Without it Modal may give the next one up, where --lm-checkpoint-skip auto takes a
+number of layers that nobody has measured. The stores are copied since the loader gets a third of the samples it needs
 from the volume (V2_PREFLIGHT.md); that is about 2 TB [est], with the GPUs waiting. --data volume leaves the copy out, for a short test.
 --data <folder>/reads, a folder of opi-runs with the read packs of a short run (v2_stage_reads.py list and copy), puts only those reads in memory:
 105 GB for 3,000 steps in 2 minutes (27 December). A long run reads more than a machine holds, so it keeps --data local.
@@ -55,12 +56,14 @@ import v2_preflight as Pf  # noqa: E402
 
 APP = "open-pi-v2-train"
 HOME = f"{Pf.RUNS}/v2-train"                     # a run's folder is HOME/<run id>
-RUN_ID, STEPS, GPUS, MAX_HOURS = "v2-qwen3-4b-1", 750_000, 8, 23.0
+RUN_ID, STEPS, GPU, GPUS, MAX_HOURS = "v2-qwen3-4b-1", 750_000, "H100!", 8, 23.0
 ARGS = ("init", "steps", "gpu", "gpus", "max_hours", "data", "extra")      # of launch, and in this order of keeper after the run's name
 MORE = ("--allow-more-steps", "--allow-resume-changes")      # what train.py wants for a resume with a larger --steps
 # What the 4B rehearsal of 27 December settled (V2.md, section 6b). The next step's batches and video latents are made while a step runs, and as many LM
 # layers keep their activations as the card has room for: about 5% faster, with the same peak memory. No validation at step 0: 11 minutes of 8 GPUs.
-FASTER = ("--device-prefetch", "1", "--wan-prefetch", "1", "--lm-checkpoint-skip", "auto", "--val-at-start", "0")
+FASTER = ("--device-prefetch", "1", "--wan-prefetch", "1", "--lm-checkpoint-skip", "auto", "--val-at-start", "0",
+          "--varlen-lm", "1", "--two-backward", "1")
+KEEP_EXPERT = "--no-expert-checkpointing"        # only beside --two-backward 1: with one backward pass it does not fit beside kept LM layers on 80 GB
 OURS = ("--steps", "--gpus", "--init", "--run-id", "--out", "--page-out", "--max-hours")      # train.py flags that the launcher sets and goes by
 DAY = 24 * 3600                                  # Modal's limit for one call
 SHM, SHM_LEFT = "/dev/shm", 150 << 30            # memory as a disk, and what of it stays free for the data workers
@@ -78,7 +81,7 @@ image_b200 = Gt.make_image("https://download.pytorch.org/whl/cu130")
 # ---------- the command ----------
 def train_cmd(run_id: str, init: str, steps: int, gpus: int, max_hours: float, extra: str = "") -> list[str]:
     """The launch command (V2.md, section 6b), with everything it writes on the volume and an end before Modal's.
-    --extra comes after our flags, so it can turn one off. Not in it: --async-save, which has only run on a CPU."""
+    --extra comes after our flags, so it can turn one off; --two-backward 0 there takes KEEP_EXPERT away too. Not in it: --async-save, which has only run on a CPU."""
     out = f"{HOME}/{run_id}"
     return [Gt.VENV, Gt.TRAIN, "--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--gpus", str(gpus), "--batch", "256", "--micro-batch", "32",
             "--steps", str(steps), "--run-id", run_id, "--init", init if init == "none" else f"{Pf.RUNS}/{init}", "--data-root", Gt.ROOT,
@@ -86,14 +89,26 @@ def train_cmd(run_id: str, init: str, steps: int, gpus: int, max_hours: float, e
             "--reasoning-parquet", f"{Gt.ROOT}/derived/reason/label-off/reasoning.parquet",
             "--eval-ema-device", "model", "--val-every", "5000", "--ckpt-every-min", "60", "--keep-ckpts", "2", "--source-losses", "50",
             *FASTER, *(("--parallel-val", "1") if gpus > 1 else ()),      # train.py refuses that one on a single GPU
+            *((KEEP_EXPERT,) if two_backward(extra) else ()),
             *extra.split(), "--out", out, "--page-out", f"{out}/page", "--no-publish", "--max-hours", f"{max_hours:.2f}"]
 
 
+def two_backward(extra: str) -> bool:
+    """Whether the run has two backward passes: ours are on, and the last word of --extra counts. train.py also takes the beginning of a flag's name."""
+    words, on = extra.replace("=", " ").split(), True
+    for w, value in zip(words, words[1:]):
+        if len(w) > 3 and "--two-backward".startswith(w):
+            on = value != "0"
+    return on
+
+
 def bad_extra(extra: str) -> list[str]:
-    """What --extra may not hold: --stop-at, with which every attempt would train one step and end well, and what the launcher sets itself.
-    train.py also takes the beginning of a flag's name."""
+    """What --extra may not hold: --stop-at, with which every attempt would train one step and end well, what the launcher sets itself, and
+    KEEP_EXPERT without two backward passes. train.py also takes the beginning of a flag's name."""
     flags = [w.split("=")[0] for w in extra.split() if w.startswith("--")]
-    return [f"--extra may not hold {w} ({f}: " + ("every attempt would end there)" if f == "--stop-at" else "the launcher sets it)")
+    alone = [f"--extra may not hold {KEEP_EXPERT} with --two-backward 0 (the two sides' activations do not fit together)"
+             for w in flags if len(w) > 6 and KEEP_EXPERT.startswith(w) and not two_backward(extra)]
+    return alone[:1] or [f"--extra may not hold {w} ({f}: " + ("every attempt would end there)" if f == "--stop-at" else "the launcher sets it)")
             for w in flags for f in ("--stop-at", *OURS) if len(w) > 3 and f.startswith(w)][:3]
 
 
@@ -226,7 +241,7 @@ gpu_kw = dict(volumes=vols, secrets=secrets, cpu=64.0, memory=409600, ephemeral_
               max_containers=1)      # no retries: the keeper starts the next one, and Modal itself starts a preempted call again
 
 
-@app.function(image=image, gpu=f"H100:{GPUS}", **gpu_kw)
+@app.function(image=image, gpu=f"{GPU}:{GPUS}", **gpu_kw)
 def train_remote(*a) -> dict:
     return guarded(*a)
 
@@ -305,7 +320,7 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
 
 # ---------- by hand ----------
 @app.local_entrypoint()
-def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = "H100", gpus: int = GPUS, max_hours: float = MAX_HOURS,
+def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = GPU, gpus: int = GPUS, max_hours: float = MAX_HOURS,
            data: str = "local", extra: str = "", change: bool = False, max_attempts: int = 0):
     """Starts the deployed app's keeper, which starts or resumes the run. Refused: a second launch while a keeper lives, and arguments other than
     the run's first ones (--change takes them). max_attempts: the most attempts of this launch; 0 = by --steps and --max-hours (most_attempts).

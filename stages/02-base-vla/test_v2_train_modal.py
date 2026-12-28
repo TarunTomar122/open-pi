@@ -835,13 +835,13 @@ def launcher():
 
 
 def test_launcher_settings():
-    """What the launcher asks of Modal: 24 hours, containers of their own, H100 without the "!" that would rule out a faster GPU at the same price, a B200 function
+    """What the launcher asks of Modal: 24 hours, containers of their own, H100 with the "!" that rules out a card other than the rehearsal's, a B200 function
     with the CUDA 13 build, the volumes and the secrets; and the image every other job uses is as it was."""
     with launcher() as (L, _):
         F = L.app.functions
-        for name, gpu in (("train_remote", "H100:8"), ("train_b200", "B200:8")):
+        for name, gpu in (("train_remote", "H100!:8"), ("train_b200", "B200:8")):
             kw = F[name].kw
-            assert kw["gpu"] == gpu and "!" not in kw["gpu"], kw["gpu"]
+            assert kw["gpu"] == gpu, kw["gpu"]
             assert kw["timeout"] == 24 * 3600 and kw["single_use_containers"] is True and kw["retries"] == 0 and kw["max_containers"] == 1
             assert {v.name for v in kw["volumes"].values()} == {"opi-data", "opi-runs"}, kw["volumes"]
             assert [v.name for v in kw["volumes"].values() if v.kw.get("read_only")] == ["opi-data"]
@@ -903,13 +903,39 @@ def test_launch_command():
                 a = T.parse_args(argv[2:])
                 assert a.stage == "2b" and a.recipe == "v2" and a.gpus == 8 and a.no_publish and a.max_hours > 0
                 assert (a.device_prefetch, a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.parallel_val) == (1, 1, "auto", 0, 1), argv
+                assert (a.varlen_lm, a.two_backward, a.no_expert_checkpointing, a.pack) == (1, 1, True, 1), argv
                 assert a.async_save == 0 and a.ckpt_every_min == 60 and T.lm_skip(a, "cpu", 36, types.SimpleNamespace(on=False, max=lambda x: x)) == 0
-                assert T.auto_lm_skip(79.18, 36, rows=a.micro_batch, encoder_gib=0.4 * a.video_encode_chunk) == 4      # as on the rehearsal's cards
+                assert T.auto_lm_skip(79.18, 36, bool(a.two_backward), bool(a.sort_buckets), a.no_expert_checkpointing, rows=a.micro_batch, encoder_gib=0.4 * a.video_encode_chunk) == 4      # as on the rehearsal's cards
         assert (a.steps, a.balance_ranks, a.log_every) == (200, 1, 5)
         with mock.patch.dict(os.environ, exports):                                    # --extra comes later, so it wins; one GPU has nobody to share with
             a = T.parse_args(L.train_cmd("drill", "none", 200, 8, 0.25, "--wan-prefetch 0 --lm-checkpoint-skip 0 --val-at-start 1 --async-save 1 --ckpt-every-min 3")[2:])
             assert (a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.async_save, a.ckpt_every_min) == (0, 0, 1, 1, 3)
         assert "--parallel-val" not in L.train_cmd("one", "none", 200, 1, 0.25)
+
+
+def test_keep_expert_pairing():
+    """--no-expert-checkpointing goes only with --two-backward 1, whatever --extra says and however it is spelled; launch refuses the two apart."""
+    import train as T
+    flag = "--no-expert-checkpointing"
+    with launcher() as (L, m), mock.patch.dict(os.environ, {}):
+        cmd = lambda x, gpus=8: L.train_cmd("r", "none", 750_000, gpus, 1.0, x)[2:]
+        for extra, on in (("", 1), ("--log-every 1", 1), ("--two-backward 1", 1), ("--two-backward 0 --two-backward 1", 1), ("--two-backward 0", 0),
+                          ("--two-backward=0", 0), ("--two-b 0 --log-every 1", 0), ("--two-backward 1 --two-backward=0", 0)):
+            a = T.parse_args(cmd(extra))
+            assert a.two_backward == on and a.no_expert_checkpointing is bool(on) and (flag in cmd(extra)) is bool(on), (extra, cmd(extra))
+            assert not L.bad_extra(extra) and T.auto_lm_skip(79.18, 36, bool(on), keep_expert=a.no_expert_checkpointing, encoder_gib=3.2) == 4, extra
+        assert flag in cmd("", 1) and not L.bad_extra(flag)
+        m.Function = types.SimpleNamespace(from_name=lambda app, name: L.app.functions[name])
+        for x in (f"{flag} --two-backward 0", f"--two-backward=0 {flag}", "--no-expert --two-b 0"):
+            try:
+                L.launch(init="none", run_id="r", extra=x)
+                raise AssertionError(x)
+            except SystemExit as e:
+                assert "with --two-backward 0" in str(e), e
+        assert not L.table.d and not L.app.functions["keeper"].spawned
+        with quiet():
+            L.launch(init="none", run_id="r")
+        assert L.app.functions["keeper"].spawned[0][3:5] == ("H100!", 8)
 
 
 def test_attempt():
@@ -1033,7 +1059,7 @@ def test_keeper():
         L.HOME, L.Pf.RUNS, L.Pf.LAUNCH_CACHE = str(tmp / "runs" / "v2-train"), str(tmp / "runs"), str(tmp / "cache")
         ended = L.ended
         out, F = tmp / "runs" / "v2-train" / "r", L.app.functions
-        args = ("r", "a/final.pt", 5, "H100", 8, 23.0, "local", "", 60)
+        args = ("r", "a/final.pt", 5, "H100!", 8, 23.0, "local", "", 60)
         keeper = F["keeper"]
         with quiet():
             r = keeper(*args)
@@ -1065,7 +1091,7 @@ def test_keeper():
             plan[:] = [None, "save", None, "final"]
             r = keeper(*args)
             assert r["done"] and r["attempts"] == 2, r
-            assert spawned == [("train_remote", "H100:8", ("r", "a/final.pt", 5, 8, 23.0, "local", ""))] * 2, spawned
+            assert spawned == [("train_remote", "H100!:8", ("r", "a/final.pt", 5, 8, 23.0, "local", ""))] * 2, spawned
             assert L.table.get("r call") is None and L.table.get("r keeper#2")["done"]
             assert L.table.get("r tally")["attempts"] == 2 and L.table.get("r args") == dict(zip(L.ARGS, args[1:])), L.table.d
             # the count survives a change of keeper, and a refused command is not tried again
@@ -1353,9 +1379,10 @@ def test_time_budget_save():
     T2.smoke_data.make_v2_root(T2.DATA)
     with launcher() as (L, _):
         f = _flags(L.train_cmd("x", "none", 4, 2, 1.0)[2:])
-    ours = ("--device-prefetch", "--wan-prefetch", "--lm-checkpoint-skip", "--val-at-start", "--parallel-val", "--ckpt-every-min", "--keep-ckpts", "--wrist")
+    ours = ("--device-prefetch", "--wan-prefetch", "--lm-checkpoint-skip", "--val-at-start", "--parallel-val", "--ckpt-every-min", "--keep-ckpts", "--wrist",
+            "--varlen-lm", "--two-backward", "--no-expert-checkpointing")
     base = ["--steps", "4", "--val-every", "2", "--batch", "16", "--micro-batch", "8", "--text-batch", "4", "--text-micro-batch", "2", "--workers", "1",
-            *(w for k in ours for w in (k, f[k]))]
+            "--quality-start", "4", *(w for k in ours for w in (k, f[k]) if w)]
     out = T2.OUT / ids[0]
     said = T2._v2_loader_run([*base, "--max-hours", "0.00001"], ids[0], gpus=2)
     assert "stopping at step 1 (time budget)" in said and "device prefetch: a thread" in said and "each GPU measures its share" in said, said[-3000:]
@@ -1399,7 +1426,7 @@ def test_failure_after_the_last_step():
 
 TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_lock_ended_call, test_signals_forwarded, test_run, test_saved,
          test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_copy_pack, test_plant_times, test_read_packs, test_launcher_settings,
-         test_launch_command, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_time_budget_save, test_whole_run]
+         test_launch_command, test_keep_expert_pairing, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_time_budget_save, test_whole_run]
 
 
 def main():
