@@ -301,6 +301,7 @@
     <li class="s"><a href="#main-model">The model</a></li>
     <li class="s"><a href="#main-compute">Compute</a></li>
     <li class="s"><a href="#main-data">The data</a></li>
+    <li class="s"><a href="#main-small">1.7B run</a></li>
     <li class="s"><a href="#main-goal">End goal</a></li>
     <li class="s"><a href="#main-progress">Progress</a></li>
     <li class="s"><a href="#main-release">What we release</a></li>
@@ -326,7 +327,7 @@
     <h1 class="title">Building an open version of π1 all by myself <span class="tsub">(with crowdfunded compute <span class="emo">🙏</span>)</span></h1>
     <dl class="meta">
       <dt>Started</dt><dd>19 December 2026</dd>
-      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">76.4% after four rounds of practice on the test tasks</a>; the main run is being prepared: its dress rehearsal is finished, the new data mix passed its last data check, and two smaller checks are still to finish</dd>
+      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">76.4% after four rounds of practice on the test tasks</a>; the main run is being prepared: its dress rehearsal is finished, the new data mix passed its last data check, and two smaller checks are still to finish; meanwhile, <a href="#main-small">the v2 recipe trains on the 1.7B model</a></dd>
       <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
       <dt>Data</dt><dd><a href="dataset.html">what is in the v2 dataset</a> · <a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
       <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> · <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></dd>
@@ -489,6 +490,12 @@
     <div class="dbar"><i id="bar-prep"></i></div>
     <div class="prows" id="prep-rows"></div>
     <p class="dnote" id="prep-left"></p>
+  </div>
+  <div class="donebox" id="main-small">
+    <div class="dhead"><span class="dl">v2 recipe on the 1.7B model, 256 image tokens</span><span class="dpct" id="pct-small">…</span></div>
+    <div class="dbar"><i id="bar-small"></i></div>
+    <p class="dnote" id="small-text"></p>
+    <div class="prows" id="small-rows"></div>
   </div>
   <div id="main-goal">
     <h3 class="sub3">End goal</h3>
@@ -680,26 +687,30 @@
     show(pick);
   }
   function pct(id, v) { var e = document.getElementById("pct-" + id), b = document.getElementById("bar-" + id); if (e) e.textContent = Math.round(v * 100) + "%"; if (b) b.style.width = (v * 100).toFixed(1) + "%"; }
+  // One tracker: a row for each item. Returns the mean progress and the names still open.
+  function rows(items, id) {
+    var LBL = { done: "done", now: "now", next: "next", todo: "to do" }, box = document.getElementById(id), left = [], sum = 0;
+    items.forEach(function (it) {
+      var f = it.status === "done" ? 1 : (it.status === "now" ? (it.progress || 0) : 0), r = el("div", "prow " + it.status), t = el("div");
+      r.appendChild(el("span", "chip", LBL[it.status] || it.status));
+      t.appendChild(el("b", null, it.name)); if (it.note) t.appendChild(el("p", null, it.note)); r.appendChild(t);
+      r.appendChild(el("span", "pp", Math.round(f * 100) + "%"));
+      box.appendChild(r); sum += f;
+      if (it.status !== "done") left.push(it.name);
+    });
+    return { p: sum / items.length, left: left };
+  }
   fetch("progress.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
     (d.plan.lanes || []).forEach(function (ln) { ln.blocks.forEach(function (b) { by[b.k] = b; }); });
     now = (d.run_page || {}).now || {};
     var items = (d.v2_prep || {}).items || [];
     if (items.length && by.dt) {
-      var LBL = { done: "done", now: "now", next: "next", todo: "to do" }, rows = document.getElementById("prep-rows"), left = [];
-      var f = items.map(function (it) { return it.status === "done" ? 1 : (it.status === "now" ? (it.progress || 0) : 0); });
-      items.forEach(function (it, i) {
-        var r = el("div", "prow " + it.status);
-        r.appendChild(el("span", "chip", LBL[it.status] || it.status));
-        var t = el("div"); t.appendChild(el("b", null, it.name)); if (it.note) t.appendChild(el("p", null, it.note)); r.appendChild(t);
-        r.appendChild(el("span", "pp", Math.round(f[i] * 100) + "%"));
-        rows.appendChild(r);
-        if (it.status !== "done") left.push(it.name);
-      });
-      var pf = f.reduce(function (a, x) { return a + x; }, 0) / f.length;
+      var pr = rows(items, "prep-rows"), left = pr.left, pf = pr.p;
       pct("prep", pf);
       document.getElementById("prep-left").textContent = left.length ? "Still to do: " + left.join("; ") + "." : "All data prep is done.";
       by.dt.status = pf >= 1 ? "done" : "now"; by.dt.progress = pf;
     }
+    if (by.v2s) { document.getElementById("small-text").textContent = by.v2s.detail.text; pct("small", rows(by.v2s.steps, "small-rows").p); }
     line(PILOT, "line-pilot", "box-pilot"); line(MAIN, "line-main", "box-main");
     var pk = ((d.run_page || {}).pilot_blocks) || PILOT.map(function (s) { return s[0]; });
     var p = pk.reduce(function (a, k) { return a + frac(k); }, 0) / pk.length;

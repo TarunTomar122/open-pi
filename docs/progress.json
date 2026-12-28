@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T17:54:00Z",
+  "updated": "2026-12-28T18:45:00Z",
   "current": 6,
-  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
+  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a started on 28 December.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -527,9 +527,9 @@
     }
   ],
   "plan": {
-    "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
+    "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days. A block may hold 'steps' (same fields as v2_prep items): the page shows them as a tracker whose % is their mean. The 1.7B block (v2s) does not count in the main run's %.",
     "days": 14,
-    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
+    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a started on 28 December.",
     "open": "4",
     "lanes": [
       {
@@ -962,6 +962,70 @@
           }
         ],
         "gpu": true
+      },
+      {
+        "label": "Beside the main run · the v2 recipe on the 1.7B model",
+        "blocks": [
+          {
+            "k": "v2s",
+            "from": 7,
+            "to": 14,
+            "cls": "v2",
+            "title": "v2 recipe · 1.7B · 256 tokens",
+            "name": "v2 recipe on the 1.7B model, 256 image tokens",
+            "sub": "full v2 recipe · 256 image tokens · on our free A100",
+            "status": "now",
+            "progress": 0,
+            "status_note": "stage 2a is running since 28 December. Stage 2b comes next, after checks B and C",
+            "detail": {
+              "title": "v2 recipe on the 1.7B model, 256 image tokens",
+              "when": "from 28 Dec",
+              "from": "Qwen3-1.7B, with its own new stage 2a.",
+              "want": "To score the v2 recipe on the same test as v1, before the 4B main run.",
+              "specs": [
+                [
+                  "image tokens",
+                  "256 (v1 used 64)"
+                ],
+                [
+                  "stage 2a",
+                  "2,000 steps on a university GPU"
+                ],
+                [
+                  "stage 2b",
+                  "on our free A100, about 6 days"
+                ],
+                [
+                  "data",
+                  "about as many robot samples as v1 saw"
+                ],
+                [
+                  "test",
+                  "the same 288 SimplerEnv tries as v1"
+                ]
+              ],
+              "text": "While the 4B main run waits for its machine, we train the full v2 recipe on the 1.7B model with 256 image tokens (v1 used 64), on our free A100, for about as many robot samples as v1 saw. Then we score it on the same 288 SimplerEnv tries as v1."
+            },
+            "steps": [
+              {
+                "name": "Stage 2a: learn to see",
+                "status": "now",
+                "progress": 0,
+                "note": "2,000 steps on a university GPU, started on 28 December"
+              },
+              {
+                "name": "Stage 2b: the full v2 recipe",
+                "status": "next",
+                "note": "on our free A100, about 6 days. It starts after checks B and C"
+              },
+              {
+                "name": "Test on the same 288 tries as v1",
+                "status": "todo",
+                "note": "the four standard SimplerEnv WidowX tasks"
+              }
+            ]
+          }
+        ]
       },
       {
         "label": "Off the GPU · CPU jobs and an LLM API",
