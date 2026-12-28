@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T10:53:00Z",
+  "updated": "2026-12-28T11:28:00Z",
   "current": 6,
-  "next": "Stage 5 practice finished after 4 rounds, and the results are under review. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. Next, we build the index that training reads from. Two smaller checks are still running. The main run waits for our final go.",
+  "next": "Stage 5 practice finished after 4 rounds, and the results are under review. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. Two smaller checks and a systems check on 8 H100s are still running. The main run waits for our final go.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -453,9 +453,9 @@
         {
           "name": "Rebuild the index of the new mix, and check that the value expert cannot tell wins from failures without the pictures.",
           "weight": 0.5,
-          "status": "doing",
-          "note": "The check, a shortcut probe, passed on the launch mix with no flags. The index is still to build, once the last audit fixes are in.",
-          "progress": 0.5
+          "status": "done",
+          "note": "The index is built for the launch mix. The check, a shortcut probe, passed on that mix with no flags.",
+          "date": "2026-12-28"
         },
         {
           "name": "Check the full v2 code on 8 H100s.",
@@ -529,7 +529,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. Next, we build the index that training reads from. Two smaller checks are still running. The main run waits for our final go.",
+    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. Two smaller checks and a systems check on 8 H100s are still running. The main run waits for our final go.",
     "open": "4",
     "lanes": [
       {
@@ -1018,7 +1018,7 @@
               "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
             "status": "now",
-            "status_note": "about 3,950 hours are in the mix after our filters, including four new datasets: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). The action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. The shortcut probe, the last data check, passed on the launch mix with no flags. Next, we build the index that training reads from",
+            "status_note": "about 3,950 hours are in the mix after our filters, including four new datasets: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). The action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built",
             "name": "v2 robot data"
           }
         ]
@@ -1315,8 +1315,9 @@
       },
       {
         "name": "Rebuild the index of the new mix",
-        "status": "next",
-        "note": "training reads its samples through an index, and the new sets change it. We build it once for the launch, after the last audit fixes are in"
+        "status": "done",
+        "note": "training reads its samples through an index, and the new sets changed it. We built it for the launch on 28 December: 13.5 GB for training, in 23 minutes, and 0.5 GB for validation",
+        "progress": 1.0
       },
       {
         "name": "Shortcut probe",
@@ -1364,6 +1365,12 @@
         "status": "now",
         "progress": 0,
         "note": "still running. It tests giving wrist turns more weight in training"
+      },
+      {
+        "name": "8 x H100 systems check (step stalls and speed flags)",
+        "status": "now",
+        "progress": 0,
+        "note": "running now. It looks for training steps that stall, and tests the settings that make training faster"
       },
       {
         "name": "Fixes from the dress rehearsal",
