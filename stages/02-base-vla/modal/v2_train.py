@@ -63,7 +63,9 @@ MORE = ("--allow-more-steps", "--allow-resume-changes")      # what train.py wan
 # What the 4B rehearsal of 27 December settled (V2.md, section 6b). The next step's batches and video latents are made while a step runs, and the last 4
 # LM layers and the action expert keep their activations. 4 is what auto chose there; pinned, since auto falls to 0 when --video-encode-chunk is over 10.
 # No validation at step 0: it took 11 minutes of 8 GPUs.
-FASTER = ("--device-prefetch", "1", "--lm-checkpoint-skip", "4", "--val-at-start", "0", "--varlen-lm", "1", "--two-backward", "1")
+# The systems probe of 28 December (8 x H100): SigLIP compiled too, 2.2% a step; saves in a thread, about 165 s fewer a save and the same files.
+FASTER = ("--device-prefetch", "1", "--lm-checkpoint-skip", "4", "--val-at-start", "0", "--varlen-lm", "1", "--two-backward", "1",
+          "--fuse-vision", "1", "--async-save", "1")
 AHEAD = ("--wan-prefetch", "1")                  # only beside --device-prefetch 1, and with video targets that come as frames
 KEEP_EXPERT = "--no-expert-checkpointing"        # only beside --two-backward 1: with one backward pass it does not fit beside kept LM layers on 80 GB
 # The image-text batches (--text-every cannot change once the run has begun) and the four noise draws of an action chunk, as decided on 28 December
@@ -86,7 +88,7 @@ image_b200 = Gt.make_image("https://download.pytorch.org/whl/cu130")
 # ---------- the command ----------
 def train_cmd(run_id: str, init: str, steps: int, gpus: int, max_hours: float, extra: str = "") -> list[str]:
     """The launch command (V2.md, section 6b), with everything it writes on the volume and an end before Modal's.
-    --extra comes after our flags, so it can turn one off. --two-backward 0 there takes KEEP_EXPERT away too, and --device-prefetch 0 AHEAD. Not in it: --async-save, which has only run on a CPU."""
+    --extra comes after our flags, so it can turn one off. --two-backward 0 there takes KEEP_EXPERT away too, and --device-prefetch 0 AHEAD."""
     out, flags = f"{HOME}/{run_id}", given(extra)
     return [Gt.VENV, Gt.TRAIN, "--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--gpus", str(gpus), "--batch", "256", "--micro-batch", "32",
             "--steps", str(steps), "--run-id", run_id, "--init", init if init == "none" else f"{Pf.RUNS}/{init}", "--data-root", Gt.ROOT,
