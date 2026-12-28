@@ -25,6 +25,7 @@ import os
 import random
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +59,18 @@ TARGET_ROWS = {
 
 def more_root(root: Path) -> Path:
     return Path(root) / "derived" / "reason-v2-more"
+
+
+def more_view(root: Path) -> Path:
+    """more_root as a data root of its own: its labels beside the same stores. The runs were asked in such a root (reason_modal.view), and reason_ask.read goes by the stores to see that a run fits them. The
+    folder on the volume has no `datasets`, so a temporary folder of links stands in for it."""
+    more = more_root(root)
+    if (more / "datasets").exists():
+        return more
+    view = Path(tempfile.mkdtemp(prefix="reason-more-"))
+    for name, to in (("datasets", Path(root) / "datasets"), ("derived", more / "derived"), ("plans", more / "plans")):
+        (view / name).symlink_to(to.resolve())
+    return view
 
 
 def pick(eps: list[dict], target: int, by: str, seed: int = 0) -> list[dict]:
@@ -229,7 +242,7 @@ def cmd_publish(a):
     from reason_ends import ASKED, MISMATCHED, NEW_ONLY, NO_REASONING
     if bad := [f"{s}: {NO_REASONING[s]}" for s in a.sources.split(",") if s in NO_REASONING]:
         raise SystemExit("nothing published. " + "; ".join(bad))
-    base, built, others = more_root(a.root), {}, {}
+    base, built, others = more_view(a.root), {}, {}
     for s in a.sources.split(","):                      # every refusal comes before anything is written
         run = base / "derived" / "reason-v2" / s / "label-off"
         if s in NEW_ONLY and any((run.with_name(f"label-{x}") / "replies.jsonl").exists() for x in runs_of(s)):

@@ -538,3 +538,19 @@ def test_a_hub_publish_of_one_source_leaves_the_others(droid, monkeypatch):
     assert others(public) == others(before) and len(others(before)) == 9 and hub[S["reasoning-public"].repo] == {"data/0.parquet": b"bridge"}
     assert public[at.format("droid")] != b"old droid" and "derived/reason-v2/droid/label-off/raw.jsonl" not in public                    # its own table is new, its own raw file gone
     assert [(n, h) for n, h, _ in sent] == [("reasoning-v2-runs", True), ("reasoning-v2", True)] and all("/droid/" in f for f in sent[1][2])
+
+
+def test_publish_where_the_runs_have_no_stores_beside_them(droid, monkeypatch, tmp_path):
+    """As on the volume: reason-v2-more holds the labels alone, and the run was asked in a root of links (so100_v1, 28 December: "made from other keyframes or another packing")."""
+    monkeypatch.setattr("reason_look.FOUND", {})
+    root, more, now, (a, b, c), reply, bad, _ = droid
+    label(more, monkeypatch, "droid", M.NEW_RUNS[0], [reply(b, "nine")], b)
+    (more / "datasets").unlink()
+    with pytest.raises(SystemExit, match="made from other keyframes or another packing"):
+        M.new_rows(more, "droid")
+    publish(root)
+    assert set(pq.read_table(now)["chain_id"].to_pylist()) == {b} and E.old_request("droid", now) is None and not (more / "datasets").exists()
+    keys = more / "derived/reason-v2/droid/keyframes.parquet"
+    pq.write_table(pq.read_table(keys).slice(0, 20), keys)                        # another set of keyframes is refused as before
+    with pytest.raises(SystemExit, match="made from other keyframes or another packing"):
+        publish(root)
