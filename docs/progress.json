@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T02:28:00Z",
+  "updated": "2026-12-28T03:42:00Z",
   "current": 6,
-  "next": "A third round of Stage 5 practice is training. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished, and the main run waits for our review. Four new datasets are packed, and next we add them to the training mix.",
+  "next": "A third round of Stage 5 practice is training. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished, and the main run waits for our review. Four new datasets are packed and fully prepared, the action tokenizer is refitted, and next we add the new sets to the training mix.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -427,7 +427,21 @@
           "weight": 1,
           "status": "done",
           "date": "2026-12-28",
-          "note": "Galaxea R1 Lite: 7,012 episodes, 129 hours. EO-Data: 91,416 records of boxes and points. HABIT: 8,240 episodes, 124 hours of two-arm Franka chores. TRI Raiden: 1,800 teleoperated demos (22 hours) for the policy, and 135 matched success and failure pairs (4.7 hours) for the value expert."
+          "note": "Galaxea R1 Lite: 7,012 episodes, 129 hours. EO-Data: 91,416 records of boxes and points. HABIT: 8,240 episodes, 124 hours of two-arm Franka chores. TRI Raiden: 1,800 teleoperated demos (22 hours) for the policy, and 135 matched success and failure pairs (4.7 hours) for the value expert. All four are fully prepared. HABIT was the last: we kept all 8,240 episodes and added text embeddings and video latents."
+        },
+        {
+          "name": "Refit the shared action tokenizer on every source of the final mix.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-28",
+          "note": "We refitted one FAST tokenizer on every source of the final mix, including the three new robots. It passes for all 20 robot types: the largest error is under 0.15, and under 2% of action chunks need more than 48 codes. The closest to that limit is human video with both hands, at 1.32%."
+        },
+        {
+          "name": "Give the two-armed data a true picture for each wrist camera.",
+          "weight": 0.5,
+          "status": "doing",
+          "progress": 0.33,
+          "note": "Two stores of two-armed data (Human-1M studio and RoboColosseum YAM) now have a true picture for each wrist, instead of one squeezed side-by-side picture. Four stores still use the squeezed picture (YAM ABC, FineART, AgiBot and MolmoAct YAM, about 22% of draws). Fixing them needs a very large download, so that waits for our decision. The main run can train on the squeezed pictures, as the dress rehearsal did."
         },
         {
           "name": "Add the four new datasets to the v2 training mix.",
@@ -506,7 +520,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 5 works: after two rounds of practice in the simulator, our best v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. A third round is training. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The main run waits for our review. Four new datasets are packed, and next we add them to the training mix.",
+    "now": "Stage 5 works: after two rounds of practice in the simulator, our best v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. A third round is training. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The main run waits for our review. Four new datasets are packed and fully prepared, the action tokenizer is refitted, and next we add the new sets to the training mix.",
     "open": "4",
     "lanes": [
       {
@@ -984,14 +998,14 @@
                 ],
                 [
                   "FAST",
-                  "one shared tokenizer, refit on all robots"
+                  "one shared tokenizer, refitted on every source; passes for all 20 robot types"
                 ]
               ],
               "pass": "packed, stats computed and loader tested before day 8",
               "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
             "status": "now",
-            "status_note": "about 3,950 hours are packed, checked and in the mix. Four new datasets are packed too: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). Next, we add them to the training mix",
+            "status_note": "about 3,950 hours are packed, checked and in the mix. Four new datasets are packed too: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). All four are fully prepared, and the action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. Next, we add the new sets to the training mix",
             "name": "v2 robot data"
           }
         ]
@@ -1249,6 +1263,12 @@
         "note": "optional second camera for the robots that have one. Done and public for DROID, Hydra, FMB, MolmoAct, ArmnetBench, RoboArena, Taco Play and about 40% of SO-100 frames. Fractal and BC-Z have no wrist camera"
       },
       {
+        "name": "Separate wrist pictures for two-armed robots",
+        "status": "now",
+        "progress": 0.33,
+        "note": "two stores of two-armed data (Human-1M studio and RoboColosseum YAM) now have a true picture for each wrist, instead of one squeezed side-by-side picture. Four stores still use the squeezed picture (YAM ABC, FineART, AgiBot and MolmoAct YAM, about 22% of draws). Fixing them needs a very large download, so that waits for our decision. The main run can train on the squeezed pictures, as the dress rehearsal did"
+      },
+      {
         "name": "Video check with Ivy",
         "status": "done",
         "note": "Interlatent's Ivy watched clips and wrote 3,881 new instructions for Bridge tries that had none, checked 5 clips from each of the 403 SO-100 sets (26 sets had wrong text and are dropped), confirmed 88% of 1,000 DROID successes and three quarters of our failures",
@@ -1270,15 +1290,15 @@
         "note": "830 hours: Human-1M (550 h) and EgoDex (149 h) with tracked hands, plus EPIC-KITCHENS (63 h) and HoloAssist (68 h). It teaches future frames 0.6 and 1.2 seconds ahead (0.8 and 1.6 on robots). EgoDex and EPIC-KITCHENS are non-commercial, so our copies stay private"
       },
       {
-        "name": "Four more datasets packed",
+        "name": "Four more datasets packed and prepared",
         "status": "done",
         "progress": 1.0,
-        "note": "Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 h), EO-Data boxes and points (91,416 records), HABIT, two-arm Franka chores (8,240 episodes, 124 h), and TRI Raiden (1,800 teleoperated demos, 22 h, for the policy, plus 135 matched success and failure pairs, 4.7 h, for the value expert). We checked all 49 HABIT task texts against the video and fixed two. We also looked for steps done by the person instead of the robot and found none"
+        "note": "Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 h), EO-Data boxes and points (91,416 records), HABIT, two-arm Franka chores (8,240 episodes, 124 h), and TRI Raiden (1,800 teleoperated demos, 22 h, for the policy, plus 135 matched success and failure pairs, 4.7 h, for the value expert). We checked all 49 HABIT task texts against the video and fixed two. We also looked for steps done by the person instead of the robot and found none. All four are fully prepared. HABIT was the last: we kept all 8,240 episodes and added text embeddings and video latents"
       },
       {
         "name": "Add the new datasets to the mix",
         "status": "next",
-        "note": "the four new sets are not in the training mix yet, and the 3,950 hours do not count them"
+        "note": "the four new sets are prepared but not in the training mix yet, and the 3,950 hours do not count them"
       },
       {
         "name": "Multi-robot reasoning chains",
@@ -1288,8 +1308,9 @@
       },
       {
         "name": "Shared action tokenizer and statistics",
-        "status": "next",
-        "note": "one FAST tokenizer over all 20 sources passed its check on 25 December. It is refitted once more before launch: arm movements are now scaled around zero, and SO-100 moves to targets relative to the arm's position with one shared scale in degrees, which beat the old setup on a 4-way test"
+        "status": "done",
+        "note": "we refitted one FAST tokenizer on every source of the final mix, including the three new robots. It passes for all 20 robot types: the largest error is under 0.15, and under 2% of action chunks need more than 48 codes. The closest to that limit is human video with both hands, at 1.32%",
+        "progress": 1.0
       },
       {
         "name": "Full check on 8 H100s",
