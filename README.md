@@ -17,7 +17,7 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 
 ## Now, next, then
 
-- **Now, more practice and getting v2 ready.** Our best pilot (v1) model finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. After two rounds of practice on the test tasks themselves, at new start positions, it finishes 59.4%, up from 40.3%; that is not a zero-shot score. For v2, a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs.
+- **Now, more practice and getting v2 ready.** Our best pilot (v1) model finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. After two rounds of practice on the test tasks themselves, at new start positions, it finishes 59.4%, up from 40.3%; that is not a zero-shot score. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The main run waits for our review.
 - **Next, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 7 kinds of robot, some with two arms.
 - **Then, a release for SO-100 and SO-101 arms.** v2 learns from about 220 hours of their community demos from the start; then we release a base model and a LeRobot kit on Hugging Face for these low-cost arms.
 

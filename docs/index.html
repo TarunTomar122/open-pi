@@ -326,7 +326,7 @@
     <h1 class="title">Building an open version of π1 all by myself <span class="tsub">(with crowdfunded compute <span class="emo">🙏</span>)</span></h1>
     <dl class="meta">
       <dt>Started</dt><dd>19 December 2026</dd>
-      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">59.4% after two rounds of practice on the test tasks</a>; the main run is being prepared, and its dress rehearsal is running on 8 GPUs</dd>
+      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">59.4% after two rounds of practice on the test tasks</a>; the main run is being prepared: its dress rehearsal is finished, and we review it before the start</dd>
       <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
       <dt>Data</dt><dd><a href="dataset.html">what is in the v2 dataset</a> · <a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
       <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> · <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></dd>
@@ -371,7 +371,8 @@
     <p class="kicker">Part 1</p>
     <h2>Main run <span class="h2s">about 5.4B, many robots, about 4,900 H100-hours</span></h2>
     <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16.</p>
-    <p><b>The dress rehearsal is running.</b> We train the 4B model for 3,000 steps on 8 GPUs before the main run. Its box score at step 1,000 is 77.3, above the 73.6 we require, and it passed a stop-and-resume test. The main run waits for its full report.</p>
+    <p><b>The dress rehearsal passed its main checks.</b> The 4B model trained for 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare.</p>
+    <p><b>Two things are not good yet.</b> The model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. It is early in training, so we will watch both in the main run. Before launch, we make checkpoint saves and the start-up check faster. The main run waits for our review.</p>
     <p><b>The code is checked.</b> On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages.</p>
   </section>
 
