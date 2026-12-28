@@ -1312,7 +1312,7 @@ def parse_args(argv=None):
                     help="build the full-size model on the meta device, print the weights, gradients and Adam moments "
                          "per GPU for --gpus, then stop (no download, no GPU)")
     a = ap.parse_args(argv)
-    a.tiny = a.smoke
+    a.tiny = a.smoke or bool(os.environ.get("OPI_SYSPROBE")) and os.environ.get("OPI_SYSPROBE_TINY") == "1"      # sysprobe.py's trial: a tiny model on the real batches
     a.projector = a.projector or V.LMS[a.lm]["projector"]
     if a.text_max_len is None:      # the same room for text whatever the image takes
         a.text_max_len = 2 + V.PROJECTOR_TOKENS[a.projector] + (94 if a.smoke else 318)
@@ -2822,6 +2822,10 @@ def train(a, dist):
 
     # ---- training
     feed = DeviceFeed(device) if a.device_prefetch else None
+    probe = None
+    if os.environ.get("OPI_SYSPROBE"):      # a systems measurement (modal/v2_sysprobe.py), never a real run
+        import sysprobe
+        probe = sysprobe.Probe(os.environ["OPI_SYSPROBE"], dist, vla, opt, shards, teacher, v2t, ema, feed, saver)
 
     def on_the_way(bs, group=False):
         """The feed's part of a step's work: (the batches for the counts and the log, the same ones for the GPU)."""
@@ -2885,6 +2889,8 @@ def train(a, dist):
                 gate_baseline(step)
                 t_log = time.time()
             prof.step_begin(step)
+            if probe is not None:
+                probe.step_begin(step, text_steps(step + 1, a.text_every) > text_steps(step, a.text_every))
             vision_on = set_trainable(vla, groups, table, sched, step) if not dist.on else not sched.frozen("vision", step)
             for g in opt.param_groups:
                 g["lr"] = sched.lr(g["name"], step)
@@ -2915,6 +2921,8 @@ def train(a, dist):
                     else:
                         rb, rb_gpu = take(robot_it, a.batch // dist.world // a.micro_batch), None
                 agg["wait"] += time.time() - t_wait
+                if probe is not None:
+                    probe.batch(rb)
                 replaced += sum(b.pop("substituted", 0) for b in rb)
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_coded = count(rb, "n_codes", lambda t: t >= 0)      # the rows that have FAST codes at all
@@ -3045,6 +3053,8 @@ def train(a, dist):
                     else:
                         tb, tb_gpu = take(text_it, a.text_batch // dist.world // a.text_micro_batch), None
                 agg["wait"] += time.time() - t_wait
+                if probe is not None:
+                    probe.batch(tb, "text_batch")
                 replaced += sum(b.pop("substituted", 0) for b in tb)
                 if not a.no_length_groups and tb_gpu is None:
                     tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
