@@ -107,7 +107,7 @@ def test_ema_of_latest():
     out = {}
     for name, m in (("server", serve(latest, True)), ("gate", (G.load_checkpoint_model(latest, "cpu", ema=True)[0], None))):
         m, info = m
-        assert info is None or info["weights"] == "EMA (0.999)", info
+        assert info is None or info["weights"] == "EMA (0.9998)", info
         for n, p in m.named_parameters():
             assert torch.equal(p, (shadow[n] if n in shadow else params[n]).to(p.dtype)), (name, n)
         assert not any(torch.equal(p, params[n]) for n, p in m.named_parameters() if n in left_raw), name
@@ -147,7 +147,7 @@ def test_ema_absent():
         assert old and all(n in shadow for n in old)
         less = lambda d: {n: v for n, v in d.items() if n not in old}
         torch.save(dict(plain, model=less(ck["model"]), ema=less(shadow), ema_info=info), tmp / "old.pt")
-        assert serve(tmp / "old.pt", True)[1]["weights"] == "EMA (0.999)"
+        assert serve(tmp / "old.pt", True)[1]["weights"] == "EMA (0.9998)"
         (tmp / "ckpt" / "sharded").mkdir(parents=True)
         torch.save(plain, tmp / "ckpt" / "sharded" / "rank0.pt")
         torch.save(dict(step=4, args={}), tmp / "ckpt" / "sharded" / "meta.pt")          # no "model": it used to end in a KeyError
@@ -173,9 +173,9 @@ def test_gate_names_the_weights():
     args = ["--ckpt", d / "latest.pt", "--data-root", DATA, "--device", "cpu", "--no-fail-exit"]
     raw, ema = T2.run(args, "gate.py"), T2.run([*args, "--ema"], "gate.py")
     a, b = json.loads((d / "gate-000004.json").read_text()), json.loads((d / "gate-000004-ema.json").read_text())
-    assert (a["weights"], a["ema"], a["ckpt"]) == ("raw", None, "latest.pt") and (b["weights"], b["ema"]["decay"]) == ("eval_ema", 0.999), (a, b)
+    assert (a["weights"], a["ema"], a["ckpt"]) == ("raw", None, "latest.pt") and (b["weights"], b["ema"]["decay"]) == ("eval_ema", 0.9998), (a, b)
     assert "| raw weights |" in raw and "holds an evaluation EMA; scoring the raw weights" in raw and "raw weights: VQAv2" in raw, raw
-    assert "| evaluation EMA (decay 0.999) |" in ema and "evaluation EMA: VQAv2" in ema and "raw" not in ema.split("VQAv2")[0], ema
+    assert "| evaluation EMA (decay 0.9998) |" in ema and "evaluation EMA: VQAv2" in ema and "raw" not in ema.split("VQAv2")[0], ema
     p = subprocess.run([sys.executable, str(HERE / "gate.py"), *map(str, args), "--ema", "--as-baseline"], capture_output=True, text=True, env=T2.ENV)
     assert p.returncode == 2 and "--as-baseline" in p.stderr and not (d / "gate-baseline.json").exists(), p.stderr
     os.utime(d / "gate-000004.json", (1, 1))                     # the EMA's result is the newer one

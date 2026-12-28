@@ -50,7 +50,7 @@ answers at weight 1. The vision encoder stays fixed for all of 2a. Steps 0 to 39
 projector trains (a 50-step warm-up to 3e-4). At step 400 the script scores the gate on the
 projector-only model and writes gate-baseline.json (and the weights, baseline.pt); then the LM
 layers join, their rate rising over 200 steps to 2e-5 while the projector's comes down to 1e-4.
-Over the last 15% every rate cools down to a tenth (--decay-frac, --decay-to). The word table
+Over the last 15% every rate cools down to a tenth (--decay-frac, --decay-to; run v2's 2b: the last 12%, to 0.02 times). The word table
 never trains.
 Stage 2b, the joint run. Starts from a stage-2a checkpoint and adds the state token, the FAST
 parts, the action expert and the ViT action head. Every step: a robot batch, loss CE_FAST +
@@ -61,7 +61,7 @@ captions 12%) whose answer loss is added at weight 0.1 (0.3 with --high-text-wei
 from step 0. The vision encoder and the LM are fixed for 200 steps, then their rates rise over 300
 steps to 5e-6 and 1e-5 (full rates from step 500). Since the 21 Dec research round 2b also has, by
 default: two gradient clips at --clip (--clip-mode split: the backbone, and the action expert with
-the video parts; joint = one clip); a float32 EMA of the weights for evaluation (--eval-ema 0.999,
+the video parts; joint = one clip); a float32 EMA of the weights for evaluation (--eval-ema 0.999, in run v2 0.9998,
 every --eval-ema-every 10 steps, on the CPU), kept in checkpoints and written into final.pt as
 "ema"; the ViT head's query conditioned on the instruction's cached SigLIP 2 text embedding
 (--vit-head-text, a null vector without one and for --vit-text-dropout 10% of training frames);
@@ -236,7 +236,7 @@ DEFAULTS = {
 }
 # Run v2: 2a as pi1 (v2 starts from the same 2a checkpoint); 2b is pi1's 2b (its schedule, the two
 # clips, the evaluation EMA, the instruction-conditioned ViT head, the crop) with every v2 piece on.
-# The last 12% of the steps are a cool-down (24 Dec): the rates fall to a tenth while the robot draws keep
+# The last 12% of the steps are a cool-down (24 Dec): the rates fall to 0.02 times theirs (a tenth until 28 Dec) while the robot draws keep
 # the same shares per robot with fewer failures and more reasoning and wrist views (V2.md, section 5e).
 # One image-text example for every 4 robot samples (--text-ratio 0.25: a batch on every 4th step) from the mix with the large
 # spatial set and EO-Data's grounding, so that no image-text set is seen more than 22 times in the 750,000-step run (V2.md, section 2).
@@ -246,6 +246,7 @@ DEFAULTS = {
 # spread evenly (--flow-draws 4 --tau-strata 1, the A/B of 27 Dec: V2.md, section 5l). A labelled robot sample
 # trains with the full text, the subtask only or no text at 0.65 / 0.30 / 0.05 (0.5 / 0.25 / 0.25 until 26 Dec; the same check:
 # about 2% lower reasoning loss).
+# The evaluation EMA averages about the last 5,000 steps (0.9998; 0.999, about 1,000, until 28 Dec: V2.md, section 5k).
 # The quality token stays at q = 0 for the whole 750,000-step run (25 Dec; it was on from step 3,000): Q learns to spot the
 # made-up negatives, so the ranks of Q - V are not to steer the policy. Failures train the value
 # expert only (--fail-policy none). Switching to an advantage of V alone, by a resume: V2.md, section 5.
@@ -253,7 +254,7 @@ V2_TEXT_WEIGHT = 0.4      # run v2's image-text loss weight, on every 4th step; 
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
                   "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=V2_TEXT_WEIGHT, reason_split=(0.65, 0.30, 0.05), text_ratio=0.25, text_every=None, mix="2b-v2", history=5,
                              flow_draws=4, tau_strata=1,
-                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
+                             history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, decay_to=0.02, cooldown_frac=0.12, eval_ema=0.9998, state_clip=5.0, action_clip=2.0,
                              val_fixed_every=5, weights_every=50_000,
                              weight_decay=0.01, new_warmup=300)}      # the new parts (and the value expert) warm up from 0
 # Run v2's upgrades of 24 Dec (V2.md, section 5d), each a flag of its own; --recipe v2 turns on all
@@ -968,7 +969,7 @@ def parse_args(argv=None):
     ap.add_argument("--grad-diag-samples", type=int, default=8, help="examples per loss in that check")
     ap.add_argument("--eval-ema", type=float, default=None,
                     help="decay of a float32 EMA of the weights for evaluation, saved in checkpoints and final.pt "
-                         "(default 0.999 in 2b, 0 = off; not the self-flow teacher's --ema-decay)")
+                         "(default 0.999 in 2b, 0.9998 with --recipe v2, 0 = off; not the self-flow teacher's --ema-decay)")
     ap.add_argument("--eval-ema-every", type=int, default=10, help="update the evaluation EMA every n steps")
     ap.add_argument("--eval-ema-device", default="cpu", choices=["cpu", "model"],
                     help="where the evaluation EMA lives: cpu (default; no GPU memory) or next to the model")

@@ -2224,7 +2224,7 @@ def test_cooldown_run():
     a.steps = 5000
     sched = T.Schedule(a)
     assert T.cooldown_start(a) == 4400 and sched.cooldown(4400) == 1.0 and sched.cooldown(4402) < 1.0
-    assert abs(sched.cooldown(4999) - 0.1) < 1e-9
+    assert a.decay_to == 0.02 and abs(sched.cooldown(4999) - 0.02) < 1e-9
     # the launch's length (V2.md, section 6b), and the run the loader's limit on reasoning repeats is made for
     sys.path.insert(0, str(smoke_data.V2_DATA))
     import v2_frames as F
@@ -2232,7 +2232,7 @@ def test_cooldown_run():
     assert dict(steps=a.steps, batch=a.batch, cooldown=a.cooldown_frac) == F.REASON_RUN
     sched = T.Schedule(a)
     assert T.cooldown_start(a) == 660_000 and sched.cooldown(659_999) == sched.cooldown(660_000) == 1.0 > sched.cooldown(660_100)
-    assert abs(sched.cooldown(705_000) - 0.55) < 1e-4 and abs(sched.cooldown(749_999) - 0.1) < 1e-9
+    assert abs(sched.cooldown(705_000) - 0.51) < 1e-4 and abs(sched.cooldown(749_999) - 0.02) < 1e-9
     assert [sched.lr("lm", s) for s in (199, 499, 659_999)] == [0.0, 1e-5, 1e-5] and sched.lr("new", 299) == 1e-4
     a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--cooldown-frac", "0"])
     assert T.cooldown_start(a) is None and a.decay_frac == 0.0
@@ -2439,6 +2439,27 @@ def test_bad_picture():
     return dict(damaged_rows=len(hurt))
 
 
+def test_recipe_decay_and_ema():
+    """Run v2's 2b cools down to 0.02 times its rates and evaluates an EMA of 0.9998; v1's 2b and every 2a keep theirs. A
+    checkpoint of before 28 Dec (0.1 and 0.999) does not go on with the new ones by accident, and goes on with its own."""
+    import train as T
+    parse = lambda *x: T.parse_args(["--stage", *(str(y) for y in x)])
+    have = lambda a: (a.decay_to, a.eval_ema)
+    new, own = parse("2b", "--recipe", "v2"), ("--decay-to", 0.1, "--eval-ema", 0.999)
+    assert have(new) == (0.02, 0.9998), have(new)
+    assert have(parse("2b")) == (0.1, 0.999) and have(parse("2a")) == have(parse("2a", "--recipe", "v2")) == (0.1, 0.0)
+    old = parse("2b", "--recipe", "v2", *own)
+    assert have(old) == (0.1, 0.999)
+    T.check_resume_args(old, vars(old))
+    T.check_resume_args(new, vars(new))
+    for args, named in (((), ("decay_to=0.1", "eval_ema=0.999")), (own[:2], ("eval_ema=0.999",)), (own[2:], ("decay_to=0.1",))):
+        try:
+            T.check_resume_args(parse("2b", "--recipe", "v2", *args), vars(old))
+            raise AssertionError(f"{args}: a resume with the new values was let through")
+        except SystemExit as e:
+            assert all(n in str(e) for n in named), e
+
+
 def test_resume_changes_refused():
     """A resume with another seed, learning rate, value setting or robot mix stops, naming the change;
     --allow-resume-changes goes on with a warning. The same command resumes, also on a copy of the stores with new file
@@ -2452,7 +2473,7 @@ def test_resume_changes_refused():
     T.check_resume_args(parse(), was)
     for flag, v in (("--seed", 1), ("--lr-new", 3e-4), ("--lr-lm", 2e-5), ("--lr-vision", 1e-6), ("--value-fail-share", 0.3),
                     ("--value-ema", 0.99), ("--value-clip", 2), ("--quality-start", 10), ("--fail-policy", "bc"),
-                    ("--return-norm", "fixed"), ("--decay-frac", 0.3), ("--weight-decay", 0.05), ("--value-memory", 1), ("--history-tokens", 8),
+                    ("--return-norm", "fixed"), ("--decay-frac", 0.3), ("--decay-to", 0.1), ("--weight-decay", 0.05), ("--value-memory", 1), ("--history-tokens", 8),
                     ("--history-dropout", 0.5), ("--reason-weight", 0.5), ("--pad-mask", 0), ("--video-weight", 0.5), ("--eval-ema", 0.99),
                     ("--clip-mode", "joint" if was["clip_mode"] != "joint" else "split"), ("--text-max-len", was["text_max_len"] + 64),
                     ("--vit-action-loss-weight", 0.5), ("--demo-wrong-text-rate", 0.03)):
@@ -8685,7 +8706,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_multirobot, test_counts, test_v2_run_and_resume, test_thinned_bridge, test_reason_points_follow_crop, test_video_all_sources, test_video_same_view,
          test_clean_latent_dropout, test_source_checks, test_filters_refused, test_mix_drift_refused, test_bad_gradient, test_bad_picture,
          test_tau_strata, test_flow_draws, test_flow_draws_variance,
-         test_mismatched_everywhere, test_v1_reads_no_drops, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
+         test_mismatched_everywhere, test_v1_reads_no_drops, test_recipe_decay_and_ema, test_resume_changes_refused, test_label_files_refused, test_cooldown_run, test_video_all_run,
          test_wrist_layout, test_wrist_mixed_batch, test_wrist_one_lm_pass, test_wrist_dropout, test_wrist_views, test_serve_wrist, test_serve_calibration, test_serve_so100_record, test_serve_new_arm, test_so100_run,
          test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands, test_robot_steps,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
