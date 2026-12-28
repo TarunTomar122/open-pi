@@ -602,9 +602,10 @@ def test_respawn_takes_over():
 def test_dead_holder():
     """The real lock and the keeper together: containers that die without letting go look alive for three minutes more. The keeper waits for that and
     starts the next attempt then, so no container starts to be sent away, and only real failures count. When Modal says that the dead one's call has
-    ended, the pause after a failure is all it waits."""
+    ended, it waits for 45 seconds. Without the pause after a failure (60 s in the launch), which would hide them."""
+    assert (K.STALE, K.SILENT, K.BEAT) == (180.0, 45.0, 20.0)
     dead_holder(lambda call: False, K.STALE)
-    dead_holder(lambda call: True, 60.0)
+    dead_holder(lambda call: True, K.SILENT)
 
 
 def dead_holder(ended, wait):
@@ -631,7 +632,7 @@ def dead_holder(ended, wait):
             ran[call] = (what, dict(error="RemoteError: out of memory") if what == "die" else dict(exit=0, why=""))
             return call
         with quiet():
-            got = K.respawn(start, lambda c: ran[c][1], lambda: K.finished(tmp, 1), lambda: K.saved(tmp), clock=clock, sleep=clock.sleep,
+            got = K.respawn(start, lambda c: ran[c][1], lambda: K.finished(tmp, 1), lambda: K.saved(tmp), clock=clock, sleep=clock.sleep, pause=0.0,
                             holder=K.Lock(table, "run", None, clock=clock, ended=ended).holder)
         assert got["done"] and got["attempts"] == 5 and [w for w, _ in ran.values()] == plan, (got, ran)
         took = clock.t - 1_000_000 - 5 * (3600 + BOOT)
@@ -902,9 +903,10 @@ def test_launch_command():
             for argv in (got, more):
                 a = T.parse_args(argv[2:])
                 assert a.stage == "2b" and a.recipe == "v2" and a.gpus == 8 and a.no_publish and a.max_hours > 0
-                assert (a.device_prefetch, a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.parallel_val) == (1, 1, "auto", 0, 1), argv
+                assert (a.device_prefetch, a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.parallel_val) == (1, 1, 4, 0, 1), argv
+                assert (a.text_weight, a.text_every, a.flow_draws, a.tau_strata) == (0.4, 4, 4, 1), argv
                 assert (a.varlen_lm, a.two_backward, a.no_expert_checkpointing, a.pack) == (1, 1, True, 1), argv
-                assert a.async_save == 0 and a.ckpt_every_min == 60 and T.lm_skip(a, "cpu", 36, types.SimpleNamespace(on=False, max=lambda x: x)) == 0
+                assert a.async_save == 0 and a.ckpt_every_min == 60
                 assert T.auto_lm_skip(79.18, 36, bool(a.two_backward), bool(a.sort_buckets), a.no_expert_checkpointing, rows=a.micro_batch, encoder_gib=0.4 * a.video_encode_chunk) == 4      # as on the rehearsal's cards
         assert (a.steps, a.balance_ranks, a.log_every) == (200, 1, 5)
         with mock.patch.dict(os.environ, exports):                                    # --extra comes later, so it wins; one GPU has nobody to share with
@@ -913,29 +915,59 @@ def test_launch_command():
         assert "--parallel-val" not in L.train_cmd("one", "none", 200, 1, 0.25)
 
 
-def test_keep_expert_pairing():
-    """--no-expert-checkpointing goes only with --two-backward 1, whatever --extra says and however it is spelled; launch refuses the two apart."""
+def _parsed(T, argv):
+    """train.py's settings, or None when it refuses the command."""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return T.parse_args(argv)
+    except SystemExit:
+        return None
+
+
+def test_extra_clashes():
+    """--extra beside the launch's flags: --two-backward 0 takes --no-expert-checkpointing away, --device-prefetch 0 takes --wan-prefetch away, however they
+    are spelled. What train.py would refuse on the GPUs, launch refuses before it writes or starts anything, and what launch takes train.py takes."""
     import train as T
-    flag = "--no-expert-checkpointing"
-    with launcher() as (L, m), mock.patch.dict(os.environ, {}):
-        cmd = lambda x, gpus=8: L.train_cmd("r", "none", 750_000, gpus, 1.0, x)[2:]
-        for extra, on in (("", 1), ("--log-every 1", 1), ("--two-backward 1", 1), ("--two-backward 0 --two-backward 1", 1), ("--two-backward 0", 0),
-                          ("--two-backward=0", 0), ("--two-b 0 --log-every 1", 0), ("--two-backward 1 --two-backward=0", 0)):
-            a = T.parse_args(cmd(extra))
-            assert a.two_backward == on and a.no_expert_checkpointing is bool(on) and (flag in cmd(extra)) is bool(on), (extra, cmd(extra))
-            assert not L.bad_extra(extra) and T.auto_lm_skip(79.18, 36, bool(on), keep_expert=a.no_expert_checkpointing, encoder_gib=3.2) == 4, extra
-        assert flag in cmd("", 1) and not L.bad_extra(flag)
+    expert, wan = "--no-expert-checkpointing", "--wan-prefetch"
+    with launcher() as (L, m):
+        cmd = lambda x, steps=750_000: L.train_cmd("r", "none", steps, 8, 1.0, x)[2:]
+        for extra, two, feed in (("", 1, 1), ("--log-every 1", 1, 1), ("--two-backward 1", 1, 1), ("--two-backward 0 --two-backward 1", 1, 1), ("--two-backward 0", 0, 1),
+                                 ("--two-backward=00", 0, 1), ("--two-b 0 --log-every 1", 0, 1), ("--two-backward 1 --two-backward=0", 0, 1), ("--device-prefetch 0", 1, 0),
+                                 ("--device-p=0", 1, 0), ("--video-all 0 --action-latent 0", 1, 0), ("--no-video --action-latent 0", 1, 0), (f"{wan} 0", 1, 0), (expert, 1, 1),
+                                 ("--pack 0 --two-backward 0 --varlen-lm 0", 0, 1), ("--quality-start 900000", 1, 1), ("--quality 0 --quality-start 5", 1, 1),
+                                 ("--two-backward 0 --quality-start 5 --fail-policy low_q", 0, 1), ("--video-encode-chunk 32", 1, 1)):
+            a = _parsed(T, cmd(extra))
+            assert a is not None and not L.bad_extra(extra), (extra, L.bad_extra(extra))
+            assert (a.two_backward, a.no_expert_checkpointing, a.wan_prefetch) == (two, bool(two), feed), (extra, a.two_backward, a.no_expert_checkpointing, a.wan_prefetch)
+            assert a.lm_checkpoint_skip == 4, extra
         m.Function = types.SimpleNamespace(from_name=lambda app, name: L.app.functions[name])
-        for x in (f"{flag} --two-backward 0", f"--two-backward=0 {flag}", "--no-expert --two-b 0"):
+        for extra, steps, said in ((f"{expert} --two-backward 0", 750_000, "with --two-backward 0"), ("--no-expert --two-b 0", 750_000, "with --two-backward 0"),
+                                   (f"--device-prefetch 0 {wan} 1", 750_000, "--wan-prefetch 1 needs"), ("--pack 0", 750_000, "--pack 0 needs"),
+                                   ("--pack 0 --two-backward 0", 750_000, "--pack 0 needs"), ("--fail-policy low_q", 750_000, "low_q needs"),
+                                   ("--quality-start 749999", 750_000, "--quality-start 750000"), ("", 750_002, "--quality-start 750002"),
+                                   ("--text-ratio 0.25", 750_000, "use --text-every"), ("--two-backward x", 750_000, "no number")):
             try:
-                L.launch(init="none", run_id="r", extra=x)
-                raise AssertionError(x)
+                L.launch(init="none", run_id="r", steps=steps, extra=extra)
+                raise AssertionError(extra)
             except SystemExit as e:
-                assert "with --two-backward 0" in str(e), e
+                assert said in str(e), (extra, e)
+            if "x" not in extra.split() and expert[:11] not in extra:         # that one and the memory rule: train.py's parser has no word on the second
+                assert _parsed(T, cmd(extra, steps)) is None, extra
         assert not L.table.d and not L.app.functions["keeper"].spawned
         with quiet():
             L.launch(init="none", run_id="r")
-        assert L.app.functions["keeper"].spawned[0][3:5] == ("H100!", 8)
+            assert L.app.functions["keeper"].spawned[0][3:5] == ("H100!", 8)
+            # more steps than the quality token's start: --allow-more-steps is not enough for train.py, since --quality-start changes with them
+            more = "--quality-start 800000"
+            for x in (more, f"{more} --allow-more-steps"):
+                try:
+                    L.launch(init="none", run_id="r", steps=800_000, change=True, extra=x)
+                    raise AssertionError(x)
+                except SystemExit as e:
+                    assert f'--change --extra="{more} --allow-resume-changes"' in str(e), e
+            L.launch(init="none", run_id="r", steps=800_000, change=True, extra=f"{more} --allow-resume-changes")
+            L.launch(init="none", run_id="r", steps=800_000 - 1, change=True, extra=more)
+            L.launch(init="none", run_id="r", steps=800_000, change=True, extra=f"{more} --allow-more-steps")      # the start stays: only the steps change
 
 
 def test_attempt():
@@ -1369,29 +1401,48 @@ def whole_run(gpus):
     return [(h["exit"], h["why"], h["step"]) for h in how]
 
 
-def test_time_budget_save():
-    """The launch's own flags and its hourly save, with the v2 loader on 2 processes: an attempt whose time is over long before the hour still saves
-    at the end of its step, exits with 0 and leaves no final.pt; the next one goes on from there to the weights of a run that never stopped, bit for bit."""
+def test_launch_flags_stop_and_resume():
+    """The launch's own flags and its hourly save, with the v2 loader on 2 processes. An attempt whose time is over long before the hour saves at the end
+    of its step, exits with 0 and leaves no final.pt; one that gets a halt's SIGTERM while it trains saves too. The next attempt goes on from there to the
+    weights of a run that never stopped, bit for bit."""
     import torch
     import test_v2 as T2
-    ids = ("keep-budget", "keep-budget-straight")
+    ids = ("keep-budget", "keep-halt", "keep-flags-straight")
     T2._fresh(*ids)
     T2.smoke_data.make_v2_root(T2.DATA)
     with launcher() as (L, _):
-        f = _flags(L.train_cmd("x", "none", 4, 2, 1.0)[2:])
-    ours = ("--device-prefetch", "--wan-prefetch", "--lm-checkpoint-skip", "--val-at-start", "--parallel-val", "--ckpt-every-min", "--keep-ckpts", "--wrist",
-            "--varlen-lm", "--two-backward", "--no-expert-checkpointing")
-    base = ["--steps", "4", "--val-every", "2", "--batch", "16", "--micro-batch", "8", "--text-batch", "4", "--text-micro-batch", "2", "--workers", "1",
-            "--quality-start", "4", *(w for k in ours for w in (k, f[k]) if w)]
-    out = T2.OUT / ids[0]
+        f = _flags(L.train_cmd("x", "none", 8, 2, 1.0)[2:])
+        ours = [w for w in (*L.LEARN, *L.FASTER, *L.AHEAD, L.KEEP_EXPERT, "--parallel-val") if w.startswith("--")]
+    base = ["--steps", "8", "--val-every", "2", "--batch", "16", "--micro-batch", "8", "--text-batch", "4", "--text-micro-batch", "2", "--workers", "1", "--log-every", "1",
+            "--quality-start", "8", *(w for k in (*ours, "--ckpt-every-min", "--keep-ckpts", "--wrist") for w in (k, f[k]) if w),
+            "--lm-checkpoint-skip", "2"]                                      # the small model has 3 layers
+    final = lambda rid: torch.load(T2.OUT / rid / "final.pt", map_location="cpu", weights_only=False)
+    T2._v2_loader_run(base, ids[2], gpus=2)
+    want, out = final(ids[2]), T2.OUT / ids[0]
+
+    def goes_on(rid, at):
+        out = T2.OUT / rid
+        assert K.saved(out) == at and not (out / "final.pt").exists() and (out / "ckpt" / "sharded" / "meta.pt").exists(), (rid, at, K.saved(out))
+        said = T2._v2_loader_run([*base, "--max-hours", "1"], rid, gpus=2)
+        assert f"resumed from step {at}" in said and K.saved(out) == 8 and K.finished(out, 8), said[-3000:]
+        got = final(rid)
+        assert all(torch.equal(got[p][k], want[p][k]) for p in ("model", "ema") for k in want[p]), rid
     said = T2._v2_loader_run([*base, "--max-hours", "0.00001"], ids[0], gpus=2)
-    assert "stopping at step 1 (time budget)" in said and "device prefetch: a thread" in said and "each GPU measures its share" in said, said[-3000:]
-    assert K.saved(out) == 1 and not (out / "final.pt").exists() and (out / "ckpt" / "sharded" / "meta.pt").exists()
-    said = T2._v2_loader_run([*base, "--max-hours", "1"], ids[0], gpus=2)
-    assert "resumed from step 1" in said and K.saved(out) == 4 and K.finished(out, 4), said[-3000:]
-    T2._v2_loader_run(base, ids[1], gpus=2)
-    a, b = (torch.load(T2.OUT / r / "final.pt", map_location="cpu", weights_only=False) for r in ids)
-    assert all(torch.equal(a[p][k], b[p][k]) for p in ("model", "ema") for k in b[p])
+    assert "stopping at step 1 (time budget)" in said, said[-3000:]
+    for line in ("device prefetch: a thread", "encodes their video targets", "each GPU measures its share", "two backward passes", "4 noise draws a sample"):
+        assert line in said, (line, said[-3000:])
+    goes_on(ids[0], 1)
+    seen = []
+    with mock.patch.object(T2.subprocess, "run", lambda cmd, **kw: seen.append((cmd, kw["env"])) or types.SimpleNamespace(returncode=0, stdout="")):
+        T2._v2_loader_run(base, ids[1], gpus=2)                               # the command alone, for K.run
+    with folder() as tmp, quiet(), mock.patch.object(K, "BEAT", 0.05):
+        log = tmp / "log"
+        r = K.run([seen[0][0][0], "-u", *seen[0][0][1:]], seen[0][1], T2.V.REPO, log, poll=0.02,
+                  halt=lambda: log.exists() and re.search(r"^step +3 \|", log.read_text(), re.M))
+        text = log.read_text()
+    assert r["why"] == "asked to stop" and 3 <= r["step"] < 8 and f"stopping at step {r['step']} (signal 15)" in text, (r, text[-3000:])
+    goes_on(ids[1], r["step"])
+    return dict(halted_at=r["step"])
 
 
 def test_failure_after_the_last_step():
@@ -1426,7 +1477,7 @@ def test_failure_after_the_last_step():
 
 TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_lock_ended_call, test_signals_forwarded, test_run, test_saved,
          test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_copy_pack, test_plant_times, test_read_packs, test_launcher_settings,
-         test_launch_command, test_keep_expert_pairing, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_time_budget_save, test_whole_run]
+         test_launch_command, test_extra_clashes, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_launch_flags_stop_and_resume, test_whole_run]
 
 
 def main():
