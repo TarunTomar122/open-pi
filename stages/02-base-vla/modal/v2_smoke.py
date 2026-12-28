@@ -70,7 +70,7 @@ image = (
     .run_commands(f"cd {REPO} && uv venv -q /opt/venv/train --python 3.12 && uv export -q --script {TRAIN} --no-hashes "
                   f"> /tmp/req.txt && uv pip install -q --python {VENV} -r /tmp/req.txt "
                   f"--extra-index-url {TORCH_INDEX} --index-strategy unsafe-best-match",
-                  f"{VENV} -c 'import torch, numpy, transformers, diffusers'")
+                  f"{VENV} -c 'import torch, numpy, transformers, diffusers, accelerate'")
     .add_local_dir(LOCAL_REPO / "stages", f"{REPO}/stages", copy=True, ignore=_code_ignore)
     .add_local_dir(LOCAL_REPO / "tools", f"{REPO}/tools", copy=True, ignore=_code_ignore)
 )

@@ -17,6 +17,8 @@ from pathlib import Path
 
 BEAT = 20.0         # seconds between two signs of life of a lock's holder
 STALE = 180.0       # a holder without one for this long is dead: nine missed beats, and more than Modal's 30 s after an interrupt
+SILENT = 45.0       # ... and one whose call has ended, as Modal says, is dead after this long: two missed beats. Not sooner: a cancelled call has
+                    # ended for Modal while its container still saves (run), and that one beats on
 SAVE = 1500         # what torchrun leaves its processes after the signal (TORCH_ELASTIC_SHUTDOWN_TIMEOUT; multigpu.relaunch's 600 s are not enough here):
                     # every 25,000 steps two validations together take about 14.5 minutes, and the save comes after them
 GRACE = SAVE + 300.0          # from the signal to the kill: that, then torchrun's own clean-up
@@ -72,10 +74,14 @@ class Lock:
     """The right to write a run's folder. Every holder has an entry of its own in `table` (a modal.Dict), "<name>#<n>", with n one above
     the last holder's, and the highest n counts. It is written with skip_if_exists, so of two that start in the same second one gets the
     number and the other is refused; the entry itself says which, since put's own answer can get lost on the way. The holder renews `beat` from a daemon thread. The lock is free when nobody ever had it, when its
-    holder let go (done), or when the last beat is older than `stale`. The clocks are those of Modal's machines, which agree to far less."""
+    holder let go (done), or when the last beat is older than `stale`. `ended`(call) asks Modal whether a call is over (finished, failed or
+    cancelled): then `silent` seconds without a beat are enough, so that nobody waits three minutes after `modal app stop`. It must say no when
+    it cannot tell, and then the time alone decides. The clocks are those of Modal's machines, which agree to far less."""
 
-    def __init__(self, table, name: str, call: str | None, beat=BEAT, stale=STALE, clock=time.time, sleep=time.sleep):
+    def __init__(self, table, name: str, call: str | None, beat=BEAT, stale=STALE, clock=time.time, sleep=time.sleep, ended=lambda call: False,
+                 silent=SILENT):
         self.table, self.name, self.call, self.beat, self.stale, self.clock, self.sleep = table, name, call, beat, stale, clock, sleep
+        self.ended, self.silent = ended, silent
         self.id, self.n, self.why = uuid.uuid4().hex, None, ""
         self.lost = threading.Event()              # another holder has a higher number: this one must not write any more
         self._end, self._thread = threading.Event(), None
@@ -88,7 +94,15 @@ class Lock:
         return n, self.table.get(f"{self.name}#{n}") if n else None
 
     def alive(self, e: dict | None) -> bool:
-        return e is not None and not e["done"] and self.clock() - e["beat"] < self.stale
+        if e is None or e["done"] or (age := self.clock() - e["beat"]) >= self.stale:
+            return False
+        if age < self.silent or not e["call"] or e["call"] == self.call:      # this very call runs: here
+            return True
+        try:
+            return not self.ended(e["call"])
+        except Exception as x:                     # noqa: BLE001 (not known: the time decides)
+            say(f"{self.name}: could not ask about {e['call']}: {type(x).__name__}: {x}")
+            return True
 
     def holder(self) -> str | None:
         """The call that has it now ("" for one without an id); None when it is free, or its holder dead."""
@@ -290,7 +304,7 @@ def respawn(start, wait, is_finished, last_step, call=None, note=lambda call: No
     start() -> a call's id; wait(id) -> what the attempt gave back, dict(error=...) if it failed, None while it runs. call: one already under
     way. note(id): told of every start and end, for a keeper that has to take over. halt(): the user wants it to end.
     holder(): the call that has the run's lock now, None when it is free. Nothing starts before it is: a container that died without letting go
-    looks alive for STALE seconds more, and waiting here costs next to nothing. A call that this keeper does not know is waited for instead. An
+    looks alive for STALE seconds more (SILENT, once Modal says that its call has ended), and waiting here costs next to nothing. A call that this keeper does not know is waited for instead. An
     attempt that found the lock taken all the same (busy) says who has it; it counts as a start, not as a failure.
     tally: dict(attempts, stuck, step) of the keepers before this one, and keep(tally) is told of every change. `tries` attempts in a row
     that did not bring the checkpoint to a higher step end it, and so do `most` attempts in all. A lower step means that somebody put an older

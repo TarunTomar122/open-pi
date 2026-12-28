@@ -16,7 +16,8 @@ How it works:
   comes back does not burn GPU hours for ever, three attempts in a row that bring the checkpoint to no higher step end it, and so do 60 in all (a
   run needs about 26; a shorter --max-hours allows more, and --max-attempts sets the number). It ends at once when train.py refuses the command. A
   new launch counts from nothing again. While Modal cannot be reached, it asks again.
-- *An attempt* takes the run's lock (keep_running.Lock; one writer for <out>, and a dead one's lock falls after three minutes), copies the
+- *An attempt* takes the run's lock (keep_running.Lock; one writer for <out>, and a dead one's lock falls after 45 seconds once Modal
+  says that its call has ended, as after `modal app stop`, and after three minutes in any case), copies the
   stores to the local disk, and starts train.py with --max-hours 23, less what the copying took: it saves, commits and ends before Modal
   would kill it.
 - *Everything the run writes* is on the opi-runs volume, under v2-train/<run id>: ckpt/, weights/, final.pt, page/ (the run page) and log/. Modal
@@ -28,8 +29,9 @@ How it works:
 from the volume (V2_PREFLIGHT.md); that is about 2 TB [est], with the GPUs waiting. --data volume leaves the copy out, for a short test.
 --data <folder>/reads, a folder of opi-runs with the read packs of a short run (v2_stage_reads.py list and copy), puts only those reads in memory:
 105 GB for 3,000 steps in 2 minutes (27 December). A long run reads more than a machine holds, so it keeps --data local.
-Not tried on Modal yet (26 December): before the launch, run a short one (--run-id drill --init none --steps 400 --extra="--ckpt-every-min 3"), stop
-its container by hand after a save, and look whether the next attempt goes on from there.
+The 4B rehearsal of 27 December went through a stop by hand, a resume and an end at the time limit. After a change to this file, run a short one
+(--run-id drill --init none --steps 400 --extra="--ckpt-every-min 3"), stop its container by hand after a save, and look whether the next attempt
+goes on from there.
 """
 from __future__ import annotations
 
@@ -56,6 +58,9 @@ HOME = f"{Pf.RUNS}/v2-train"                     # a run's folder is HOME/<run i
 RUN_ID, STEPS, GPUS, MAX_HOURS = "v2-qwen3-4b-1", 750_000, 8, 23.0
 ARGS = ("init", "steps", "gpu", "gpus", "max_hours", "data", "extra")      # of launch, and in this order of keeper after the run's name
 MORE = ("--allow-more-steps", "--allow-resume-changes")      # what train.py wants for a resume with a larger --steps
+# What the 4B rehearsal of 27 December settled (V2.md, section 6b). The next step's batches and video latents are made while a step runs, and as many LM
+# layers keep their activations as the card has room for: about 5% faster, with the same peak memory. No validation at step 0: 11 minutes of 8 GPUs.
+FASTER = ("--device-prefetch", "1", "--wan-prefetch", "1", "--lm-checkpoint-skip", "auto", "--val-at-start", "0")
 OURS = ("--steps", "--gpus", "--init", "--run-id", "--out", "--page-out", "--max-hours")      # train.py flags that the launcher sets and goes by
 DAY = 24 * 3600                                  # Modal's limit for one call
 SHM, SHM_LEFT = "/dev/shm", 150 << 30            # memory as a disk, and what of it stays free for the data workers
@@ -72,13 +77,15 @@ image_b200 = Gt.make_image("https://download.pytorch.org/whl/cu130")
 
 # ---------- the command ----------
 def train_cmd(run_id: str, init: str, steps: int, gpus: int, max_hours: float, extra: str = "") -> list[str]:
-    """The launch command (V2.md, section 6b), with everything it writes on the volume and an end before Modal's."""
+    """The launch command (V2.md, section 6b), with everything it writes on the volume and an end before Modal's.
+    --extra comes after our flags, so it can turn one off. Not in it: --async-save, which has only run on a CPU."""
     out = f"{HOME}/{run_id}"
     return [Gt.VENV, Gt.TRAIN, "--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--gpus", str(gpus), "--batch", "256", "--micro-batch", "32",
             "--steps", str(steps), "--run-id", run_id, "--init", init if init == "none" else f"{Pf.RUNS}/{init}", "--data-root", Gt.ROOT,
             "--v2-data", "v2_frames:source", "--wrist", "1", "--fast-dir", Pf.FAST,
             "--reasoning-parquet", f"{Gt.ROOT}/derived/reason/label-off/reasoning.parquet",
             "--eval-ema-device", "model", "--val-every", "5000", "--ckpt-every-min", "60", "--keep-ckpts", "2", "--source-losses", "50",
+            *FASTER, *(("--parallel-val", "1") if gpus > 1 else ()),      # train.py refuses that one on a single GPU
             *extra.split(), "--out", out, "--page-out", f"{out}/page", "--no-publish", "--max-hours", f"{max_hours:.2f}"]
 
 
@@ -170,7 +177,7 @@ def guarded(*a) -> dict:
 def attempt(run_id: str, init: str, steps: int, gpus: int, max_hours: float, data: str, extra: str) -> dict:
     t0, out = time.time(), Path(HOME) / run_id
     halt = lambda: table.get(f"{run_id} halt", False)
-    lock = K.Lock(table, run_id, modal.current_function_call_id())
+    lock = K.Lock(table, run_id, modal.current_function_call_id(), ended=ended)
     if not lock.acquire():
         K.say("not this one: " + lock.why)
         return dict(busy=lock.why, holder=(lock.last()[1] or {}).get("call"))
@@ -248,12 +255,27 @@ def wait(call: str, seconds: float = 60.0) -> dict | None:
         return dict(error=f"{type(x).__name__}: {str(x)[-1500:]}")
 
 
+# What Modal raises for a call that is over without a result (modal 1.7.0; RemoteError with no text after `modal app stop`, 27 December).
+OVER = {"FunctionTimeoutError", "OutputExpiredError", "RemoteError", "InternalFailure"}
+
+
+def ended(call: str) -> bool:
+    """Whether Modal says that this call is over: it gave something back, failed, or was cancelled. No while it runs or waits for a machine (a
+    preempted call does, it starts again), and no for any answer that does not say so: a network fault, a missing right, an unknown id. The lock's
+    time rule decides then."""
+    try:
+        modal.FunctionCall.from_id(call).get(timeout=0)
+        return True
+    except Exception as x:                         # noqa: BLE001
+        return bool(OVER & {c.__name__ for c in type(x).__mro__})
+
+
 @app.function(image=image, volumes=vols, cpu=0.25, memory=1024, timeout=DAY, retries=3, single_use_containers=True)
 def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: float, data: str, extra: str, most: int = 0) -> dict:
     t0, out, args = time.time(), Path(HOME) / run_id, (run_id, init, steps, gpu, gpus, max_hours, data, extra, most)
     key = lambda what: f"{run_id} {what}"
     ask = lambda f, *x: K.patient(f, *x, until=t0 + 23.8 * 3600)      # Modal starts a keeper again only three times
-    lock = K.Lock(table, f"{run_id} keeper", modal.current_function_call_id())
+    lock = K.Lock(table, f"{run_id} keeper", modal.current_function_call_id(), ended=ended)
     if not ask(lock.acquire):
         K.say("refused: " + lock.why)
         return dict(done=False, why=lock.why)
@@ -271,7 +293,7 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
         f = (train_b200 if gpu.startswith("B200") else train_remote).with_options(gpu=f"{gpu}:{gpus}")
         r = K.respawn(lambda: f.spawn(run_id, init, steps, gpus, max_hours, data, extra).object_id, wait, fresh(K.finished, steps), fresh(K.saved),
                       call=ask(table.get, key("call")), note=lambda c: table.put(key("call"), c), halt=lambda: table.get(key("halt"), False),
-                      holder=K.Lock(table, run_id, None).holder, tally=ask(table.get, key("tally")), keep=lambda t: table.put(key("tally"), t),
+                      holder=K.Lock(table, run_id, None, ended=ended).holder, tally=ask(table.get, key("tally")), keep=lambda t: table.put(key("tally"), t),
                       most=most or most_attempts(steps, max_hours), until=t0 + 23.5 * 3600)
     finally:
         ask(lock.release)
@@ -299,8 +321,9 @@ def launch(init: str = "", run_id: str = RUN_ID, steps: int = STEPS, gpu: str = 
         raise SystemExit("--max-attempts: the most attempts of this launch, or 0 to go by --steps and --max-hours")
     if bad_extra(extra):
         raise SystemExit("; ".join(bad_extra(extra)))
-    e = K.Lock(table, f"{run_id} keeper", None).last()[1]
-    if K.Lock(table, run_id, None).alive(e):
+    lock = K.Lock(table, f"{run_id} keeper", None, ended=ended)
+    e = lock.last()[1]
+    if lock.alive(e):
         raise SystemExit(f"{run_id} has a keeper already ({e['call']}). To change something: halt, wait for the save, launch again")
     now = dict(zip(ARGS, (init, steps, gpu, gpus, max_hours, data, extra)))
     was = table.get(f"{run_id} args")
@@ -333,7 +356,7 @@ def status(run_id: str = RUN_ID):
     if Gt.lost(os.environ):
         print(f"WARNING {Gt.lost(os.environ)}: set in this shell alone. The run does not have it, and launch stops until it is unset or in LOADER")
     for name in (f"{run_id} keeper", run_id):
-        lock = K.Lock(table, name, None)
+        lock = K.Lock(table, name, None, ended=ended)
         n, e = lock.last()
         print(f"{name}: " + ("never started" if e is None else f"number {n} ({e['call']}), " + (
             f"alive, last sign of life {time.time() - e['beat']:.0f} s ago" if lock.alive(e) else "ended" if e["done"] else "dead")))
