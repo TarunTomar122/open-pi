@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T11:28:00Z",
+  "updated": "2026-12-28T17:09:00Z",
   "current": 6,
-  "next": "Stage 5 practice finished after 4 rounds, and the results are under review. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. Two smaller checks and a systems check on 8 H100s are still running. The main run waits for our final go.",
+  "next": "Stage 5 practice finished after 4 rounds, and the results are under review. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -529,7 +529,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. Two smaller checks and a systems check on 8 H100s are still running. The main run waits for our final go.",
+    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
     "open": "4",
     "lanes": [
       {
@@ -894,7 +894,7 @@
             },
             "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the dress rehearsal of the 4B model is finished, and the main run waits for our final go. The rehearsal ran 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare. Two things are not good yet at this early point: the model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. We will watch both in the main run. Before launch, we make checkpoint saves and the start-up check faster. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before). The loss weights and speed settings are now chosen: image-text every 4th step with weight 0.4, and 4 noise draws per action sample"
+            "status_note": "the dress rehearsal of the 4B model is finished, and the main run waits for our final go. The rehearsal ran 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare. Two things are not good yet at this early point: the model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. We will watch both in the main run. Checkpoint saves now take about 40 seconds instead of about 3 minutes. Before launch, we also make the start-up check faster. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before). The loss weights and speed settings are now chosen: image-text every 4th step with weight 0.4, and 4 noise draws per action sample"
           },
           {
             "k": "ev",
@@ -1358,24 +1358,24 @@
         "name": "Check B: reasoning weight",
         "status": "now",
         "progress": 0,
-        "note": "still running. It tests how strongly reasoning should count in training"
+        "note": "It tests how strongly reasoning should count in training. It is delayed, and we expect the result on the night of 28 December"
       },
       {
         "name": "Check C: turn boost",
         "status": "now",
         "progress": 0,
-        "note": "still running. It tests giving wrist turns more weight in training"
+        "note": "It tests giving wrist turns more weight in training. It is delayed, and we expect the result on the night of 28 December"
       },
       {
         "name": "8 x H100 systems check (step stalls and speed flags)",
-        "status": "now",
-        "progress": 0,
-        "note": "running now. It looks for training steps that stall, and tests the settings that make training faster"
+        "status": "done",
+        "progress": 1.0,
+        "note": "we found and fixed the causes of the 2 to 14 s step stalls. The launch now also compiles the image encoder (about 2% faster a step) and saves checkpoints in the background (about 40 s instead of about 3 min a save). We pushed the code on 28 December"
       },
       {
         "name": "Fixes from the dress rehearsal",
         "status": "next",
-        "note": "faster checkpoint saves and a faster start-up check, before the main run starts"
+        "note": "faster checkpoint saves are done, in the systems check above. A faster start-up check is still to do before the main run starts"
       },
       {
         "name": "Fixes from four data audits",
