@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   var LAYOUTS = {
-    base: {
+    base: {      // the pilot (v1), Qwen3-1.7B; the main run (v2) is in PLAN below
       w: 784, h: 392, wall: 499,
       boxes: [
         { id: "vit", x: 150, y: 24, w: 138, h: 40, t: "ViT head", s: "training only", dash: 1 },
@@ -51,6 +51,7 @@
     L.arrows.forEach(function (a) {
       var A = by[a[0]], B = by[a[1]], x1, y1, x2, y2;
       if (a[2] === "v") { x1 = A.x + A.w / 2; y1 = A.y + A.h; x2 = B.x + B.w / 2; y2 = B.y - 2; }
+      else if (a[2] === "h") { x1 = A.x + A.w; x2 = B.x - 2; y1 = y2 = B.y + B.h / 2; }
       else if (a[2] === "u") { x1 = A.x + A.w / 2; y1 = A.y; x2 = B.x + B.w / 2; y2 = B.y + B.h + 2; }
       else { x1 = A.x + A.w; y1 = A.y + A.h / 2; x2 = B.x - 2; y2 = Math.max(B.y + 12, Math.min(B.y + B.h - 12, y1)); }
       var path = a[2] === "v" || a[2] === "u" ? "M" + x1 + " " + y1 + " V" + y2 : "M" + x1 + " " + y1 + " C" + (x1 + x2) / 2 + " " + y1 + ", " + (x1 + x2) / 2 + " " + y2 + ", " + x2 + " " + y2;
@@ -105,20 +106,21 @@
       { id: "past", at: "v2", x: 8, y: 52, w: 118, h: 46, t: "Past frames", s: "5 earlier, 1 s apart", input: 1 },
       { id: "cam", at: "2a", x: 8, y: 122, w: 118, h: 46, t: "Camera", s: { "2a": "256 × 256", v2: "several robots" }, input: 1 },
       { id: "vision", at: "2a", x: 150, y: 120, w: 140, h: 50, t: "SigLIP 2", s: { "2a": "about 303M, frozen", "2b": "about 303M, learns" } },
-      { id: "projector", at: "2a", x: 150, y: 192, w: 140, h: 46, t: "Projector", s: "about 25M" },
+      { id: "projector", at: "2a", x: 150, y: 192, w: 140, h: 46, t: "Projector", s: { "2a": "about 25M", v2: "about 9M" } },
       { id: "instr", at: "2a", x: 8, y: 262, w: 118, h: 46, t: "Instruction", s: { "2a": "or a question", "2b": "words" }, input: 1 },
       { id: "state", at: "2b", x: 8, y: 330, w: 118, h: 46, t: "Arm state", s: { "2b": "7 numbers", v2: "any robot, up to 32" }, input: 1 },
-      { id: "lm", at: "2a", x: 320, y: 74, w: 150, h: 300, t: "Language model", s: "about 1.72B", s2: "Qwen3-1.7B-Base" },
+      { id: "lm", at: "2a", x: 320, y: 74, w: 150, h: 300, t: "Language model", s: { "2a": "about 1.72B", v2: "about 4.0B" }, s2: { "2a": "Qwen3-1.7B-Base", v2: "Qwen3-4B-Base" } },
       { id: "fast", at: "2b", x: 320, y: 392, w: 150, h: 42, t: "FAST head", s: "training only", dash: 1 },
-      { id: "expert", at: "2b", x: 530, y: 74, w: 150, h: 150, t: "Action expert", s: "about 0.45B" },
+      { id: "expert", at: "2b", x: 530, y: 74, w: 150, h: 150, t: "Action expert", s: { "2b": "about 0.45B", v2: "about 0.82B" } },
       { id: "out", at: "2b", x: 704, y: 124, w: 86, h: 52, t: "8 moves", s: "out", input: 1 },
       { id: "practice", at: "ro", x: 704, y: 214, w: 86, h: 66, t: "Practice", s: "simulator", s2: "wins, fails", input: 1 },
-      { id: "video", at: "3", x: 530, y: 244, w: 150, h: 46, t: "Future frames", s: "+1 s and +2 s, training" , dash: 1 },
-      { id: "value", at: "v2", x: 530, y: 310, w: 150, h: 50, t: "Value model", s: "is it going well?" }
+      { id: "video", at: "3", x: 530, y: 244, w: 150, h: 46, t: "Future frames", s: { "3": "+1 s and +2 s, training", v2: "+0.8 s and +1.6 s, training" }, dash: 1 },
+      { id: "value", at: "v2", x: 530, y: 310, w: 150, h: 64, t: "Value expert", s: "about 0.20B, training", s2: "is it going well?", dash: 1 }
     ],
     kv: [112, 140, 168, 196],
     arrows: [["past", "vision"], ["cam", "vision"], ["vision", "vit", "u", 1], ["vision", "projector", "v"], ["projector", "lm"], ["instr", "lm"], ["state", "lm"],
-             ["lm", "words", "u"], ["lm", "fast", "v", 1], ["expert", "out"], ["out", "practice", "v"], ["expert", "video", "v", 1]]
+             ["lm", "words", "u"], ["lm", "fast", "v", 1], ["expert", "out"], ["out", "practice", "v"], ["expert", "video", "v", 1],
+             ["lm", "value", "h", 1]]
   };
   function pick(v, blk) {     // a value, or per-block values that hold from their block on
     if (typeof v !== "object" || v === null) return v;
@@ -131,7 +133,7 @@
     if (upto < 0) upto = ORDER.length - 1;
     var boxes = PLAN.boxes.filter(function (b) { return ORDER.indexOf(b.at) <= upto; }).map(function (b) {
       var c = {}; for (var k in b) c[k] = b[k];
-      c.s = pick(b.s, blk); c.isNew = B.neu.indexOf(b.id) >= 0; return c;
+      c.s = pick(b.s, blk); c.s2 = pick(b.s2, blk); c.isNew = B.neu.indexOf(b.id) >= 0; return c;
     });
     var ids = boxes.map(function (b) { return b.id; });
     var L = { w: PLAN.w, h: PLAN.h, boxes: boxes, wall: ids.indexOf("expert") >= 0 ? PLAN.wall : null,
