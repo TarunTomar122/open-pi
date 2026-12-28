@@ -764,6 +764,9 @@ def v2_example(p: B.Prompter, raw: dict, s: dict, rng=None, mode=None, keep_past
         if len(p.ids(f"<subtask>{r['subtask'].strip().lower()}</subtask>\n")) > CAPS["subtask"]:
             r, mode = None, "none"            # never train a text cut short
     mem, pieces = reason_pieces(r, mode, rng, s.get("corrupt_memory", 0.0) if rng is not None else 0.0)
+    if any(written and len(p.ids(text)) > cap for text, written, cap in pieces):
+        # the same rule for every field the model writes: add() would cut it, its closing tag too, and train the rest
+        mode, mem, pieces = "none", None, []
 
     def add(text, loss, cap):
         toks = p.ids(text)[:cap]
@@ -1940,23 +1943,30 @@ def value_loss(b, vl, ql, ev, weight=None, neg=None):
     scale), when that sample is the next one in the batch; otherwise (and at an episode end within
     one TD step) the scaled return to go
     as a two-hot point mass. Cross-entropy, summed over the samples with value data, each times its
-    weight (OutcomeBalance) when weights are given."""
+    weight (OutcomeBalance) when weights are given. For the log alone, with the same weights and without the negatives:
+    value_direct_sum and value_direct_n over the samples whose target is their return, value_boot_sum and value_boot_n over
+    those whose target is the slow copy's. A flat guess of both heads scores 2 ln 201 = 10.6."""
     has = b["v_has"].to(vl.device).float()
     if weight is not None:
         has = has * V.up(torch.as_tensor(weight, dtype=torch.float32), vl.device)
     tgt = two_hot(b["v_return"].to(vl.device))
     nxt = V.on_cpu(b)["v_next"].cpu()
+    boot = torch.zeros_like(has)       # 1: the target comes from the slow copy
     if ev is not None and bool((nxt >= 0).any()):
         i = (nxt >= 0).nonzero().squeeze(1)
         i, j = V.up(i, vl.device), V.up(nxt[i], vl.device)
         tgt[i] = project(ev[j].softmax(-1), b["v_reward"].to(vl.device)[i])
+        boot[i] = 1.0
     ce = lambda lg: -(tgt * lg.float().log_softmax(-1)).sum(-1)
     if "rows" in b:                    # by source, without the outcome weights: the plain loss of each sample
         with torch.no_grad():
             on = b["v_has"].to(vl.device).float()
             V.keep_rows(b, "value", (ce(vl) + ce(ql)) * on, on)
-    out = dict(value_sum=((ce(vl) + ce(ql)) * has).sum(), value_n=V.number(has.sum(), b),
-               td_share=V.number((V.up((nxt >= 0).float(), vl.device) * has).sum() / has.sum().clamp(min=1.0), b))
+    each = (ce(vl) + ce(ql)) * has
+    out = dict(value_sum=each.sum(), value_n=V.number(has.sum(), b),
+               td_share=V.number((V.up((nxt >= 0).float(), vl.device) * has).sum() / has.sum().clamp(min=1.0), b),
+               value_direct_sum=V.number((each.detach() * (1 - boot)).sum(), b), value_direct_n=V.number((has * (1 - boot)).sum(), b),
+               value_boot_sum=V.number((each.detach() * boot).sum(), b), value_boot_n=V.number((has * boot).sum(), b))
     if neg is not None and "q" in neg and len(neg["idx"]):
         # perturbed-action negatives: Q only, towards the return the state would have had the episode
         # failed (v_fail_return), as a point mass: no TD target (the perturbed chunk has no next state). They do not
@@ -3133,17 +3143,76 @@ def source_report(vla, loader, device, amp, steps=10, share=None) -> tuple[dict,
 
 
 ACC_WITHIN = (0.05, 0.1, 0.2, 0.3, 0.5)      # train.ACC_THRESHOLDS
+TURN_DEG = 45.0                              # a large wrist turn in the validation (fixed_val.py's set "turn")
+
+
+def chunk_errors(pred, b) -> dict:
+    """The squared error of a batch's sampled chunks [B, chunk, D] and of standing still, by sample: {name: [B]}, sums over the
+    valid steps. Standing still is no movement of the arm (0: true of every source whose actions are deltas or relative targets
+    at the symmetric scale, as in run v2) with each gripper held at the chunk's first value; an all-zero chunk would mean
+    a closed gripper. mse and still: the mean over the robot's own numbers; arm_* and grip_*: over its arm's numbers and its
+    grippers (GRIP_SLOTS) alone. n: the steps; grip_n: those of robots with a gripper (tracked hands have none)."""
+    true, m = b["actions"].float(), b["action_mask"].float()
+    dm = b.get("action_dim_mask")
+    dm = torch.ones(true.shape[0], true.shape[-1], device=true.device) if dm is None else dm.to(true.device).float()
+    slot = torch.zeros(true.shape[-1], device=true.device)
+    slot[[k for k in GRIP_SLOTS if k < true.shape[-1]]] = 1.0
+    grip, arm = dm * slot, dm * (1 - slot)
+    still = true[:, :1] * grip[:, None]
+    part = lambda err, of: ((err * of[:, None]).sum(-1) / of.sum(-1).clamp(min=1)[:, None] * m).sum(1)
+    err, base = (pred - true) ** 2, (still - true) ** 2
+    return dict(mse=(V.dim_mean(err, b) * m).sum(1), still=(V.dim_mean(base, b) * m).sum(1), n=m.sum(1),
+                arm_mse=part(err, arm), arm_still=part(base, arm), grip_mse=part(err, grip), grip_still=part(base, grip),
+                grip_n=m.sum(1) * (grip.sum(-1) > 0))
+
+
+ERROR_SUMS = ("mse", "still", "n", "arm_mse", "arm_still", "grip_mse", "grip_still", "grip_n")
+TURN_SUMS = ("turn_n", "turn_rec", "turn_pred", "turn_share")
+
+
+def error_means(t) -> dict:
+    """chunk_errors' sums as the logged means, None where nothing was measured."""
+    r5 = lambda a, n: round(a / n, 5) if n else None
+    return dict(chunk_mse=r5(t["mse"], t["n"]), still_mse=r5(t["still"], t["n"]), chunk_rel=r5(t["mse"], t["still"]),
+                arm_mse=r5(t["arm_mse"], t["n"]), arm_still_mse=r5(t["arm_still"], t["n"]),
+                gripper_mse=r5(t["grip_mse"], t["grip_n"]), gripper_still_mse=r5(t["grip_still"], t["grip_n"]))
+
+
+def turn_rows(turns, pred, b, deg=TURN_DEG) -> dict:
+    """The wrist turns of a batch's sampled chunks, by sample: {name of TURN_SUMS: [B]}. turns (v2_frames.V2Mix.chunk_turns):
+    (sample index, its valid steps of the chunk) -> (the recorded chunk's largest turn, the sampled one's, both in degrees, and
+    the signed share of the recorded one that the sampled chunk makes), or None where there is no wrist to measure."""
+    out = {k: [0.0] * len(pred) for k in TURN_SUMS}
+    x = pred.float().cpu().numpy()
+    for j, (i, n) in enumerate(zip(b["index"].tolist(), b["action_mask"].sum(1).tolist())):
+        got = turns(i, x[j, :int(n)]) if n else None
+        if got is not None:
+            rec, made, share = got
+            out["turn_n"][j], out["turn_rec"][j], out["turn_pred"][j] = 1.0, float(rec > deg), float(made > deg)
+            out["turn_share"][j] = float(share) if rec > deg else 0.0
+    return out
+
+
+def turn_means(t) -> dict:
+    """turn_rows' sums as the logged numbers: turn_rate, the share of the frames whose sampled chunk turns the wrist more than
+    TURN_DEG, beside the recorded chunks' (turn_rate_recorded); turn_share_done, how much of the recorded turn the sampled chunk
+    makes, signed (1: all of it, 0: none, below 0: the other way), the mean over the turn_frames whose recorded chunk turns that far."""
+    if not t["turn_n"]:
+        return {}
+    return dict(turn_rate=round(t["turn_pred"] / t["turn_n"], 5), turn_rate_recorded=round(t["turn_rec"] / t["turn_n"], 5),
+                turn_frames=int(t["turn_rec"]), **({"turn_share_done": round(t["turn_share"] / t["turn_rec"], 5)} if t["turn_rec"] else {}))
 
 
 @torch.no_grad()
 def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copycat=True, view_raws=None,
-             source_loader=None, value_only=False, one_lm_pass=False, share=None):
+             source_loader=None, value_only=False, one_lm_pass=False, share=None, turns=None):
     """Held-out v2 terms with q = 0 and fixed draws: flow, FAST, reasoning text, value; the sampled
-    chunk's error (valid steps and numbers, the model's units) against always predicting zero; the
+    chunk's error (valid steps and numbers, the model's units) against standing still, in all and for the arm and the gripper apart (chunk_errors); the
     value checks of architecture.md, section 9.7; and (with history) the copycat check. per_source:
     the same flow, FAST, chunk error and value split by the samples' source (the v2 loader's source
     name, else the robot tag), with its sample count; its flow uses its own noise draws. chunk_rel is
-    chunk_mse over zero_action_mse (1: no better than not moving). per_robot: the same by robot tag. With the
+    chunk_mse over still_mse (1: no better than standing still). per_robot: the same by robot tag. turns (V2Mix.chunk_turns):
+    also how far the sampled chunks turn the wrist (turn_means), in all and in both splits. With the
     wrist camera on (s["wrist"]): views, view_report() on view_raws (default raws): the wrist view on,
     off and swapped, and the instruction swapped. Both take the samples whose actions show the task done (shown_right) and leave
     the rest out. action_accuracy: the share of the valid steps with every number of the robot within t of the truth, for each t
@@ -3159,7 +3228,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
     vla.eval()
     raws, view_raws = [r for r in raws if shown_right(r)], None if view_raws is None else [r for r in view_raws if shown_right(r)]
     acc = dict(flow=0.0, flow_n=0.0, fast=0.0, fast_n=0, reason=0.0, reason_n=0, reason_ok=0, value=0.0, value_n=0.0,
-               mse=0.0, base=0.0, n=0.0, **{f"within {t}": 0.0 for t in ACC_WITHIN})
+               **dict.fromkeys(ERROR_SUMS + TURN_SUMS, 0.0), **{f"within {t}": 0.0 for t in ACC_WITHIN})
     per: dict[tuple, dict] = {}                     # (source, robot tag) -> sums
     vs, fr, ln, ok, hz, dm, ky, ep = lists = [], [], [], [], [], [], [], []
 
@@ -3197,20 +3266,19 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
             ps = _per_source_terms(vla, b, h, ctx, 20_000 + bi)
         m = b["action_mask"].float()
         true = b["actions"].float()
+        rows = {k: x.tolist() for k, x in chunk_errors(pred, b).items()}
+        rows.update(turn_rows(turns, pred, b) if turns is not None else {})
         got["acc"].update(flow=float(o["flow_sum"]), flow_n=o["flow_n"], fast=float(o["fast_sum"]), fast_n=o["fast_n"],
                           reason=float(o["reason_sum"]), reason_n=o["reason_n"], reason_ok=o["reason_correct"],
-                          mse=float((V.dim_mean((pred - true) ** 2, b) * m).sum()), base=float((V.dim_mean(true ** 2, b) * m).sum()),
-                          n=float(m.sum()))
+                          **{k: sum(x) for k, x in rows.items()})
         far = (pred - true).abs() * (b["action_dim_mask"][:, None] if b.get("action_dim_mask") is not None else 1)
         got["acc"].update({f"within {t}": float(((far < t).all(-1) * m).sum()) for t in ACC_WITHIN})
-        rows = dict(mse=(V.dim_mean((pred - true) ** 2, b) * m).sum(1), base=(V.dim_mean(true ** 2, b) * m).sum(1),
-                    n=m.sum(1), fast=ps[0], fast_n=ps[1], flow=ps[2], flow_n=ps[3])
-        rows = {k: x.tolist() for k, x in rows.items()}
+        rows.update({k: x.tolist() for k, x in zip(("fast", "fast_n", "flow", "flow_n"), ps)})
         got["per"] += [(nm, dict(samples=1, **{k: x[j] for k, x in rows.items()})) for j, nm in enumerate(names)]
         return got
     for got in share.map(measure, loader):
         for nm in got["names"]:
-            per.setdefault(nm, {k: 0.0 for k in ("samples", "flow", "flow_n", "fast", "fast_n", "mse", "base", "n",
+            per.setdefault(nm, {k: 0.0 for k in ("samples", "flow", "flow_n", "fast", "fast_n", *ERROR_SUMS, *TURN_SUMS,
                                                  "value", "value_n")})
         for k, x in got["acc"].items():
             acc[k] += x
@@ -3220,7 +3288,8 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
         for whole, x in zip(lists, got["lists"]):
             whole += x
     out = dict(flow=acc["flow"] / max(acc["flow_n"], 1), fast=acc["fast"] / max(acc["fast_n"], 1),
-               chunk_mse=acc["mse"] / max(acc["n"], 1), zero_action_mse=acc["base"] / max(acc["n"], 1))
+               chunk_mse=acc["mse"] / max(acc["n"], 1), still_mse=acc["still"] / max(acc["n"], 1),
+               **{k: v for k, v in error_means(acc).items() if v is not None and k not in ("chunk_mse", "still_mse", "chunk_rel")}, **turn_means(acc))
     if acc["n"]:
         out["action_accuracy"] = {str(t): round(acc[f"within {t}"] / acc["n"], 4) for t in ACC_WITHIN}
     r5 = lambda a, n: round(a / n, 5) if n else None
@@ -3231,8 +3300,7 @@ def validate(vla, s, loader, raws, prompter, device, amp, sample_steps=10, copyc
             for k, x in p.items():
                 t[k] += x
         return {nm: dict(samples=int(p["samples"]), flow=r5(p["flow"], p["flow_n"]), fast=r5(p["fast"], p["fast_n"]),
-                         chunk_mse=r5(p["mse"], p["n"]), zero_action_mse=r5(p["base"], p["n"]),
-                         chunk_rel=r5(p["mse"], p["base"]), value=r5(p["value"], p["value_n"]))
+                         **error_means(p), **turn_means(p), value=r5(p["value"], p["value_n"]))
                 for nm, p in sorted(tot.items())}
     out["per_source"], out["per_robot"] = split(0), split(1)
     if source_loader is not None:

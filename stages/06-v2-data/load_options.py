@@ -36,6 +36,10 @@ LoadOptions() itself, without from_env, has everything off.
                                 instead, from the episodes the run trains on. range (each set's p01 ... p99) is refused: "do
                                 not move" was not 0, and it did worse on people the run had not seen. Both variables are
                                 saved in the checkpoint and in the FAST tokenizer's record: a change needs a refit
+  OPI_V2_HIDE_STITCHED_WRISTS=1 (default off; train.py --hide-stitched-wrists is the same) a row of a two-arm store whose two wrist
+                                views are still in one old stitched picture has no wrist view at all, instead of its two halves
+                                stretched to twice their width. Rows with a true pair keep both views, and train.py's check
+                                (v2_frames.check_stitched) has nothing left to refuse
   OPI_V2_STATE_DROPOUT=p        in training draws, the state is zeroed (and its mask cleared) with
                                 probability p; "so100_v1=0.2,so100_v2=0.2" sets it per source
   OPI_V2_IDLE=1                 (default on) every robot source, wins and failures alike: leave out samples whose chunk is near still
@@ -169,6 +173,7 @@ class LoadOptions:
     task_temp: dict = field(default_factory=dict)     # {source or "*": power of a task's rows}; {} = every row alike
     task_max_ratio: float = 3.0           # with task_temp: the most a row is drawn, against its source's average
     row_passes: float = 10.0              # what those two may take a row to over the launch run; 0 = no limit
+    hide_stitched_wrists: bool = False    # no wrist view from an old picture of both wrists
 
     @classmethod
     def from_env(cls) -> "LoadOptions":
@@ -217,7 +222,8 @@ class LoadOptions:
                    state_dropout=per_source(e("OPI_V2_STATE_DROPOUT")), idle=idle_v,
                    video_seconds=_floats(e("OPI_V2_VIDEO_SECONDS") or "0.8,1.6"), video_past_end=past_end,
                    future_images=_on("OPI_V2_FUTURE_IMAGES"), so100_sets=_path("OPI_V2_SO100_SETS", "ivy"),
-                   unlabelled=unlabelled, agibot_static_weight=static, task_temp=temp, task_max_ratio=ratio, row_passes=passes)
+                   unlabelled=unlabelled, agibot_static_weight=static, task_temp=temp, task_max_ratio=ratio, row_passes=passes,
+                   hide_stitched_wrists=_on("OPI_V2_HIDE_STITCHED_WRISTS"))
 
     def draw_options(self) -> dict[str, str]:
         """The options behind the draw weights as variables, for the checkpoint (V2Mix.contents)."""
@@ -256,8 +262,9 @@ class LoadOptions:
 
     def record(self) -> dict:
         """The options as plain values, for a resume (train.settle_mix). A file or folder counts as on or off alone, so a copy on
-        another disk is the same run; what it does to the rows is in the mix's own hash."""
-        out = {k: getattr(self, k) for k in self.__dataclass_fields__}
+        another disk is the same run; what it does to the rows is in the mix's own hash. hide_stitched_wrists stands there only
+        when it is on, so a checkpoint from before it goes on as it is."""
+        out = {k: getattr(self, k) for k in self.__dataclass_fields__ if k != "hide_stitched_wrists" or self.hide_stitched_wrists}
         return dict(out, **{k: bool(out[k]) for k in ("calib", "filter_dir", "so100_sets")}, filter_ignore=sorted(self.filter_ignore),
                     video_seconds=[float(x) for x in self.video_seconds], state_dropout=dict(sorted(self.state_dropout.items())))
 

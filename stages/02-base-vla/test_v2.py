@@ -40,7 +40,8 @@ Tests:
   reasoning       the loss falls on the written fields only (task, motion, context roles; full, subtask
                   and no-text modes); the dropout split; the action expert reads the text and not the
                   FAST tokens; earlier LM positions do not see later text; the text loss never reaches
-                  the action expert; memory corruption; act() with reasoning off, subtask and on
+                  the action expert; memory corruption; act() with reasoning off, subtask and on; a sample with a
+                  written field over its cap trains without text
   value           leaks (V ignores reasoning, FAST, actions and q; Q ignores reasoning and q, reads
                   the actions); insulation (the value loss reaches the value expert only); with q = 0 the
                   value weights change no policy output; the TD projection; the advantage buffer; the
@@ -61,6 +62,8 @@ Tests:
                   negatives (reproducible, a minimum change, Q only, toward the failure return);
                   FrameSkip's sampler (the same pairs before the warm-up, kept frames after, resumable)
                   and train.py --frame-importance on Bridge, stopped and resumed
+  audit, 28 Dec   the value loss by where its target comes from; the chunk error against standing still, the gripper held,
+                  arm and gripper apart; how much of a recorded wrist turn a chunk makes
   v1's bugs       (25 Dec) a pose beyond p01 ... p99 is clipped at 5, not 1, in training and serving; weight decay on the
                   weight matrices only; --turn-boost draws chunks with a large wrist turn more often
   latent stats    per-source Wan latent statistics (--latent-stats per_source): the map, the script, the
@@ -345,6 +348,27 @@ def test_reasoning_layout():
              for d in range(2000)]
     share = {k: round(modes.count(k) / len(modes), 3) for k in ("full", "subtask", "none")}
     assert abs(share["full"] - 0.5) < 0.04 and abs(share["subtask"] - 0.25) < 0.04, share
+    # never a text cut short: a field the model writes that is over its cap leaves the whole sample without text
+    long_ = "the red cup is still on the left of the sink " * 60
+    plain = W.v2_example(p, dict(raw, reason=None), S_ALL, None)
+    assert all(len(p.ids(long_)) > c for c in W.CAPS.values())
+    for r, field in ((r_task, "think"), (r_task, "subtask"), (r_task, "memory_out"), (r_task, "motion"), (r_motion, "motion")):
+        for rng in (None, np.random.default_rng((1, 0))):
+            ex = W.v2_example(p, dict(raw, reason=dict(r, **{field: long_})), S_ALL, rng, mode="full", keep_past=np.ones(5, bool))
+            assert ex["reason_mode"] == "none" and all(ex[k] == plain[k] for k in ("ids", "kind", "reason_tgt", "fast_code", "fast_tgt")), (field, ex["reason_mode"])
+    ex = W.v2_example(p, dict(raw, reason=dict(r_task, subtask=long_)), S_ALL, None, mode="subtask")
+    assert ex["reason_mode"] == "none" and ex["ids"] == plain["ids"]
+    # what it only reads does not count: the subtask alone fits beside a long thought, and a context text is no target
+    ex = W.v2_example(p, dict(raw, reason=dict(r_task, think=long_)), S_ALL, None, mode="subtask")
+    assert ex["reason_mode"] == "subtask" and max(ex["reason_tgt"]) >= 0
+    ex = W.v2_example(p, dict(raw, reason=dict(r_ctx, latest_subtask=long_)), S_ALL, None, mode="full")
+    assert ex["reason_mode"] == "full" and max(ex["reason_tgt"]) < 0
+    # exactly at the cap it stays, whole
+    n = next(n for n in range(1, 400) if len(p.ids(f"<think>{'a ' * n}b</think>\n")) == W.CAPS["think"])
+    for more, mode in ((0, "full"), (4, "none")):
+        ex = W.v2_example(p, dict(raw, reason=dict(r_task, think="a " * (n + more) + "b")), S_ALL, None, mode="full")
+        text = p.tok.decode([t for t in ex["reason_tgt"] if t >= 0])
+        assert ex["reason_mode"] == mode and ("b</think>\n" in text) == (mode == "full"), (more, ex["reason_mode"])
     # memory corruption changes the input memory, never the target
     mem = r_task["memory_out"]
     rng = np.random.default_rng(3)
@@ -491,6 +515,36 @@ def test_value_math():
                             [1, 1, 1, 1, 0])
     assert d["rank_corr_time_to_go"] > 0.9 and d["auroc_mid"] == 1.0
     return d
+
+
+def test_value_loss_parts():
+    """The value loss for the log by where its target comes from (the return, or the slow copy): the two parts and the
+    negatives' term add up to value_sum, each part is the same loss on its samples alone, and neither has a gradient or changes one."""
+    import train as T
+    b = dict(v_has=torch.tensor([True, True, True, False]), v_return=torch.tensor([-0.5, -0.4, -0.2, 0.0]), v_next=torch.tensor([1, -1, -1, -1]),
+             v_reward=torch.full((4,), -0.016), v_fail_return=torch.full((4,), -1.0))
+    g = torch.Generator().manual_seed(0)
+    vl, ql, ev, qn = (torch.randn(4, W.N_BINS, generator=g) for _ in range(4))
+    w = torch.tensor([0.5, 2.0, 1.0, 1.0])
+    o = W.value_loss(b, vl.requires_grad_(), ql, ev, w)
+    ce = lambda t, lg: -(t * lg.detach().log_softmax(-1)).sum(-1)
+    ret = W.two_hot(b["v_return"])
+    direct = [float(ce(ret, vl)[i] + ce(ret, ql)[i]) * float(w[i]) for i in (1, 2)]
+    tgt = W.project(ev[1:2].softmax(-1), b["v_reward"][:1])
+    boot = float(ce(tgt, vl[:1]) + ce(tgt, ql[:1])) * 0.5
+    assert abs(o["value_direct_sum"] - sum(direct)) < 1e-4 and abs(o["value_boot_sum"] - boot) < 1e-4, o
+    assert (o["value_direct_n"], o["value_boot_n"], o["value_n"]) == (3.0, 0.5, 3.5) and abs(o["td_share"] - 0.5 / 3.5) < 1e-6
+    assert abs(float(o["value_sum"].detach()) - sum(direct) - boot) < 1e-4 and not any(torch.is_tensor(o[k]) for k in T.VALUE_PARTS)
+    neg = W.value_loss(b, vl, ql, ev, w, dict(idx=torch.tensor([1]), q=qn[1:2]))
+    assert all(neg[k] == o[k] for k in T.VALUE_PARTS) and float(neg["value_sum"].detach()) > float(o["value_sum"].detach())
+    none = W.value_loss(b, vl, ql, None, w)                # as in validation, without the slow copy: every target is a return
+    assert none["value_boot_n"] == 0 == none["value_boot_sum"] and abs(none["value_direct_sum"] - float(none["value_sum"].detach())) < 1e-5
+    flat = W.value_loss(b, torch.zeros(4, W.N_BINS), torch.zeros(4, W.N_BINS), ev)
+    line = T.value_parts(flat)
+    assert abs(line["value_direct"] - 2 * np.log(201)) < 1e-3 and abs(line["value_bootstrapped"] - 2 * np.log(201)) < 1e-3, line
+    assert line["value_bootstrapped_share"] == 0.3333 and T.value_parts(none).keys() == {"value_direct", "value_bootstrapped_share"}
+    assert T.value_parts(dict.fromkeys(T.VALUE_PARTS, 0.0)) == {}
+    return line
 
 
 def test_value_seconds():
@@ -856,15 +910,135 @@ def test_validate_per_source():
     n_steps = {n: sum(float(r["action_mask"].sum()) for r in raws if r["source"] == n) for n in ps}
     mse = sum(ps[n]["chunk_mse"] * n_steps[n] for n in ps) / sum(n_steps.values())
     assert abs(mse - res["chunk_mse"]) < 1e-4, (mse, res["chunk_mse"])
-    keys = {"samples", "flow", "fast", "chunk_mse", "zero_action_mse", "chunk_rel", "value"}
+    keys = {"samples", "flow", "fast", "chunk_mse", "still_mse", "chunk_rel", "arm_mse", "arm_still_mse", "gripper_mse", "gripper_still_mse", "value"}
     assert all(set(x) == keys for x in [*ps.values(), *res["per_robot"].values()])
-    assert all(abs(x["chunk_rel"] - x["chunk_mse"] / x["zero_action_mse"]) < 1e-3 for x in ps.values())
+    assert all(abs(x["chunk_rel"] * x["still_mse"] / x["chunk_mse"] - 1) < 2e-3 for x in ps.values())
+    # one arm of 7 numbers: six of them the arm's and one the gripper's
+    for x in (*ps.values(), res):
+        assert abs(x["chunk_mse"] - (6 * x["arm_mse"] + x["gripper_mse"]) / 7) < 1e-4 and abs(x["still_mse"] - (6 * x["arm_still_mse"] + x["gripper_still_mse"]) / 7) < 1e-4, x
+    assert "turn_rate" not in res and not any("turn_rate" in x for x in ps.values())      # nobody asked
+    # the wrist's turns (v2_frames.V2Mix.chunk_turns stands for `turns`): shares of the frames, and the mean over the recorded turns alone
+    seen, by = [], {8: (90.0, 50.0, 0.5), 30: (60.0, 10.0, -0.1), 48: (10.0, 80.0, 9.0), 70: None, 90: (0.0, 0.0, 0.0), 110: (44.0, 45.0, 9.0)}
+    def turns(i, x):
+        seen.append((i, x.shape))
+        return by[i]
+    t = W.validate(m, S_ALL, loader, [], p, "cpu", contextlib.nullcontext(), sample_steps=2, copycat=False, turns=turns)
+    assert [i for i, _ in seen] == [int(r["index"]) for r in raws] and all(s == (int(r["action_mask"].sum()), 32) for (_, s), r in zip(seen, raws)), seen
+    assert (t["turn_rate"], t["turn_rate_recorded"], t["turn_frames"], t["turn_share_done"]) == (0.4, 0.4, 2, 0.2), t
+    assert t["per_source"]["beta"]["turn_share_done"] == 0.5 and t["per_source"]["alpha"]["turn_share_done"] == -0.1
+    rest = lambda x: str({k: v for k, v in x.items() if "turn" not in k and not k.startswith("per_")})      # as text: some are nan
+    assert rest(t) == rest(res), (t, res)
     # by robot: two sources of one robot are one line, the pooled numbers
     assert set(res["per_robot"]) == {"widowx"} and res["per_robot"]["widowx"]["samples"] == 6
     assert abs(res["per_robot"]["widowx"]["chunk_mse"] - res["chunk_mse"]) < 1e-4
     val = sum(ps[n]["value"] * ps[n]["samples"] for n in ps) / 6
     assert abs(val - res["value"]) < 1e-4, (val, res["value"])
     return {n: {k: v for k, v in x.items() if k in ("samples", "flow", "chunk_mse")} for n, x in ps.items()}
+
+
+def test_standing_still():
+    """v2.chunk_errors: standing still holds each gripper where the chunk begins, so a gripper that stays open has no error
+    in the baseline (an all-zero chunk had: it closes it). The arm and the gripper apart, on one arm, two arms, an SO-100 with its
+    empty slot and tracked hands without a gripper; steps outside the mask do not count."""
+    D, T_ = 32, V.CHUNK
+    dims = {"one": range(7), "two": range(14), "so100": (0, 1, 2, 3, 4, 6), "hands": (*range(6), *range(7, 13))}
+    true, dm = torch.zeros(4, T_, D), torch.zeros(4, D, dtype=torch.bool)
+    for r, d in enumerate(dims.values()):
+        dm[r, list(d)] = True
+    true[:, :, 0] = 0.5                                     # the arm moves in one number
+    true[0, :, 6] = 1.0                                     # open all along
+    true[1, :, 6], true[1, 4:, 13] = 1.0, 1.0               # the left one open, the right one opens half way
+    true[2, :, 6], true[2, :, 5] = 1.0, 9.0                 # the empty slot's number is not the robot's
+    true[3, :, 6], true[3, :, 13] = 9.0, 9.0
+    mask = torch.ones(4, T_, dtype=torch.bool)
+    mask[0, 5:] = False
+    true[0, 5:] = 7.0
+    b = dict(actions=true, action_mask=mask, action_dim_mask=dm)
+    pred = true.clone()
+    pred[:, :, 6] -= 0.5 * dm[:, 6:7]                       # the first gripper half wrong, the arm right
+    e = {k: x.tolist() for k, x in W.chunk_errors(pred, b).items()}
+    assert e["n"] == [5, 8, 8, 8] and e["grip_n"] == [5, 8, 8, 0], e
+    near = lambda got, want: np.allclose(got, want, atol=1e-5)
+    assert near(e["grip_still"], [0, 4 * 0.5, 0, 0]) and near(e["arm_still"], [5 * 0.25 / 6, 8 * 0.25 / 12, 8 * 0.25 / 5, 8 * 0.25 / 12]), e
+    assert near(e["still"], [5 * 0.25 / 7, (8 * 0.25 + 4) / 14, 8 * 0.25 / 6, 8 * 0.25 / 12]), e
+    assert near(e["grip_mse"], [5 * 0.25, 8 * 0.125, 8 * 0.25, 0]) and near(e["arm_mse"], [0] * 4) and near(e["mse"], [5 * 0.25 / 7, 8 * 0.25 / 14, 8 * 0.25 / 6, 0]), e
+    got = W.error_means({k: x[0] for k, x in e.items()})
+    assert got["gripper_still_mse"] == 0.0 and got["arm_mse"] == 0.0 and got["gripper_mse"] == 0.25 and got["chunk_rel"] == 1.0, got
+    assert W.error_means({k: x[3] for k, x in e.items()})["gripper_mse"] is None
+    one = dict(actions=true[:1, :, :7], action_mask=mask[:1])               # v1's batch: 7 numbers and no action_dim_mask
+    assert near(W.chunk_errors(pred[:1, :, :7], one)["still"], e["still"][:1])
+    return got
+
+
+def test_chunk_turns():
+    """v2_frames.chunk_turns: the wrist's turn in a chunk, from the actions, for end-effector deltas (Franka, and Bridge through v1's
+    frames), an SO-100's wrist-roll joint and a two-arm robot's hand poses across +-180 degrees; the recorded chunk itself makes all of its turn,
+    half of it half, one the other way less than none; it finds the frames that large_turns finds from the states."""
+    import contextlib
+    import io
+    import types
+    sys.path.insert(0, str(smoke_data.V2_DATA))
+    import test_v2_fixes as TF
+    import v2_frames as F
+    from loader import Normaliser
+    wrap = lambda x: (x + np.pi) % (2 * np.pi) - np.pi
+    n, tmp = 40, Path(tempfile.mkdtemp(prefix="opi-turns-"))
+    try:
+        yaw = np.radians(np.interp(np.arange(n + 1), [0, 20, 24, n], [150, 150, 250, 250]))      # 100 degrees over rows 20 to 24, through +-180
+        S = np.c_[0.01 * np.arange(n), np.zeros((n, 4)), wrap(yaw[:n]), np.ones(n)]
+        A = np.c_[np.full((n, 3), 0.01), np.zeros((n, 2)), np.diff(yaw), np.ones(n)]
+        t = np.linspace(0, 1, n)
+        roll = np.interp(np.arange(n + 1), [0, 10, 14, n], [0, 0, 80, 80])
+        so = np.c_[np.outer(t, [30, 40, 50, 20]), roll[:n], np.zeros(n), np.full(n, 40.0)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            TF.make_store(tmp, "droid", [TF.episode(n, S, A, robot="franka", fps=15.0, step=3)])
+            TF.make_store(tmp, "so100_v1", [TF.episode(n, so, np.c_[so[:, :4], roll[1:], so[:, 5:]], set_name="a/x")])
+            fr = {k: F.V2Frames(k, "train", root=tmp, labels="off", options=TF.opts()) for k in ("droid", "so100_v1")}
+        for k, f in fr.items():                             # wide ranges, so that the clip cuts no turn
+            for z in f.norm_of.values():
+                z.a_lo[z.arm], z.a_hi[z.arm] = -400.0, 400.0
+        mix = F.V2Mix({k: F.V2Source(f) for k, f in fr.items()}, dict(droid=0.5, so100_v1=0.5))
+        for k, f in fr.items():
+            first, big = len(mix) + int(mix.raw[mix.names.index(k)]), F.large_turns(f, np.arange(n), 45)
+            found = []
+            for i in range(n):
+                s = mix.get(first + i)
+                x = np.zeros((V.CHUNK, 32), np.float32)     # as the model gives it: padded to its own width
+                x[:, :7] = s["actions"]
+                x = x[: int(s["action_mask"].sum())]
+                rec, made, share = mix.chunk_turns(first + i, x)
+                assert abs(rec - made) < 0.05 and (rec < 1 or abs(share - 1) < 1e-3), (k, i, rec, made, share)
+                found.append(rec > 45)
+                if big[i]:
+                    state, z = f.state[i], f.norm_of[0]
+                    raw = z.action_inverse(x[:, :7], state)
+                    slot = 5 if k == "droid" else 4
+                    zero = 0.0 if k == "droid" else state[4]
+                    for part in (0.5, 0.0, -0.3):
+                        y = raw.copy()
+                        y[:, slot] = zero + part * (raw[:, slot] - zero)
+                        _, d, sh = mix.chunk_turns(first + i, z.action(y, state))
+                        assert abs(sh - part) < 2e-3 and abs(d - abs(part) * rec) < 0.1, (k, i, part, d, sh)
+            assert found == big.tolist(), (k, np.flatnonzero(found), np.flatnonzero(big))
+        # two arms with hand poses in degrees: the right hand turns 60 degrees through +-180, the left one rests
+        pose = np.zeros((9, 14))
+        pose[:, 12] = (170 + 7.5 * np.arange(9) + 180) % 360 - 180
+        f = types.SimpleNamespace(info=dict(embodiment="agibot_g1", action="joint_abs"), state=pose[:-1], action=pose[1:], ep=np.zeros(8, int), norm_of={})
+        rec, made, share = F.chunk_turns(f, 0, pose[1:].astype(np.float32))
+        assert abs(rec - 60) < 1e-3 and abs(made - 60) < 1e-3 and abs(share - 1) < 1e-4, (rec, made, share)
+        swap = pose[1:][:, [*range(7, 14), *range(7)]]      # the wrong hand makes the turn: it is made, but none of the recorded one
+        _, made, share = F.chunk_turns(f, 0, swap)
+        assert made > 100 and share < -1.5, (made, share)   # the right hand goes from 170 back to 0
+        assert F.chunk_turns(types.SimpleNamespace(**{**vars(f), "human_pose": True}), 0, swap) is None
+        # Bridge through v1's frames: a state of 8 numbers, one normaliser
+        st = dict(p01=[-0.1] * 5 + [-1.0], p99=[0.1] * 5 + [1.0])
+        f = types.SimpleNamespace(state=np.c_[S[:, :6], np.zeros(n), S[:, 6]], action=A.astype(np.float32), ep=np.zeros(n, int),
+                                  norm=Normaliser(dict(action=st, state=st), 5.0, 2.0, "symmetric"))
+        rec, made, share = F.chunk_turns(f, 18, f.norm.action(A[18:26]))
+        assert abs(rec - 100) < 1e-2 and abs(made - 100) < 1e-2 and abs(share - 1) < 1e-3, (rec, made, share)
+        return dict(droid=int(F.large_turns(fr["droid"], np.arange(n), 45).sum()), so100=int(F.large_turns(fr["so100_v1"], np.arange(n), 45).sum()))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_fast_codes_at_clip_2():
@@ -3983,6 +4157,14 @@ def test_two_wrist_run():
     assert "fineart: 100.0% of its samples" in no and "To train on half-width wrist views on purpose: --allow-stitched-wrists" in no, no[-2000:]
     assert not (OUT / "v2two-no" / "ckpt").exists() and "== step" not in no
     assert "stitched" not in _v2_loader_run(["--steps", "1", "--val-every", "0", "--data-root", TWO_ARMS], "v2two-no", **mix)      # without the camera: nothing to refuse
+    # --hide-stitched-wrists: it starts without that flag, fineart without a wrist view and yam_abc's pairs as they are
+    _fresh("v2two-hide")
+    hide = _v2_loader_run(["--steps", "1", "--val-every", "0", "--wrist", "1", "--hide-stitched-wrists", "--data-root", TWO_ARMS], "v2two-hide", **mix)
+    assert "hidden, so without a wrist view there: fineart (--hide-stitched-wrists)" in hide and "OLD STITCHED" not in hide, hide[-3000:]
+    had = next(x for x in hide.splitlines() if x.startswith("v2 wrist views (train)") and "of rows" in x)
+    assert "yam_abc 75.0% of rows (left and right: 50.0%)" in had and "fineart 0.0% of rows" in had, had
+    args_ = torch.load(OUT / "v2two-hide" / "ckpt" / "latest.pt", weights_only=False, map_location="cpu")["args"]
+    assert args_["hide_stitched_wrists"] is True and args_["load_record"]["hide_stitched_wrists"] is True
     line = next(x for x in out.splitlines() if x.startswith("v2 wrist views (train)") and "of rows" in x)
     assert "yam_abc 75.0% of rows (left and right: 50.0%)" in line and "fineart 100.0% of rows (left and right: 100.0%)" in line, line
     assert "fractal 0.0% of rows" in line and "with two views" in line, line
@@ -5085,6 +5267,13 @@ def test_fixed_val_run():
     assert 0 < first["video_encoded_frames"] <= 4 * 3 and first["step_s"] < a[0]["robot_seconds"], (first, a[0])
     f = a[4]["fixed"]
     assert set(f["source"]) == {"bridge", "droid", "fractal", "so100_v1"} and all(x["samples"] == 4 and x["chunk_rel"] > 0 for x in f["source"].values()), f
+    # how far the wrist turns: on the random frames of each source, beside the recorded rate, and in the ordinary validation
+    assert all(0 <= x["turn_rate"] <= 1 and 0 <= x["turn_rate_recorded"] <= 1 and "arm_mse" in x and "gripper_still_mse" in x for x in f["source"].values()), f
+    assert a[4]["turn_rate_recorded"] >= 0 and a[4]["still_mse"] > 0 and a[4]["gripper_mse"] >= 0, a[4]
+    if "turn" in f:
+        assert {"arm_mse", "gripper_mse", "still_mse", "turn_frames", "turn_rate", "turn_rate_recorded"} <= set(f["turn"]), f["turn"]
+    log = [x for x in map(json.loads, open(OUT / "run-page" / "runs" / ids[0] / "metrics.jsonl")) if "value_direct" in x]
+    assert log and all(0 <= x["value_bootstrapped_share"] <= 1 for x in log), "no value loss by its target in the log"
     assert f["domain"]["real"]["value_real_n"] == 8 and "value" in f["domain"]["real"] and set(f["robot"]) >= {"widowx", "franka"}, f
     _v2_loader_run([*base, "--seed", "7", "--stop-at", "2"], ids[2])      # another seed: other draws from the mix, the same fixed sets
     other = FV.load(OUT / ids[2] / FV.FILE)["sets"]
@@ -8485,8 +8674,8 @@ def _rows_of(sd):
 
 
 TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action_scale, test_fast_record, test_weight_decay, test_new_warmup, test_end_workers, test_device_feed, test_turn_boost, test_turn_boost_run, test_draw_weights, test_draw_weights_run, test_demo_rate_and_draw_weights, test_v1_build_identical, test_history, test_copycat, test_reasoning_layout, test_reasoning_model, test_act,
-         test_value_leaks_and_insulation, test_value_math, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_whole_range, test_fast_refit_steps, test_video_targets,
-         test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source,
+         test_value_leaks_and_insulation, test_value_math, test_value_loss_parts, test_value_seconds, test_td_partner_rates, test_history_pool_deterministic, test_no_video_skip, test_fast_refit, test_fast_codes_at_clip_2, test_fast_whole_range, test_fast_refit_steps, test_video_targets,
+         test_video_offsets, test_video_valid_weights, test_pad_mask_attention, test_validate_per_source, test_standing_still, test_chunk_turns,
          test_value_learns_synthetic, test_quality_conditioned_acting, test_stage5_roles, test_stage5_returns_and_ranks,
          test_stage5_balance, test_soar_paired_balance, test_paired_domains_balance, test_armnetbench_balance, test_real_without_failures, test_stage5_wrong_instruction, test_quality_stays_off, test_stage5_diagnostics, test_value_clip,
          test_demo_wrong_text_rate, test_expert_width, test_instruction_dropout, test_action_negatives, test_action_negatives_two_arms, test_action_negatives_in_range, test_big_pool_order, test_frame_importance_sampler,

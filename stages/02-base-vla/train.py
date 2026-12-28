@@ -1260,6 +1260,9 @@ def parse_args(argv=None):
     ug.add_argument("--allow-stitched-wrists", action="store_true",
                     help="with --wrist 1: start although some two-arm stores still have both wrist views in one old picture, 128 "
                          "columns each (v2_frames.check_stitched)")
+    ug.add_argument("--hide-stitched-wrists", action="store_true",
+                    help="with --wrist 1: train those stores without a wrist view until they have their wrist pairs, instead of on the "
+                         "stretched halves of that picture (or OPI_V2_HIDE_STITCHED_WRISTS=1; load_options.py). Rows with a pair keep both views")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -1660,6 +1663,19 @@ def add_rows(acc, sources, o):
         for i, s in enumerate(sources):
             t = acc[s].setdefault(k[5:], [0.0, 0.0])
             t[0], t[1] = t[0] + v[i], t[1] + v[B + i]
+
+
+VALUE_PARTS = ("value_direct_sum", "value_direct_n", "value_boot_sum", "value_boot_n")       # v2.value_loss, for the log alone
+
+
+def value_parts(sums) -> dict:
+    """The value loss for the log by where its target comes from: value_direct (the sample's own return) and value_bootstrapped
+    (the slow copy's V one TD step on), each V and Q together as in "value" and without the action negatives, and
+    value_bootstrapped_share, the second kind's share of the weight. A kind that no sample had is left out."""
+    d, b = sums["value_direct_n"], sums["value_boot_n"]
+    return {**({"value_direct": round(sums["value_direct_sum"] / d, 5)} if d else {}),
+            **({"value_bootstrapped": round(sums["value_boot_sum"] / b, 5)} if b else {}),
+            **({"value_bootstrapped_share": round(b / (d + b), 4)} if d + b else {})}
 
 
 def source_means(parts) -> dict:
@@ -2634,7 +2650,8 @@ def train(a, dist):
             import v2 as W
             spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
-                             view_raws=v2_view_raws, source_loader=v2_source_loader, one_lm_pass=bool(a.pack), share=share)
+                             view_raws=v2_view_raws, source_loader=v2_source_loader, one_lm_pass=bool(a.pack), share=share,
+                             turns=getattr(vsrc, "chunk_turns", None))
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
@@ -2648,7 +2665,8 @@ def train(a, dist):
             if fixed_loaders and (at == a.steps or not a.val_every or (at % a.val_every == 0 and at // a.val_every % a.val_fixed_every == 0)):
                 import fixed_val as FV
                 t2 = time.time()
-                detail["fixed"] = FV.evaluate(vla, v2s, fixed_loaders, prompter, device, amp, a.sample_steps, one_lm_pass=bool(a.pack), share=share)
+                detail["fixed"] = FV.evaluate(vla, v2s, fixed_loaders, prompter, device, amp, a.sample_steps, one_lm_pass=bool(a.pack), share=share,
+                                              turns=getattr(vsrc, "chunk_turns", None))
                 detail["fixed_seconds"] = round(time.time() - t2, 1)
                 for name, ps in detail["fixed"].items():
                     for sub, x in (ps.items() if name in ("source", "domain") else [("", ps)]):
@@ -2828,7 +2846,7 @@ def train(a, dist):
                              "dropped", "coded", "robot", "video", "selfflow", "with_video")}
     if v2t is not None:
         sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
-                                      "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped")})
+                                      "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped", *VALUE_PARTS)})
     v2acc, by_source = {}, {}
     n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
     NBINS = 4
@@ -2948,7 +2966,7 @@ def train(a, dist):
                     if "rows" in b:
                         add_rows(by_source, b["source"], o)
                     if v2t is not None:
-                        for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum"):
+                        for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum", *VALUE_PARTS):
                             if k in o:
                                 v2acc[k] = v2acc.get(k, 0.0) + float(o[k])
                         v2acc["reason_ok"] = v2acc.get("reason_ok", 0.0) + o["reason_correct"]
@@ -2963,7 +2981,7 @@ def train(a, dist):
                     sums["fast_ok"] += int(o["fast_correct"])
                     sums["dropped"] += n_fast_dropped
                 if dist.on:      # the step's sums over every GPU, for the logs
-                    v2k = (("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok", "neg_n", "neg_gap_sum")
+                    v2k = (("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok", "neg_n", "neg_gap_sum", *VALUE_PARTS)
                            if v2t is not None else ())
                     got = dist.sum([f_sum, fl_sum, v_sum, vid_sum, sf_sum, sums["fast_ok"] - ok0, sums["dropped"] - dr0,
                                     *(vbins - vb0).ravel(), *(v2acc.get(k, 0.0) for k in v2k)])
@@ -2986,6 +3004,8 @@ def train(a, dist):
                         sums["n_value_steps"] += 1
                         sums["neg_n"] += v2acc.pop("neg_n", 0.0)
                         sums["neg_gap"] += v2acc.pop("neg_gap_sum", 0.0)
+                        for k in VALUE_PARTS:
+                            sums[k] += v2acc.pop(k, 0.0)
                     sums["q"] += v2acc.pop("q_sum", 0.0)
                     v2acc.clear()
                 if use_vit:
@@ -3169,6 +3189,7 @@ def train(a, dist):
                     if sums["value_samples"]:
                         m_ = sums["adv"] / sums["value_samples"]
                         extra["advantage_std"] = round(max(sums["adv_sq"] / sums["value_samples"] - m_ * m_, 0.0) ** 0.5, 5)
+                        extra.update(value_parts(sums))
                     extra["quality_mean"] = round(sums["q"] / max(sums["robot"], 1), 4)
                     if a.instruction_dropout > 0:      # the share of the robot samples trained without an instruction
                         extra["instruction_dropped"] = round(sums["instr_dropped"] / max(sums["robot"], 1), 4)
@@ -3197,6 +3218,7 @@ def train(a, dist):
                       + (f" (value {extra['grad_norm_value']:.3f})" if "grad_norm_value" in extra else "") + f" | lr lm {lrs['lm']:.2e} vision {lrs['vision']:.2e} new "
                       f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s, {extra['step_s']:.2f} s a step, {extra['data_wait_s']:.2f} s of it waiting for data"
                       + (f" | FAST acc {extra['fast_acc']:.3f}, dropped {extra['fast_dropped']:.3f}" if "fast_acc" in extra else "")
+                      + "".join(f" | {k.replace('_', ' ')} {extra[k]:.3f}" for k in ("value_direct", "value_bootstrapped") if k in extra)
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
                          if "video_encode_s" in extra else "")

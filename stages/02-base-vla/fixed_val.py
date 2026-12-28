@@ -6,7 +6,8 @@ The sets, all from the validation split of the v2 loader's mix (v2_frames.V2Mix)
   domain   at least 500 frames of every value domain (real, sim, the paired ones), half wins and half failures where the
            domain has both, 4 frames an episode before any gets more: V's checks (v2.anti_cheat_diagnostics)
   turn     up to 512 chunks in which the wrist turns more than 45 degrees (v2_frames.large_turns), evenly over the sources
-           that train the policy
+           that train the policy: how much of the turn the model makes (turn_share_done). A person may turn a moment later at such a
+           frame, so 1 is out of reach; read it with turn_rate against turn_rate_recorded on "source" and "mix", whose frames are random
   reason   64 frames of every labelled source at which the model writes: the reasoning loss
   mix      the frames the run's ordinary validation draws from the mix (--val-samples), written down as well
 
@@ -241,13 +242,13 @@ def describe(doc: dict) -> str:
                if doc["short"] else ""))
 
 
-def evaluate(vla, s, loaders: dict, prompter, device, amp, sample_steps: int = 10, one_lm_pass: bool = False, share=None) -> dict:
+def evaluate(vla, s, loaders: dict, prompter, device, amp, sample_steps: int = 10, one_lm_pass: bool = False, share=None, turns=None) -> dict:
     """v2.validate on each set. {"source": {source: numbers}, "robot": ..., "domain": {domain: V's checks},
     "turn": numbers with their own "by_source", "reason": numbers, "value": the mean AUROC over the paired domains with its 95%
     range (v2.paired_mean), and each source key's own}. one_lm_pass: as in v2.validate, train.py --pack.
-    share: as there too, each loader then over this GPU's own batches."""
+    share: as there too, each loader then over this GPU's own batches. turns: as there (V2Mix.chunk_turns), the wrist turns."""
     import v2 as W
-    more = {} if share is None else dict(share=share)
+    more = {k: v for k, v in dict(share=share, turns=turns).items() if v is not None}
     run = lambda what, **kw: W.validate(vla, s, loaders[what], [], prompter, device, amp, sample_steps, copycat=False, view_raws=[], one_lm_pass=one_lm_pass,
                                        **more, **kw)
     r5 = lambda d: {k: round(v, 5) if isinstance(v, float) else v for k, v in d.items()}
@@ -263,10 +264,12 @@ def evaluate(vla, s, loaders: dict, prompter, device, amp, sample_steps: int = 1
             out.update(source=got["per_source"], robot=got["per_robot"],
                        value={k: v for k, v in got.items() if k.startswith("value_auroc_") and not k.startswith("value_auroc_mid")})
         else:
-            keys = ("reason", "reason_acc") if what == "reason" else ("flow", "fast", "chunk_mse", "zero_action_mse")
+            keys = ("reason", "reason_acc") if what == "reason" else (
+                "flow", "fast", "chunk_mse", "still_mse", "arm_mse", "arm_still_mse", "gripper_mse", "gripper_still_mse",
+                "turn_share_done", "turn_frames", "turn_rate", "turn_rate_recorded")
             out[what] = dict(r5({k: got[k] for k in keys if k in got}), **({"by_source": got["per_source"]} if what == "turn" else {}))
             if what == "turn":
-                out[what]["chunk_rel"] = round(got["chunk_mse"] / max(got["zero_action_mse"], 1e-9), 5)
+                out[what]["chunk_rel"] = round(got["chunk_mse"] / max(got["still_mse"], 1e-9), 5)
     mean = W.paired_mean(domain_numbers(out))
     if mean:
         out["value"] = {**out.get("value", {}), **r5(mean)}

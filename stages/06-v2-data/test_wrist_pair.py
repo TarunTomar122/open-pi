@@ -23,6 +23,7 @@
   modal_jobs    the Modal packers, run here on a packed store: only the wrist videos are fetched, only the pair is written
   sources       every two-camera packer's source is in sources.TWO_WRISTS, and no other
   dead_half     a stitched picture's dead half is not counted by outline (--balance-ranks)
+  hide          OPI_V2_HIDE_STITCHED_WRISTS: a row with an old stitched picture has no wrist view, everything else stays
   mix           the banner and the shares of a mix; train.py's check refuses stitched draws unless they are allowed; the
                 cache's name changes with the pair
 """
@@ -618,6 +619,62 @@ def test_sources():
     assert text.index(f'"{LEFT}"') < text.index(f'"{RIGHT}"')
     # a source without a store (view_of) has the cameras of the one it reads
     assert {n for n, s in SOURCES.items() if s.view_of} == {"yam_abc_mistake"} and wrist_views("yam_abc_mistake") == wrist_views("yam_abc") == (LEFT, RIGHT)
+
+
+def test_hide():
+    """OPI_V2_HIDE_STITCHED_WRISTS (train.py --hide-stitched-wrists): off, a stitched row gives its two halves and train.py's
+    check refuses the mix; on, it has no wrist view at all, the check passes and says so, and rows with a pair, one-arm
+    stores and every other number of a sample stay as they were."""
+    import argparse
+
+    import mix_cache as MC
+    import v2_frames as F
+    root, d = two_arm_store(eps=4, shards=2)
+    add_stitched(d, (0, 2), shard=0)
+    add_pair(d, (1, 3), shard=1)
+    make_store(root, "droid", [eef_episode(20, frames=[jpeg(100, 20, r, 256) for r in range(20)])])
+    make_wrist(root / "droid", {(0, r): to_jpeg(view(0, r, 0)) for r in range(20)})
+
+    def load(source, hide):
+        b = io.StringIO()
+        with redirect_stdout(b):
+            f = F.V2Frames(source, "train", root=root, options=LoadOptions(hide_stitched_wrists=hide))
+            s = F.V2Source(f, wrist=True)
+        return s, b.getvalue()
+    (was, said), (now, told) = load("yam_abc", False), load("yam_abc", True)
+    assert was.f.stitched_rows == 40 and was.f.stitched_hidden == 0 and "WARNING 40 of 80 rows" in said and was.f.wrist_share(both=True) == 1.0
+    assert now.f.stitched_rows == 0 and now.f.stitched_hidden == 40 and "WARNING" not in told and "40 of 80 rows (1 shards)" in told, told
+    assert now.f.stitched_share() == 0 and now.f.wrist_share() == now.f.wrist_share(both=True) == 0.5 and now.f.stitched_dead is None
+    for i in range(0, 80, 3):
+        a, b, old = was.get(i), now.get(i), i // 20 in (0, 2)
+        assert a["has_wrist"] and b["has_wrist"] is not old and now.outline(i)["n_wrist"] == (0 if old else 2)
+        assert ({LEFT, RIGHT} & set(b)) == (set() if old else {LEFT, RIGHT}) and now.f.has_wrist(i) is not old
+        assert a.keys() - b.keys() == ({LEFT, RIGHT} if old else set())
+        assert all(np.array_equal(b[k], a[k]) for k in ("image", "past_images", "state", "actions", *(() if old else (LEFT, RIGHT))))
+    one = [load("droid", h)[0] for h in (False, True)]
+    assert all(np.array_equal(x.get(4)["wrist_image"], decode(to_jpeg(view(0, 4, 0)))) and not x.f.stitched_hidden for x in one)
+    # train.py's check, without --allow-stitched-wrists
+    mix = lambda a, b: F.V2Mix({"yam_abc": a, "droid": b}, {"yam_abc": 0.5, "droid": 0.5})
+    try:
+        F.check_stitched({"train": mix(was, one[0])})
+        raise AssertionError("a mix with stitched draws was not refused")
+    except SystemExit as e:
+        assert "25.0% of all draws" in str(e), e
+    text = F.check_stitched({"train": mix(now, one[1])})
+    assert "no draw comes from an old stitched picture; hidden, so without a wrist view there: yam_abc (--hide" in text, text
+    # the variable; a checkpoint's record names it only when it is on; a cached mix of the other kind is not read
+    os.environ["OPI_V2_HIDE_STITCHED_WRISTS"] = "1"
+    try:
+        assert LoadOptions.from_env().hide_stitched_wrists and LoadOptions.from_env().record()["hide_stitched_wrists"] is True
+    finally:
+        del os.environ["OPI_V2_HIDE_STITCHED_WRISTS"]
+    assert not LoadOptions.from_env().hide_stitched_wrists and "hide_stitched_wrists" not in LoadOptions.from_env().record()
+    name = lambda **kw: MC.fingerprint("train", argparse.Namespace(data_root=str(root), wrist=1, **kw), root)
+    assert name(hide_stitched_wrists=False) != name(hide_stitched_wrists=True)
+    # every shard with its pair: nothing to hide, the same as without
+    add_pair(d, (0, 2), shard=0)
+    s, told = load("yam_abc", True)
+    assert not s.f.stitched_hidden and s.f.wrist_share(both=True) == 1.0 and told == load("yam_abc", False)[1]
 
 
 def test_mix():

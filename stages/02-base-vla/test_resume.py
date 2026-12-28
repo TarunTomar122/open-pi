@@ -146,7 +146,11 @@ def test_loader_options():
     env = {k: v for k, v in os.environ.items() if not k.startswith("OPI_V2_")}
     with mock.patch.dict(os.environ, env, clear=True):
         rec = LO.LoadOptions().record()
-        assert set(rec) == set(LO.LoadOptions.__dataclass_fields__) and json.loads(json.dumps(rec)) == rec      # plain values
+        every = set(LO.LoadOptions.__dataclass_fields__)
+        assert set(rec) == every - {"hide_stitched_wrists"} and json.loads(json.dumps(rec)) == rec      # plain values
+        off = LO.LoadOptions.from_env().record()
+        os.environ["OPI_V2_HIDE_STITCHED_WRISTS"] = "1"                              # recorded only when on: older checkpoints go on as they are
+        assert LO.LoadOptions.from_env().record() == dict(off, hide_stitched_wrists=True)
     at = lambda folder: LO.LoadOptions(filter_dir=Path(folder)).record()
     assert at("/a") == at("/b") and at("/a")["filter_dir"] is True
     mix = T2._v2_loader_mix()

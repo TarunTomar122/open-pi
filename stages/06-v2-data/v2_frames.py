@@ -114,6 +114,7 @@ import re
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,7 +132,7 @@ from episode_faults import Faults, weak_label  # noqa: E402
 import fast_record  # noqa: E402
 import wrong_text  # noqa: E402
 import hand_pose as H  # noqa: E402
-from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
+from convert import CONVERTER, GRIPPER_ACTION, GRIPPER_STATE, RELATIVE, ROTATIONS, _rotvec, absolute_target, relative_target, rpy_to_matrix, wrap  # noqa: E402
 import store_manifest  # noqa: E402
 import wrist_pair as WP  # noqa: E402
 from fd_lru import lru_open  # noqa: E402
@@ -310,7 +311,8 @@ STEP_AS_TASK, STEP_STREAM = 0.5, 7171      # role human_pose: how often a step's
 # A two-arm store (sources.TWO_WRISTS) has a sidecar for each wrist camera, wrist_left/ and wrist_right/ (wrist_pair.py),
 # and gives two views. Its older wrist/ holds both in one picture, each squeezed to 128 columns: a shard without a pair
 # is read from there, cut in two and stretched back, and every such row is counted and reported (V2Frames.stitched_rows);
-# train.py refuses such a run without --allow-stitched-wrists (check_stitched). Once meta/wrist_pair.json says the pairs are
+# train.py refuses such a run without --allow-stitched-wrists (check_stitched); with OPI_V2_HIDE_STITCHED_WRISTS=1 such a row has no
+# wrist view instead (V2Frames.stitched_hidden). Once meta/wrist_pair.json says the pairs are
 # complete, a shard without a whole pair is an error: nothing may fall back, or lose its views, unseen.
 WRIST_DIR = "wrist"
 WRIST_COLUMNS = ("episode", "row", "wrist_offset", "wrist_size", "wrist_std")
@@ -1101,6 +1103,10 @@ class V2Frames:
         self.wrist_pair_store = [ShardStore(self.dir / WP.DIRS[s]) for s in WP.SIDES] if two else []
         self.stitched = np.isin(self.shard, np.asarray(self.stitched_shards, self.shard.dtype)) if self.stitched_shards else None
         self.stitched_rows = int((self.stitched & self.wrist_ok.any(1)).sum()) if self.stitched_shards else 0
+        self.stitched_hidden = 0                      # rows that lose their stitched views (OPI_V2_HIDE_STITCHED_WRISTS)
+        if self.opts.hide_stitched_wrists and self.stitched_rows:
+            self.wrist_ok &= ~self.stitched[:, None]
+            self.stitched_hidden, self.stitched_rows = self.stitched_rows, 0
         if self.wrist_shards and self.wrist_missing:
             print(f"{source} ({split}): WARNING the wrist sidecar does not list {self.wrist_missing:,} data rows "
                   f"(of {self.wrist_shards} shards with one); they have no wrist view. Pack the sidecar again.", flush=True)
@@ -2090,6 +2096,45 @@ def large_turns(f, rows, deg: float = 45.0, block: int = 1 << 18) -> np.ndarray:
     return out
 
 
+def wrist_turn(f, i: int, a) -> np.ndarray | None:
+    """[steps, arms, axes] in degrees: how far the wrist has turned from frame row i after each step of the action chunk a, given
+    in the store's own units; the length over the axes is the angle. For a hand pose the rotation vector of the turn (a
+    delta's roll, pitch and yaw add up from the measured pose, as they were made), for joint targets the wrist-roll joint's change
+    (large_turns measures the same from the states). None for human video and for a robot without a known wrist."""
+    if getattr(f, "video_only", False) or getattr(f, "human_pose", False):
+        return None
+    info, a, here = getattr(f, "info", {}), np.asarray(a, np.float64), np.asarray(f.state[i], np.float64)
+    kind = info.get("embodiment")
+    if kind not in ROTATIONS and info.get("action") == "joint_abs":
+        roll = list(WRIST_ROLL.get(kind, ()))
+        return (a[:, roll] - here[roll])[:, :, None] if roll else None
+    out = []
+    for s in ROTATIONS.get(kind, (3,)):
+        k = slice(s, s + 3)
+        was, now = (np.radians(here[k]), np.radians(a[:, k])) if kind in ROTATIONS else (here[k], here[k] + np.cumsum(a[:, k], 0))
+        out.append(np.degrees(_rotvec(rpy_to_matrix(now) @ rpy_to_matrix(was).T)))
+    return np.stack(out, 1)
+
+
+def chunk_turns(f, i: int, x) -> tuple[float, float, float] | None:
+    """(the largest wrist turn of the recorded chunk at frame row i, that of the model's chunk x [steps, numbers] in its own units,
+    both in degrees; the signed share of the recorded turn that x makes: their dot product over the recorded turn squared, for the
+    arm and at the step where the recorded one is largest). None as in wrist_turn. f: a V2Frames or v1's BridgeFrames."""
+    recorded = np.asarray(f.action[i: i + len(x)])
+    x = np.asarray(x, np.float32)[:, : recorded.shape[1]]
+    if hasattr(f, "norm_of"):
+        n = f.norm_of.get(int(f.ep[i]))
+        made = n.action_inverse(x, f.state[i]) if n is not None else x
+    else:
+        made = f.norm.action_inverse(x) if getattr(f, "norm", None) is not None else x
+    t, p = wrist_turn(f, i, recorded), wrist_turn(f, i, made)
+    if t is None:
+        return None
+    far = np.linalg.norm(t, axis=-1)
+    at = np.unravel_index(int(far.argmax()), far.shape)
+    return float(far[at]), float(np.linalg.norm(p, axis=-1).max()), float((p[at] * t[at]).sum() / max(far[at] ** 2, 1e-9))
+
+
 def frame_rows_of(src, k) -> np.ndarray:
     """The frame rows of a source's samples k (a ReasonView's `rows` are its base's sample numbers)."""
     rows = getattr(src, "frame_rows", None)
@@ -2254,6 +2299,9 @@ class V2Source:
                   f"({len(frames.stitched_shards)} shards) take their two wrist views from the old stitched picture, 128 columns "
                   "per camera stretched to 256: no wrist_left/ and wrist_right/ yet", flush=True)
             frames.probe_stitched()
+        if self.wrist and frames.stitched_hidden:
+            print(f"{frames.source}: {frames.stitched_hidden:,} of {len(frames):,} rows ({len(frames.stitched_shards)} shards) have their two "
+                  "wrist views in an old stitched picture only and train without a wrist view (OPI_V2_HIDE_STITCHED_WRISTS)", flush=True)
         self.fast = fast if is_multi(fast) else None
         self.rows = frames.sample_rows
         self.latent_info, self.latent_src = None, None
@@ -2892,6 +2940,11 @@ class V2Mix:
         k, row = self.locate(int(i))
         return self.sets[k].outline(row, draw)
 
+    def chunk_turns(self, i: int, x) -> tuple[float, float, float] | None:
+        """chunk_turns() of sample i for the model's chunk x: train.py's validation (v2.turn_rows)."""
+        k, row = self.locate(int(i))
+        return chunk_turns(self.sets[k].f, int(frame_rows_of(self.sets[k], [row])[0]), x)
+
     def other_instruction(self, i: int, draw: int = 0):
         k, row = self.locate(int(i))
         fn = getattr(self.sets[k], "other_instruction", None)
@@ -3512,6 +3565,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     same_view = bool(getattr(args, "video_augment", 1))
     sources, labels, label_files = {}, {}, {}
     opts = LoadOptions.from_env().resolved(root)
+    if getattr(args, "hide_stitched_wrists", False):     # train.py's flag: the same as the variable
+        opts = replace(opts, hide_stitched_wrists=True)
     state_clip = float(getattr(args, "state_clip", None) or STATE_CLIP)
     action_clip = float(getattr(args, "action_clip", None) or ACTION_CLIP)
     if getattr(args, "action_scale", None) not in (None, opts.action_scale):
@@ -3757,7 +3812,9 @@ def check_stitched(mixes: dict, allow: bool = False) -> str:
     got = {name: stitched_report(m, name) for name, m in mixes.items()}
     text = "\n".join(x for x in got.values() if x)
     if not text:
-        return "v2 wrist views: no draw comes from an old stitched picture"
+        gone = sorted({n for m in mixes.values() for n, s in zip(m.names, m.sets) if getattr(s.f, "stitched_hidden", 0)})
+        return ("v2 wrist views: no draw comes from an old stitched picture"
+                + (f"; hidden, so without a wrist view there: {', '.join(gone)} (--hide-stitched-wrists)" if gone else ""))
     if not allow:
         raise SystemExit(f"{text}\nv2: two-arm stores without their wrist pairs. To train on half-width wrist views on purpose: "
                          "--allow-stitched-wrists.")
