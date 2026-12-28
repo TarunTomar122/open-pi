@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T19:42:00Z",
+  "updated": "2026-12-28T19:43:00Z",
   "current": 6,
   "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Drawing wrist turns more often did not help, so we leave it out and test a new fix: predicting the grasp angle. The check of the reasoning weight is running, with results expected at about 23:25 UTC on 28 December. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a started on 28 December.",
   "current_run": null,
@@ -1457,6 +1457,11 @@
         "status": "done",
         "progress": 1.0,
         "note": "it did not help. Drawing turning moments twice as often barely raised how often the 1.7B model turns its wrist (5.4% to 6.1%), and the angle got worse, so we leave it out. A study found the model locates objects but ignores their angle. A new fix (predicting the grasp angle) gets a 3-hour test on the night of 28 December"
+      },
+      {
+        "name": "3-hour test: predicting the grasp angle (wrist-turn fix)",
+        "status": "next",
+        "note": "the model learns to predict the angle of the grasp, so that it turns its wrist when an object needs it. The test starts after check B, at about 23:25 UTC on 28 December"
       },
       {
         "name": "8 x H100 systems check (step stalls and speed flags)",
