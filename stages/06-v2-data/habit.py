@@ -74,7 +74,7 @@ def problem(ep: dict) -> str:
 # ---------- texts: what the ROBOT does ----------
 TASKS = {
     "S10048": "fold the trousers together with the person",
-    "S5243": "open the shopping bag for the person to fill, then move it to the right side of the table",
+    "S5243": "open the shopping bag for the person to fill, then move it to the left side of the table",
     "S5425": "take the papers from the person and put flat ones in the basket and crumpled ones in the trash can",
     "S5696": "hold the box flaps open while the person packs it, then hold the box shut for taping",
     "S5780": "fold the towels and stack them on the right side of the table",
@@ -161,9 +161,10 @@ STEPS = {
     97: "put the funnel into the flask", 98: "put the funnel back in the right basket once the liquid is in",
     99: "put the flask in the left basket", 100: "move a circuit board from the rack to the left tray",
     101: "move the tray to the left side of the table", 102: "move a circuit board from the rack to the right tray",
-    103: "take the cola can from the person", 104: "put the cola can in the dispenser line with the same cans",
-    105: "take the sports drink can from the person", 106: "put the sports drink can in the dispenser line with the same cans",
-    107: "take the lemon soda can from the person", 108: "put the lemon soda can in the dispenser line with the same cans",
+    # the source names cola, sports drink, lemon soda in this order, but the person hands them over in any order
+    103: "take a can from the person", 104: "put the can in the dispenser line with the same cans",
+    105: "take a can from the person", 106: "put the can in the dispenser line with the same cans",
+    107: "take a can from the person", 108: "put the can in the dispenser line with the same cans",
     115: "put a bread roll into an empty container", 116: "lift both containers", 117: "put the filled container in the center of the table",
     118: "hand a container lid to the person", 119: "release the lid when the person grabs it", 120: "take the circuit board from the person",
     121: "put the circuit board in the rack if its short side is gripped, else in the box", 122: "put a drink into the shopping basket",
@@ -175,7 +176,7 @@ STEPS = {
     137: "take the last can of a row and put it in the middle of the table", 143: "put a large measuring cup on the tray",
     144: "put a small flask on the tray", 148: "put a pen into the pen holder", 149: "pick up a shoe and put it in the middle of the table",
     150: "put the shoe on the shoe stand", 155: "open the shopping bag in the center of the table",
-    156: "move the shopping bag to the right side of the table",
+    156: "move the shopping bag to the left side of the table",
 }
 
 

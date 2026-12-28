@@ -302,7 +302,7 @@ def test_texts():
         assert all(k in H.STEPS for k in have[s]["step_ids"]), s
         steps = {H.STEPS[k].format(arm="left") for k in have[s]["step_ids"]}
         assert t not in steps, f"{s}: the task is one of its own steps"
-    assert len(set(H.TASKS.values())) == 49 and sum(have[s]["checked"] for s in H.TASKS) == 11 and not any(have[s]["checked"] for s in OUT)
+    assert len(set(H.TASKS.values())) == 49 and all(have[s]["checked"] for s in H.TASKS) and not any(have[s]["checked"] for s in OUT)
     assert all(t.isascii() and t == t.strip().lower() for t in H.STEPS.values())
     n = 100
     S = np.zeros((n, 14))
@@ -672,7 +672,7 @@ def test_sheets():
     im = Image.open(out / "S6759.jpg")
     assert im.width == 1200 and im.height == 96 + 3 * 422 and np.asarray(im.convert("L"))[:32, :700].min() < 60, "our text is written on it"
     index = H.sheet_index(H.pick_sets()).splitlines()
-    assert len(index) == 50 and index[0].endswith("text_fits") and sum(",1," in x for x in index[1:]) == 11 and all(any(t in x for x in index) for t in H.TASKS.values())
+    assert len(index) == 50 and index[0].endswith("text_fits") and sum(",1," in x for x in index[1:]) == 49 and all(any(t in x for x in index) for t in H.TASKS.values())
     # one for each of the 49, and a stop when one of them has nothing packed
     plan = dict(shards=[[dict(extra=dict(source_task=s))] for s in H.TASKS])
     with mock.patch.object(H.G, "read_plan", lambda store: plan), mock.patch.object(H, "packed", lambda store, k: True):

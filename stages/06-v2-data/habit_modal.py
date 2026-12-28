@@ -11,7 +11,7 @@ Look at the sheets and the numbers. Then every scenario:
 --pilot on any of them means the pilot's store. A plan of some scenarios is always a pilot, so the real store never holds a part that
 looks like the whole. Start a detached run with nohup and a log file.
 
-LOOK AT ALL 49 SHEETS before HABIT gets a share of any mix: we wrote every task text, and only 11 were held against video. To repair one, change
+LOOK AT ALL 49 SHEETS after a new packing: we wrote every task text. On 28 December all 49 were held against video. To repair one, change
 TASKS or STEPS in habit.py and run `finish` again; nothing is packed again. Then set the scenario's `checked` in habit_scenarios.csv to 1.
 
 An episode or a wrist view that does not decode makes its shard a failed one: run `shards` again and it is packed again. `finish` stops
