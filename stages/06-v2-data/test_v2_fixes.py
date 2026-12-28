@@ -2878,6 +2878,60 @@ def test_task_balance():
         assert r.locate(int(r.offsets[one])) == (one, 0) and r.sets[one].partner(0) == 4
 
 
+def test_hydra_and_fmb_give_no_reasoning():
+    """The final audit (20261228-0354) found 56% and 33% of their steps wrong. With their label files on the disk, no draw of either has a reasoning text, in the main
+    mix and the cool-down, with the shares as DEFAULT_MIX has them; every draw is what it is without the files, and the labels' wrong episodes still leave."""
+    import types
+    from unittest import mock
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    reason_ends, root = F._reason_ends(), Path(tempfile.mkdtemp(prefix="opi-audit7-"))
+    out, names = ("hydra", "fmb"), ("hydra", "fmb", "molmoact_household")
+    assert set(out) <= set(reason_ends.NO_REASONING) and not set(out) & (set(F.REASON_MIX) | set(F.REASON_ROBOT))
+    assert F.DEFAULT_MIX["hydra"] > 0 < F.DEFAULT_MIX["fmb"] and not any(x.endswith(F.REASON_SUFFIX) and x.split("+")[0] in out for x in F.with_reasoning(F.DEFAULT_MIX, [*F.REASON_MIX, *out]))
+    for n in names:
+        make_store(root, n, [eef_episode(24) for _ in range(3)])
+        lab = root / "labels" / n / "label-off"
+        lab.mkdir(parents=True)
+        rows = [dict(r, instruction_matches_video=e != 2) for e in range(3) for r in reason_rows({e: 24})]
+        pq.write_table(pa.Table.from_pylist(rows), lab / "reasoning.parquet")
+
+    def mix(reasoning, labels="labels"):
+        with clean_env(OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="off", OPI_V2_SOURCES=",".join(names), OPI_V2_REASON_PASSES="0", OPI_V2_REASON_DIR=str(root / labels)), redirect_stdout(io.StringIO()):
+            m = F.build_mix("train", types.SimpleNamespace(reasoning=reasoning), root=root, bridge=False)
+            return m, m.cooldown()
+    whole = sum(F.DEFAULT_MIX[n] for n in names)
+    for m, table in zip(mix(1), (F.DEFAULT_MIX, F.COOLDOWN_MIX)):
+        assert set(m.names) == {*names, "molmoact_household+reason"} and not m.no_labels
+        seen = {n: 0 for n in m.names}
+        for i in range(len(m)):
+            n = m.names[m.locate(i)[0]]
+            seen[n] += 1
+            assert (m.get(i)["reason"] is not None) == n.endswith("+reason"), n
+        assert all(seen.values())
+        for n in out:
+            assert abs(seen[n] / len(m) - table[n] / sum(table[x] for x in names)) < 0.02, (n, seen, whole)
+    m, plain = mix(1)[0], mix(0)[0]
+    for n in out:                                                       # their samples are those of a run without reasoning
+        a, b = m.sets[m.names.index(n)], plain.sets[plain.names.index(n)]
+        assert len(a) == len(b) > 0 and set(np.unique(a.f.ep).tolist()) == {0, 1}
+        for i in range(len(a)):
+            x, y = a.get(i), b.get(i)
+            assert np.array_equal(x["actions"], y["actions"]) and x["value"] == y["value"] and x["instruction"] == y["instruction"] and a.partner(i) == b.partner(i)
+    with mock.patch.dict(reason_ends.NO_REASONING, clear=True):         # the files do hold reasoning: only the list keeps it out
+        assert {x + "+reason" for x in names} <= set(mix_names(mix, F))
+
+
+def mix_names(mix, F) -> list[str]:
+    """The sources of a mix whose shares are made anew, as in a run that starts with another NO_REASONING."""
+    was = {k: F.__dict__.pop(k) for k in ("REASON_MIX", "REASON_ROBOT") if k in F.__dict__}
+    try:
+        return mix(1)[0].names
+    finally:
+        F.__dict__.update(was)
+
+
 def test_draw_weights_math():
     """levelled(): mean 1 and no group above its cap, on random groups, against a search for the factor. A pool too small for
     every row keeps true partners; FrameSkip's kept rows and --turn-boost's keep the weights."""

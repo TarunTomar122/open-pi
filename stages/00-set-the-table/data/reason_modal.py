@@ -41,8 +41,8 @@ if bad := [SWITCHES[s] for s, x in ON.items() if x not in ("", "0", "1", "off", 
     raise SystemExit(f"{', '.join(bad)}: use 1 or 0 (for DROID also pick)")
 ON = {s: "pick" if x == "pick" else "1" for s, x in ON.items() if x in ("1", "on", "pick")}
 SOURCES = ",".join(["droid"] * ("droid" in ON) + ["fractal"] * ("fractal" in ON) + ["so100_v1"] + ["so100_v3"] * ("so100_v3" in ON) + ["yam_abc"] * ("yam_abc" in ON))
-NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact", "so100_v2"])            # reason_ends.NO_REASONING: only by name, for a pilot
-FIRST_ONLY = "hydra,fmb,molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
+NO_REASONING = ",".join([s for s in SWITCHES if s not in ON] + ["yam_molmoact", "so100_v2", "hydra", "fmb"])            # reason_ends.NO_REASONING: only by name, for a pilot
+FIRST_ONLY = "molmoact_household,molmoact_tabletop,armnetbench"      # labelled in the first round alone
 NEW_ONLY = ""                                  # the sources whose labels of the newest run in LONG count (reason_ends.ASKS)
 LONG = ("off", "sensors16")                   # the runs over whole sources: detached, several passes, failed chains again; any other name is a pilot
 OLD_RUNS = ("sensors15", "sensors9", "sensors6")            # reason_ask.ASKED_BY: other rules than this code's; to go on with one, use the checkout it was started from

@@ -905,13 +905,16 @@ def pick_only(source: str, env=None) -> bool:
     return source in PICKS and _switch(source, env) == "pick"
 
 
-# Sources whose reasoning is left out by decision; their actions and video stay
+# Sources whose reasoning is left out by decision; their actions, video and value data stay. hydra and fmb since the final audit, 20261228-0354, which
+# passed the five sources that are left: bridge, so100_v1, armnetbench, molmoact_household and molmoact_tabletop (9 to 18% wrong steps, the bar is 20%)
 NO_REASONING = {"droid": "reasoning that is left out: 25% of its steps were wrong in the independent read of 27 December (60 of 237), most of them ahead of the video or about another object",
                 "yam_molmoact": "reasoning that is left out: about half its steps were wrong in the pilots of 26 and 27 December, most of them about another plate",
                 "so100_v2": "reasoning that is left out: 25% of its steps were wrong in two independent reads of 27 December, after every drop rule, two fifths of them in one long chain of many objects each time",
                 "so100_v3": "reasoning that is left out: 27% of its steps were wrong in the independent read of 27 December",
                 "yam_abc": "reasoning that is left out: 37% of its steps were wrong in the pilot of 27 December (59 of 159), most of them about another object, or with a memory that never catches up",
-                "fractal": "reasoning that is left out: 34% of its steps were wrong in the pilot of 27 December on drawers and fridge doors, and none of its labels are by requests that passed (ASKS)"}
+                "fractal": "reasoning that is left out: 34% of its steps were wrong in the pilot of 27 December on drawers and fridge doors, and none of its labels are by requests that passed (ASKS)",
+                "hydra": "reasoning that is left out: 56% of its steps were wrong in the final audit of 28 December (20261228-0354): on its long tasks the label loses its place and does not recover",
+                "fmb": "reasoning that is left out: 33% of its steps were wrong in the final audit of 28 December (20261228-0354): it calls the stand where a piece is regripped the final insertion"}
 for _s in SWITCHES:
     if switched_on(_s):
         del NO_REASONING[_s]

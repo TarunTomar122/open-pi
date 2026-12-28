@@ -221,11 +221,11 @@ def _reason_ends():
 # 25 Dec, with the second round of labels (stages/00-set-the-table/data/reason_more.py): the community SO-100 sets and
 # YAM joined. WidowX, Franka and Google keep their ratio to each other (35 : 35 : 20), and SO-100/101 and YAM get as much
 # as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
-# draws. Since DROID, YAM, so100_v2, so100_v3 and Fractal left (below) that part is 68% for WidowX (its cap), 6% for SO-100/101, 5% for Franka and none for Google and YAM: 5.7% of all draws, 7.0% in the cool-down
-# (from the row counts of train.py's start-up table on the full stores). so100_v1, FMB and MolmoAct are at the limit of passes, so $OPI_V2_REASON_PASSES moves theirs and $OPI_V2_REASON_SHARE hardly does (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+# draws. Since DROID, YAM, so100_v2, so100_v3, Fractal, Hydra and FMB left (below) that part is 68% for WidowX (its cap), 6% for SO-100/101, 0.3% for Franka and none for Google and YAM: 4.9% of all draws, 6.0% in the cool-down
+# (counted with this loader on the full stores). so100_v1 and MolmoAct are at the limit of passes, so $OPI_V2_REASON_PASSES moves theirs and $OPI_V2_REASON_SHARE hardly does (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
 # 27 Dec: DROID, Fractal, yam_abc, yam_molmoact, so100_v2 and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other, but Fractal's share goes to those other than Bridge; the rest of the
 # Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3, $OPI_V2_FRACTAL_REASONING=1 Fractal (once labels of its count, reason_ends.ASKS),
-# $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone.
+# $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone. 28 Dec: hydra and fmb left too (the final audit, 20261228-0354: 56 and 33% wrong steps).
 # REASON_MIX and REASON_ROBOT are made from these when somebody first asks for them (reason_tables): that reads reason_ends.py, which the packers' images do not have,
 # and a packer opens its store with this module (V2Frames) without ever drawing reasoning.
 _REASON_ALL = {"bridge": 0.27,
