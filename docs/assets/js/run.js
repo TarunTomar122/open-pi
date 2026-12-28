@@ -4,6 +4,7 @@
 //   now.step      training step reached
 //   now.eta       when this part ends, ISO time in UTC
 //   now.updated   time of this check-in, ISO time in UTC. After 3 hours the page stops saying "Live".
+//   now.live_until  optional, ISO time in UTC: keep saying "Live" until then instead of for 3 hours
 //   now.text      the words in the status line; the page adds "Live" and "(X% done)"
 // Change when a test finishes:
 //   rows          add one row per test: run, step, wins, tries, rounds, and tasks (task, wins, tries) if known.
@@ -56,7 +57,7 @@
   }
   function renderStatus(d) {
     var n = d.run_page.now, box = $("#status"), age = Date.now() - new Date(n.updated), eta = new Date(n.eta || NaN);
-    var active = n.status === "training" || n.status === "testing", live = active && age < STALE_HOURS * 3.6e6;
+    var active = n.status === "training" || n.status === "testing", live = active && (n.live_until ? Date.now() < new Date(n.live_until) : age < STALE_HOURS * 3.6e6);
     box.textContent = ""; box.hidden = false; box.classList.toggle("on", live);
     var side = ["updated " + ago(age) + " ago"];
     if (live && eta > Date.now()) side.push("this part ends about " + utc(eta));
