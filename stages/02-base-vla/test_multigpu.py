@@ -791,10 +791,22 @@ def test_background_save():
     alone = MG.BackgroundSave(MG.Dist(), 5)
     done = []
     alone.start("a", [lambda: (time.sleep(0.2), done.append(1))])
-    assert not done and not alone.failed()
+    assert not done and not alone.failed() and alone.writing()
     alone.start("b", [lambda: done.append(2), lambda: 1 / 0, lambda: done.append(3)])
     alone.thread.join()
-    assert done == [1, 2] and alone.failed()
+    assert done == [1, 2] and alone.failed() and not alone.writing()
+    sys.path.insert(0, str(V.REPO))
+    import tempfile
+    from tools.run_logger import RunLogger             # while a save is written the log's lines go on, and status.json waits
+    with tempfile.TemporaryDirectory() as d:
+        log, busy = RunLogger(d, "x", 9, {}, publish=False), [True]
+        log.disk_busy = lambda: busy[0]
+        at = lambda: (json.loads((log.dir / "status.json").read_text())["step"], len((log.dir / "metrics.jsonl").read_text().splitlines()))
+        log.log(1)
+        assert at() == (0, 1), at()
+        busy[0] = False
+        log.log(2)
+        assert at() == (2, 2), at()
     try:
         alone.start("c", [])
         raise AssertionError("the failure was lost")

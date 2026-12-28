@@ -639,6 +639,9 @@ class BackgroundSave:
     def failed(self) -> bool:
         return self.error is not None
 
+    def writing(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
     def join(self):
         if self.thread is not None:
             self.thread.join()

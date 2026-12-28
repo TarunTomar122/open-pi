@@ -53,6 +53,7 @@ class RunLogger:
         self.publish_every = publish_every_hours * 3600
         self.publish_on = publish
         self._proc = None
+        self.disk_busy = lambda: False  # True while something big is written to the same disk: log() leaves status.json alone
         self._last_publish = time.time()  # the first publish waits one interval
         self._t0 = time.time()
         self._step0 = None
@@ -92,7 +93,8 @@ class RunLogger:
                 row[key] = value
         row.update(extra)
         self._metrics.write(json.dumps(row) + "\n")
-        self.status(step, "training")
+        if not self.disk_busy():
+            self.status(step, "training")
         self.maybe_publish()
 
     def status(self, step, status="training", message=None):

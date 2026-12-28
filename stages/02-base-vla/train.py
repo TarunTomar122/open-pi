@@ -2576,6 +2576,7 @@ def train(a, dist):
     saver = MG.BackgroundSave(dist, a.dist_timeout_min) if a.async_save else None
     if saver is not None:
         print("checkpoints: written by a thread while training goes on (--async-save)", flush=True)
+        log.disk_busy = saver.writing            # on a Modal volume a new file waited up to 17 s for the checkpoint, and every GPU with it
 
     def saved_at(at):
         """<out>/ckpt/step.json, once the checkpoint is whole. For modal/keep_running.py, which has no torch to read the checkpoint with."""
