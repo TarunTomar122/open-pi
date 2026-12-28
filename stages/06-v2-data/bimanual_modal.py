@@ -385,7 +385,7 @@ def _files(source: str, k: int, units: list[dict]) -> set[str]:
     return {v for u in units for v, _ in u["wrist"]} | (set() if _main_done(source, k) else {u["video"] for u in units})
 
 
-@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=5400, retries=1, max_containers=16)
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=5400, retries=1, max_containers=6)          # a modest rate at the Hub
 def fineart_shard(k: int) -> list[dict]:
     _code()
     from concurrent.futures import ThreadPoolExecutor
@@ -402,7 +402,7 @@ def fineart_shard(k: int) -> list[dict]:
     return [dict(r, download_gb=round(gb, 1), download_s=dl)]
 
 
-@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=4 * 3600, retries=1, max_containers=24)
+@app.function(image=image, volumes={DATA: vol}, secrets=secrets, cpu=CPU, memory=16384, timeout=4 * 3600, retries=1, max_containers=6)          # a modest rate at the Hub
 def agibot_task(task: str, parts: list, ks: list[int]) -> list[dict]:
     """Every shard of one task, from one pass over its archive."""
     _code()
