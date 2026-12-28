@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T07:42:00Z",
+  "updated": "2026-12-28T08:15:00Z",
   "current": 6,
-  "next": "The third round of Stage 5 practice is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished, and the main run waits for our review. Four new datasets are packed and fully prepared, the action tokenizer is refitted, and next we add the new sets to the training mix.",
+  "next": "The third round of Stage 5 practice is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. We are rebuilding the index that training reads from, and then one last data check runs. The main run waits for our final go.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -393,7 +393,7 @@
           "weight": 0.5,
           "status": "done",
           "date": "2026-12-24",
-          "note": "Most sets are open (CC BY 4.0, Apache-2.0, MIT or CDLA-Permissive-2.0). AgiBot World (CC BY-NC-SA 4.0), EgoDex (CC BY-NC-ND 4.0) and EPIC-KITCHENS (CC BY-NC 4.0) are non-commercial, and SOAR states no data licence. We use those four privately and never pass them on. Something-Something v2 is left out, because its research licence forbids public weights. The licence of the v2 weights is to be decided."
+          "note": "Most sets are open (CC BY 4.0, Apache-2.0, MIT or CDLA-Permissive-2.0). AgiBot World and Galaxea (CC BY-NC-SA 4.0), EgoDex (CC BY-NC-ND 4.0), and EPIC-KITCHENS and TRI Raiden (CC BY-NC 4.0) are non-commercial, and SOAR states no data licence. We use those six privately and never pass them on. Something-Something v2 is left out, because its research licence forbids public weights. The licence of the v2 weights is to be decided."
         },
         {
           "name": "Wrote the v2 model code behind off switches: past frames as memory, reasoning, the value expert and several robots at once.",
@@ -420,7 +420,7 @@
           "weight": 1,
           "status": "done",
           "date": "2026-12-24",
-          "note": "Main mix: Franka 21.15%, Google robot 13.46%, WidowX 6.46%, SO-100/101 11.54%, two arms 22.39%, human video 15%, right and wrong attempts 10%. In the cool-down, the last 12% of the steps, robot demonstrations rise from 75% to 91.5%, human video falls to 4.5% and the attempts to 4%."
+          "note": "Main mix since 28 December, with the four new datasets: Franka 20.09%, Google robot 12.79%, WidowX 6.14%, SO-100/101 10.96%, two arms 25.02%, human video 15%, right and wrong attempts 10%. In the cool-down, the last 12% of the steps, robot demonstrations rise from 75% to 91.5%, human video falls to 4.5% and the attempts to 4%. The hours are after our filters."
         },
         {
           "name": "Pack four more datasets for v2: Galaxea R1 Lite, EO-Data, HABIT and TRI Raiden.",
@@ -441,12 +441,21 @@
           "weight": 0.5,
           "status": "doing",
           "progress": 0.33,
-          "note": "Two stores of two-armed data (Human-1M studio and RoboColosseum YAM) now have a true picture for each wrist, instead of one squeezed side-by-side picture. Four stores still use the squeezed picture (YAM ABC, FineART, AgiBot and MolmoAct YAM, about 22% of draws). Fixing them needs a very large download, so that waits for our decision. The main run can train on the squeezed pictures, as the dress rehearsal did."
+          "note": "Two stores of two-armed data (Human-1M studio and RoboColosseum YAM) now have a true picture for each wrist, instead of one squeezed side-by-side picture. Four stores still use the squeezed picture (YAM ABC, FineART, AgiBot and MolmoAct YAM, about 21% of draws). Fixing them needs a very large download, so that waits for our decision. The main run can train on the squeezed pictures, as the dress rehearsal did."
         },
         {
           "name": "Add the four new datasets to the v2 training mix.",
           "weight": 0.5,
-          "status": "todo"
+          "status": "done",
+          "date": "2026-12-28",
+          "note": "Galaxea R1 Lite and HABIT get 1.45% of the draws each, and TRI Raiden 0.85% for its demonstrations and 0.5% for its success and failure pairs. Every other robot set gives up a twentieth of its share, and human video stays at 15%. EO-Data makes up 4% of the picture questions."
+        },
+        {
+          "name": "Rebuild the index of the new mix, and check that the value expert cannot tell wins from failures without the pictures.",
+          "weight": 0.5,
+          "status": "doing",
+          "progress": 0,
+          "note": "The rebuild is running. The check, a shortcut probe, comes after it and is the last data check before launch."
         },
         {
           "name": "Check the full v2 code on 8 H100s.",
@@ -480,7 +489,7 @@
           "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
           "status": "doing",
-          "note": "Its new 2a with Qwen3-4B is done: 2,000 steps, gate passed on 26 December (65.8% on VQAv2, 83.6% of Bridge boxes found). The main run is 750,000 steps at batch 256, about 25 days on 8 H100s or about 13 on 16; it starts from that 2a and waits for our review of the dress rehearsal.",
+          "note": "Its new 2a with Qwen3-4B is done: 2,000 steps, gate passed on 26 December (65.8% on VQAv2, 83.6% of Bridge boxes found). The main run is 750,000 steps at batch 256, about 25 days on 8 H100s or about 13 on 16; it starts from that 2a and waits for our final go.",
           "progress": 0.05
         },
         {
@@ -520,7 +529,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. The third round is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The main run waits for our review. Four new datasets are packed and fully prepared, the action tokenizer is refitted, and next we add the new sets to the training mix.",
+    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. The third round is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. We are rebuilding the index that training reads from, and then one last data check runs. The main run waits for our final go.",
     "open": "4",
     "lanes": [
       {
@@ -869,7 +878,7 @@
                 ],
                 [
                   "image-text",
-                  "loss weight 0.3, every 4th step"
+                  "loss weight 0.4, every 4th step; 55.5% Bridge boxes, 4% EO-Data, 5% general photo questions"
                 ],
                 [
                   "action loss",
@@ -885,7 +894,7 @@
             },
             "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the dress rehearsal of the 4B model is finished, and the main run waits for our review. The rehearsal ran 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare. Two things are not good yet at this early point: the model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. We will watch both in the main run. Before launch, we make checkpoint saves and the start-up check faster. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before). The loss weights and speed settings are now chosen: image-text every 4th step with weight 0.3, and 4 noise draws per action sample"
+            "status_note": "the dress rehearsal of the 4B model is finished, and the main run waits for our final go. The rehearsal ran 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare. Two things are not good yet at this early point: the model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. We will watch both in the main run. Before launch, we make checkpoint saves and the start-up check faster. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before). The loss weights and speed settings are now chosen: image-text every 4th step with weight 0.4, and 4 noise draws per action sample"
           },
           {
             "k": "ev",
@@ -935,7 +944,7 @@
             "to": 6,
             "cls": "side",
             "title": "Reasoning labels",
-            "sub": "Bridge, four smaller sources and one new SO-100 set",
+            "sub": "Bridge and four smaller sources",
             "detail": {
               "title": "Reasoning labels for v2",
               "when": "days 1–6, off the GPU",
@@ -944,15 +953,15 @@
               "specs": [
                 [
                   "in v2",
-                  "Bridge, FMB, Hydra, MolmoAct, ArmnetBench (SO-101) and one new SO-100 set (about 11% wrong)"
+                  "Bridge (17.6% wrong steps), ArmnetBench (16.5%), one SO-100 set (14.6%), MolmoAct Household (12.4%) and Tabletop (9.0%)"
                 ],
                 [
                   "left out",
-                  "Fractal (49% wrong), DROID, YAM and the other two SO-100 sets"
+                  "Hydra (56% wrong), FMB (33%), Fractal, DROID, YAM and the other two SO-100 sets"
                 ],
                 [
                   "share",
-                  "about 6% of v2 draws"
+                  "about 5% of v2 draws, plus 2.9% with only the name of the current step"
                 ],
                 [
                   "checks",
@@ -971,7 +980,7 @@
               "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
             },
             "status": "done",
-            "status_note": "Bridge is done and public. One new SO-100 set passed our check and goes into v2. The reasoning for Fractal, DROID, YAM and the other two SO-100 sets failed and stays out. The new SO-100 labels are published: 2,005 episodes with 17,653 reasoning steps after the checks. We also found 258 more episodes with wrong instructions, and they leave the training mix. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
+            "status_note": "Bridge is done and public. Five sources passed our final check and go into v2: Bridge, ArmnetBench, one SO-100 set, and MolmoAct Household and Tabletop. The reasoning for Hydra, FMB, Fractal, DROID, YAM and the other two SO-100 sets failed and stays out. Their robot data stays. The new SO-100 labels are published: 2,005 episodes with 17,653 reasoning steps after the checks. We also found 258 more episodes with wrong instructions, and they leave the training mix. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
             "name": "Reasoning dataset",
             "progress": 1.0
           },
@@ -981,7 +990,7 @@
             "to": 7,
             "cls": "side",
             "title": "v2 data",
-            "sub": "about 3,950 hours in the mix, four new sets packed",
+            "sub": "about 3,950 hours in the mix, with four new sets",
             "detail": {
               "title": "Multi-robot data for v2",
               "when": "days 3–7, off the GPU",
@@ -990,7 +999,7 @@
               "specs": [
                 [
                   "sources",
-                  "29 sets: seven kinds of robot, human video, and right and wrong attempts"
+                  "31 sets in the mix: eight kinds of robot, human video, and right and wrong attempts"
                 ],
                 [
                   "disk",
@@ -1009,7 +1018,7 @@
               "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
             "status": "now",
-            "status_note": "about 3,950 hours are packed, checked and in the mix. Four new datasets are packed too: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). All four are fully prepared, and the action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. Next, we add the new sets to the training mix",
+            "status_note": "about 3,950 hours are in the mix after our filters, including four new datasets: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). The action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. We are rebuilding the index of the new mix, and then the last data check runs",
             "name": "v2 robot data"
           }
         ]
@@ -1271,7 +1280,7 @@
         "name": "Separate wrist pictures for two-armed robots",
         "status": "now",
         "progress": 0.33,
-        "note": "two stores of two-armed data (Human-1M studio and RoboColosseum YAM) now have a true picture for each wrist, instead of one squeezed side-by-side picture. Four stores still use the squeezed picture (YAM ABC, FineART, AgiBot and MolmoAct YAM, about 22% of draws). Fixing them needs a very large download, so that waits for our decision. The main run can train on the squeezed pictures, as the dress rehearsal did"
+        "note": "two stores of two-armed data (Human-1M studio and RoboColosseum YAM) now have a true picture for each wrist, instead of one squeezed side-by-side picture. Four stores still use the squeezed picture (YAM ABC, FineART, AgiBot and MolmoAct YAM, about 21% of draws). Fixing them needs a very large download, so that waits for our decision. The main run can train on the squeezed pictures, as the dress rehearsal did"
       },
       {
         "name": "Video check with Ivy",
@@ -1302,13 +1311,25 @@
       },
       {
         "name": "Add the new datasets to the mix",
+        "status": "done",
+        "note": "all four are in the mix since 28 December. Galaxea R1 Lite and HABIT get 1.45% of the draws each, and TRI Raiden 0.85% for its demonstrations and 0.5% for its pairs. Every other robot set gives up a twentieth of its share. EO-Data makes up 4% of the picture questions. The mix holds about 3,950 hours after our filters",
+        "progress": 1.0
+      },
+      {
+        "name": "Rebuild the index of the new mix",
+        "status": "now",
+        "progress": 0,
+        "note": "training reads its samples through an index, and the new sets change it. The rebuild is running"
+      },
+      {
+        "name": "Shortcut probe",
         "status": "next",
-        "note": "the four new sets are prepared but not in the training mix yet, and the 3,950 hours do not count them"
+        "note": "the last data check before launch. It tests whether the value expert could tell wins from failures without looking at the pictures. Then the main run waits for our final go"
       },
       {
         "name": "Multi-robot reasoning chains",
         "status": "done",
-        "note": "the labels are finished. A separate model read 20 sample chains from each new set, and a set had to be under 20% wrong to go in. One SO-100 set passed (about 11% wrong) and goes into v2. Fractal (49% wrong), DROID, YAM and the other two SO-100 sets failed, so their reasoning stays out of v2. Reasoning is about 6% of what v2 trains on. The new SO-100 labels are published: 2,005 episodes with 17,653 reasoning steps after the checks. We also found 258 more episodes with wrong instructions, and they leave the training mix. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
+        "note": "the labels are finished. A separate model read 20 sample chains from each new set, and a set had to be under 20% wrong to go in. After the final check, five sources go into v2: Bridge (17.6% wrong steps), ArmnetBench (16.5%), one SO-100 set (14.6%), MolmoAct Household (12.4%) and Tabletop (9.0%). Hydra (56%), FMB (33%), Fractal, DROID, YAM and the other two SO-100 sets failed, so their reasoning stays out and only their robot data is used. Reasoning is about 5% of what v2 trains on, and another 2.9% carries only the name of the current step. The new SO-100 labels are published: 2,005 episodes with 17,653 reasoning steps after the checks. We also found 258 more episodes with wrong instructions, and they leave the training mix. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
         "progress": 1.0
       },
       {
@@ -1343,7 +1364,7 @@
         "name": "Loss weight check",
         "status": "done",
         "progress": 1.0,
-        "note": "the model keeps its box skill best when it trains on image-text every 4th step with loss weight 0.3. The box score was 63.7 at step 4,000, against 39.8 for the other schedule we compared, at no cost to the robot losses. This is now the v2 default. In the 4B dress rehearsal the box score was 77.3 at step 1,000, above the 73.6 we require"
+        "note": "the model keeps its box skill best when it trains on image-text every 4th step with loss weight 0.3. The box score was 63.7 at step 4,000, against 39.8 for the other schedule we compared, at no cost to the robot losses. The main run uses the same schedule with weight 0.4. In the 4B dress rehearsal the box score was 77.3 at step 1,000, above the 73.6 we require"
       },
       {
         "name": "Speed options",

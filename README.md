@@ -17,8 +17,8 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 
 ## Now, next, then
 
-- **Now, more practice and getting v2 ready.** Our best pilot (v1) model finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. After two rounds of practice on the test tasks themselves, at new start positions, it finishes 59.4%, up from 40.3%; that is not a zero-shot score. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The main run waits for our review.
-- **Next, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 7 kinds of robot, some with two arms.
+- **Now, more practice and getting v2 ready.** Our best pilot (v1) model finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. After two rounds of practice on the test tasks themselves, at new start positions, it finishes 59.4%, up from 40.3%; that is not a zero-shot score. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The main run waits for our final go.
+- **Next, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 8 kinds of robot, some with two arms.
 - **Then, a release for SO-100 and SO-101 arms.** v2 learns from about 220 hours of their community demos from the start; then we release a base model and a LeRobot kit on Hugging Face for these low-cost arms.
 
 <details><summary><b>What the pilot taught us</b></summary>
@@ -41,7 +41,7 @@ Most robot models start from a vision-language model someone else trained. π1 s
 | | Run v1, the pilot | Run v2, the main run |
 |---|---|---|
 | Language model | Qwen3-1.7B (about 2.5B in all) | Qwen3-4B (about 5.4B in all) |
-| Robots | one (WidowX, from BridgeData V2) | seven kinds, with one or two arms (Franka, Google robot, WidowX, SO-100/101, YAM, ALOHA, AgiBot G1) |
+| Robots | one (WidowX, from BridgeData V2) | eight kinds, with one or two arms (Franka, Google robot, WidowX, SO-100/101, YAM, ALOHA, AgiBot G1, Galaxea R1 Lite) |
 | Adds | seeing, acting, predicting video, then reasoning and a value expert | memory of the last five seconds, with video, reasoning and the value expert from the start |
 | Data | about 53,000 Bridge clips | about 3,950 hours of robot and human video |
 | Compute | about 150 GPU-hours | about 4,800 to 5,000 H100-hours (about 25 days on 8 H100s, or about 13 on 16) |
@@ -51,17 +51,17 @@ Most robot models start from a vision-language model someone else trained. π1 s
 
 Run v1 trains on [BridgeData V2](https://rail-berkeley.github.io/bridgedata/) (about 53,000 clips of a small arm doing kitchen-toy tasks), about 3.5M image questions, and future video frames. We test in [SimplerEnv](https://github.com/simpler-env/SimplerEnv), so no real robot is needed.
 
-Run v2 mixes seven kinds of robot, about 830 hours of human video and robot attempts marked right or wrong, with no robot as the main one. The cool-down is the last 12% of the steps, while the learning rate falls.
+Run v2 mixes eight kinds of robot, about 810 hours of human video and robot attempts marked right or wrong, with no robot as the main one. The cool-down is the last 12% of the steps, while the learning rate falls. Hours are what we train on, after our filters.
 
 | Group | Hours | Main mix | Cool-down |
 |---|---:|---:|---:|
-| Franka | 434 | 21.15% | 25.8% |
-| Google robot | 503 | 13.46% | 16.4% |
-| WidowX | 75 | 6.46% | 7.9% |
-| SO-100 and SO-101 | 219 | 11.54% | 14.1% |
-| Two arms | 1,750 | 22.39% | 27.3% |
-| Human video | 830 | 15% | 4.5% |
-| Judge data, right and wrong attempts | 137 | 10% | 4% |
+| Franka | 414 | 20.09% | 24.5% |
+| Google robot | 448 | 12.79% | 15.6% |
+| WidowX | 70 | 6.14% | 7.5% |
+| SO-100 and SO-101 | 157 | 10.96% | 13.4% |
+| Two arms | 1,943 | 25.02% | 30.5% |
+| Human video | 812 | 15% | 4.5% |
+| Judge data, right and wrong attempts | 107 | 10% | 4% |
 
 Every set keeps its own licence. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) lists each one with its licence and says which stay private.
 
@@ -134,7 +134,7 @@ This project depends on open work by others. Thank you to everyone who released 
 - [The Wan video compressor](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers): the frozen model that squeezes future frames into the small form the video part predicts.
 - [Embodied Chain-of-Thought labels](https://huggingface.co/Embodied-CoT): the subtask labels, object boxes and gripper positions for BridgeData. They are not copied into this repository.
 - [open-pi-zero](https://github.com/allenzren/open-pi-zero): a public model trained on BridgeData, whose published score we must reproduce before we trust our own testing.
-- For run v2: DROID, RT-1 (Fractal), BC-Z, the LeRobot community sets, MolmoAct, FMB, Stanford Hydra, Taco Play, ArmnetBench, RoboArena, ABC-130k, FineART, AgiBot World, Human-1M, EgoDex, EPIC-KITCHENS, HoloAssist, SOAR, RoboColosseum, RoboPoint, Robo2VLM, RefSpatial and GQA. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) credits each one with its licence.
+- For run v2: DROID, RT-1 (Fractal), BC-Z, the LeRobot community sets, MolmoAct, FMB, Stanford Hydra, ArmnetBench, RoboArena, ABC-130k, FineART, AgiBot World, Human-1M, EgoDex, EPIC-KITCHENS, HoloAssist, SOAR, RoboColosseum, Galaxea, HABIT, TRI Raiden, EO-Data, RoboPoint, Robo2VLM, RefSpatial and GQA. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) credits each one with its licence.
 - [FAST](https://www.pi.website/research/fast): the action tokenizer whose method we follow.
 - The [π1 report](https://www.pi.website/download/pi1.pdf) by Physical Intelligence, which this whole project studies.
 
