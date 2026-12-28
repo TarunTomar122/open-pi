@@ -468,10 +468,20 @@ def mask_sizes(mask):
     return (mask, (0, 3)) if torch.is_tensor(mask) else (mask[1], (0, 1))
 
 
+WHOLE = [True]           # False: whole() leaves a view alone (modal/v2_sysprobe.py measures what that costs)
+
+
+def whole(t):
+    """In training, the LM's keys or values as a block of their own when they are a view of a longer one. The compiled layer fixes
+    whether its input has gaps. The value expert reads copies as long as a GPU's batch has action negatives, and a cut view when it has
+    none (v2.value_pass): the first such batch made that GPU compile the layer again, about 12 s in which all the others wait."""
+    return t.contiguous() if WHOLE[0] and torch.is_grad_enabled() else t
+
+
 def run_expert(m, x, k_lm, v_lm, cos, sin, mask, rope, mod, recompute=False):
     """m: a vla.ExpertLayer; mod: None, or VideoParts' (scales and shifts per segment, the layer's offsets, each row's
     segment, the first row they apply to)."""
-    start = 0 if mod is None else mod[3]
+    start, k_lm, v_lm = 0 if mod is None else mod[3], whole(k_lm), whole(v_lm)
     sizes = [(x, 0), (k_lm, (0, 1)), (v_lm, (0, 1)), (cos, 0), (sin, 0), mask_sizes(mask), (rope[0], (0, 1)), (rope[1], (0, 1))]
     if mod is not None:
         sizes += [(mod[0], 0), (mod[2], 0)]
@@ -490,7 +500,7 @@ def expert_stack(x, kv, cos, sin, mask, rope, ws, shape):
 
 def run_stack(layers, x, kv, cos, sin, mask, rope):
     """layers: vla.ExpertLayers of one shape, without an adaptive norm; kv: a (keys, values) pair of the LM for each."""
-    m, kv = layers[0], tuple((k, v) for k, v in kv)
+    m, kv = layers[0], tuple((whole(k), whole(v)) for k, v in kv)
     sizes = [(x, 0), (cos, 0), (sin, 0), mask_sizes(mask), (rope[0], (0, 1)), (rope[1], (0, 1))] + [(t, (0, 1)) for p in kv for t in p]
     return call(expert_stack, (x, kv, cos, sin, mask, tuple(rope), tuple(expert_weights(l) for l in layers)),
                 (1e-6, m.heads, m.kv_heads, m.head_dim, 0), sizes)

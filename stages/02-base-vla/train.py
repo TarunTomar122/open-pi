@@ -640,6 +640,19 @@ def bad_step_for_test(a, step) -> bool:
     return a.smoke and str(step + 1) in os.environ.get("OPI_TEST_BAD_STEPS", "").split(",")
 
 
+FULL_COLLECTION = 500      # steps
+
+
+def settle_garbage():
+    """Python's garbage collector no longer looks at what is there now: the data sources' 3.4 million objects, which stay for the whole run. A
+    full collection went through them all, 2 s and more on one GPU's process at a step of its own while the others wait. What is new since is
+    still collected: the young objects as always, everything every FULL_COLLECTION steps, on all GPUs at the same step (0.25 s)."""
+    gc.unfreeze()
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(*gc.get_threshold()[:2], 1 << 30)      # no full collection by itself
+
+
 def take(it, n):
     return [next(it) for _ in range(n)]
 
@@ -2858,6 +2871,7 @@ def train(a, dist):
         print(f"warning: no {baseline_json.name}; make it with gate.py --as-baseline on a projector-only checkpoint, "
               "or the final gate cannot compare", flush=True)
     dist.stepping = True
+    settle_garbage()
     if resume:
         saved_at(step)      # an older checkpoint may have been put back by hand: the file still had the newer one's step
     try:
@@ -2888,8 +2902,10 @@ def train(a, dist):
                         saver.join()
                     end_workers(robot_it)                # the main mix's, before the cool-down's start
                     robot_it = None
+                    gc.unfreeze()                        # settle_garbage's: what is frozen is never freed
                     gc.collect()
                     cooling, (_, robot_it) = True, cooldown_stream(step)
+                    settle_garbage()                     # the cool-down's sources are new
                     if feed is not None:
                         feed_robot()
                 t_wait = time.time()
@@ -3238,6 +3254,8 @@ def train(a, dist):
                 validate(step)
                 t_log = time.time()
             listen()
+            if step % FULL_COLLECTION == 0:
+                gc.collect()
             due = time.time() - last_ckpt > a.ckpt_every_min * 60 or step == a.ckpt_at
             over = bool(a.max_hours and time.time() - t_start > a.max_hours * 3600)
             lost = [saver.failed()] if saver is not None else []

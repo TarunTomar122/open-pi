@@ -6828,6 +6828,36 @@ def test_row_counts_compile_once():
     return {f"{k}: graphs compiled at {', '.join(map(str, counts))} rows": v for k, v in out.items()}
 
 
+def test_no_negatives_compiles_nothing():
+    """A batch in which no row was drawn as an action negative hands the value expert a slice of the LM's keys and values and
+    not a fresh copy. The compiled layer must not notice (fast_lm.whole): without it torch compiles the layer once more, at some
+    step of its own on every GPU, while all the others wait."""
+    import fast_lm as FL
+    g, ex = np.random.default_rng(4), []
+    for k in range(12):
+        ex.append(W.v2_example(prompter(), dict(latent_rows()[k % 3], text_emb=g.normal(0, 1, 768).astype(np.float32), has_text=True), S_LAT, None,
+                               mode=("full", "none", "subtask", "none")[k % 4]))
+        ex[-1].update(neg_seed=100 + k)
+    stats, out, old = torch._dynamo.utils.counters["stats"], {}, FL.WHOLE[0]
+    for name, fixed in (("as it was", False), ("fixed", True)):
+        m = clean_model(0.5, 0.5)
+        torch._dynamo.reset()
+        FL.COMPILED.clear()
+        FL.WHOLE[0] = fixed
+        try:
+            graphs = []
+            for rows, negatives in ((12, True), (8, True), (10, True), (9, True), (12, False), (8, False)):
+                o, _ = c1_step(W.collate([dict(x, neg_pick=negatives and k % 2 == 0) for k, x in enumerate(ex[:rows])]), how="compiled", model=m)
+                assert math.isfinite(o["loss"])
+                graphs.append(int(stats["unique_graphs"]))
+        finally:
+            FL.COMPILED.clear()
+            FL.WHOLE[0] = old
+        out[name] = [b - a for a, b in zip(graphs, graphs[1:])]
+    assert out["fixed"][2:] == [0, 0, 0] and out["as it was"][3] > 0, out
+    return out
+
+
 def test_wan_prefetch():
     """--wan-prefetch: the frozen encoder in the feed's thread, one step ahead. The latents of every batch are those of the
     step's own call bit for bit, in the batches' order, with and without a source's own statistics; the time and the frames count for the step that trains on
@@ -8711,7 +8741,7 @@ TESTS = [test_no_motion_past_end, test_state_clip, test_action_clip, test_action
          test_wrist_off_identical, test_wrist_loader_run, test_two_wrist_run, test_mix_cache, test_fixed_val, test_fixed_val_one_lm_pass, test_fixed_val_run, test_weights_every, test_human_video, test_human_video_run, test_human_hands, test_robot_steps,
          test_action_latent_mask, test_action_latent_batches, test_serve_action_latent,
          test_image_text_ratio, test_vit_text_required, test_packed_lm, test_advantages_read_later, test_pinned_batch, test_lm_checkpoint_skip, test_two_wrist_memory_note, test_draw_costs, test_compiled_vision, test_logits_in_place, test_one_lm_pass, test_vit_text_every_source,
-         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_fast_experts, test_two_backward, test_sparse_last_lm, test_varlen_lm, test_c1_flags, test_row_counts_compile_once, test_wan_prefetch, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
+         test_clean_action_mask, test_clean_action_loss, test_packed_video, test_fast_experts, test_two_backward, test_sparse_last_lm, test_varlen_lm, test_c1_flags, test_row_counts_compile_once, test_no_negatives_compiles_nothing, test_wan_prefetch, test_source_losses, test_stage_reads_parts, test_stage_reads_validation,
          test_video_motion_weight, test_reason_split, test_bridge_v2_switches,
          test_marker_rows, test_marker_rows_run, test_v1_unchanged]
 
