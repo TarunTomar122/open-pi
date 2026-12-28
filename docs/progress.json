@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T00:10:00Z",
+  "updated": "2026-12-28T00:42:00Z",
   "current": 6,
-  "next": "Stage 5 goes on with more practice rounds: we found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The main run waits for the full report of its dress rehearsal, which is running on 8 GPUs.",
+  "next": "A third round of Stage 5 practice is training. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The main run waits for the full report of its dress rehearsal, which is running on 8 GPUs. Four new datasets are packed, and next we add them to the training mix.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -368,7 +368,7 @@
           "weight": 2,
           "status": "doing",
           "progress": 0.5,
-          "note": "Restarted on 27 December from Stage 2b at step 27,172. Two rounds are done: 59.4% of 288 standard test tries (171), up from 40.3% (116) before practice and 55.6% (160) after round 1. The 24 standard test positions are held out and never used to pick a round. This is practice on the test tasks themselves, so it is not a zero-shot score; that stays 37.2%. More rounds are planned."
+          "note": "Restarted on 27 December from Stage 2b at step 27,172. Two rounds are done: 59.4% of 288 standard test tries (171), up from 40.3% (116) before practice and 55.6% (160) after round 1. The 24 standard test positions are held out and never used to pick a round. This is practice on the test tasks themselves, so it is not a zero-shot score; that stays 37.2%. A third round is training."
         }
       ],
       "short": "Value expert"
@@ -423,11 +423,16 @@
           "note": "Main mix: Franka 21.15%, Google robot 13.46%, WidowX 6.46%, SO-100/101 11.54%, two arms 22.39%, human video 15%, right and wrong attempts 10%. In the cool-down, the last 12% of the steps, robot demonstrations rise from 75% to 91.5%, human video falls to 4.5% and the attempts to 4%."
         },
         {
-          "name": "Pack more datasets for v2: Galaxea R1 Lite arm demonstrations, EO-Data boxes and points, and HABIT.",
+          "name": "Pack four more datasets for v2: Galaxea R1 Lite, EO-Data, HABIT and TRI Raiden.",
           "weight": 1,
-          "status": "doing",
-          "progress": 0.67,
-          "note": "Packed on 27 December: Galaxea R1 Lite (7,012 episodes, 129 hours) and EO-Data (91,416 records). HABIT is being packed."
+          "status": "done",
+          "date": "2026-12-28",
+          "note": "Galaxea R1 Lite: 7,012 episodes, 129 hours. EO-Data: 91,416 records of boxes and points. HABIT: 8,240 episodes, 124 hours of two-arm Franka chores. TRI Raiden: 1,800 teleoperated demos (22 hours) for the policy, and 135 matched success and failure pairs (4.7 hours) for the value expert."
+        },
+        {
+          "name": "Add the four new datasets to the v2 training mix.",
+          "weight": 0.5,
+          "status": "todo"
         },
         {
           "name": "Check the full v2 code on 8 H100s.",
@@ -501,7 +506,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 5 works: after two rounds of practice in the simulator, our best v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. More rounds are planned. For v2, a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs, and the main run waits for its full report.",
+    "now": "Stage 5 works: after two rounds of practice in the simulator, our best v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. A third round is training. For v2, a 3,000-step dress rehearsal of the 4B model is running on 8 GPUs, and the main run waits for its full report. Four new datasets are packed, and next we add them to the training mix.",
     "open": "4",
     "lanes": [
       {
@@ -803,7 +808,7 @@
             },
             "status": "now",
             "progress": 0.5,
-            "status_note": "we restarted Stage 5 on 27 December and two rounds are done. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores. More rounds are planned",
+            "status_note": "we restarted Stage 5 on 27 December and two rounds are done. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores. A third round is training",
             "name": "5 · practise the test tasks"
           }
         ]
@@ -954,7 +959,7 @@
             "to": 7,
             "cls": "side",
             "title": "v2 data",
-            "sub": "about 3,950 hours packed, more being added",
+            "sub": "about 3,950 hours in the mix, four new sets packed",
             "detail": {
               "title": "Multi-robot data for v2",
               "when": "days 3–7, off the GPU",
@@ -982,7 +987,7 @@
               "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
             "status": "now",
-            "status_note": "about 3,950 hours are packed and checked, and we are adding more. On 27 December we packed Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 hours) and EO-Data boxes and points (91,416 records), and HABIT is being packed",
+            "status_note": "about 3,950 hours are packed, checked and in the mix. Four new datasets are packed too: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). Next, we add them to the training mix",
             "name": "v2 robot data"
           }
         ]
@@ -1015,14 +1020,14 @@
   "run_page": {
     "_about": "Every number on run.html. The field list, and which ones change at each check-in, is at the top of docs/assets/js/run.js.",
     "now": {
-      "status": "waiting",
-      "text": "Practice on the test tasks is back on, with two rounds done",
+      "status": "training",
+      "text": "A third round of practice on the test tasks is training",
       "block": "5",
       "from_step": 0,
       "step": 1,
       "to_step": 2,
       "eta": null,
-      "updated": "2026-12-27T23:22:00Z"
+      "updated": "2026-12-28T00:42:00Z"
     },
     "pilot_blocks": [
       "2a",
@@ -1261,10 +1266,15 @@
         "note": "830 hours: Human-1M (550 h) and EgoDex (149 h) with tracked hands, plus EPIC-KITCHENS (63 h) and HoloAssist (68 h). It teaches future frames 0.6 and 1.2 seconds ahead (0.8 and 1.6 on robots). EgoDex and EPIC-KITCHENS are non-commercial, so our copies stay private"
       },
       {
-        "name": "More datasets",
-        "status": "now",
-        "progress": 0.67,
-        "note": "packed on 27 December: Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 hours) and EO-Data boxes and points (91,416 records). HABIT is being packed. The 3,950 hours above do not count these yet"
+        "name": "Four more datasets packed",
+        "status": "done",
+        "progress": 1.0,
+        "note": "Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 h), EO-Data boxes and points (91,416 records), HABIT, two-arm Franka chores (8,240 episodes, 124 h), and TRI Raiden (1,800 teleoperated demos, 22 h, for the policy, plus 135 matched success and failure pairs, 4.7 h, for the value expert). We checked all 49 HABIT task texts against the video and fixed two. We also looked for steps done by the person instead of the robot and found none"
+      },
+      {
+        "name": "Add the new datasets to the mix",
+        "status": "next",
+        "note": "the four new sets are not in the training mix yet, and the 3,950 hours do not count them"
       },
       {
         "name": "Multi-robot reasoning chains",

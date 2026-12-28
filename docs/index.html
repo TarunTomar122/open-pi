@@ -409,7 +409,7 @@
     <h3 class="sub3">The data</h3>
     <p><b>About 3,950 hours of recordings.</b> Most are robot demonstrations, from seven kinds of robot with one or two arms. The rest is human video and robot attempts marked right or wrong. <a href="dataset.html">The dataset page</a> lists every set.</p>
     <p>Human video is about 830 hours. About 550 of them are from Human-1M, where people's hands are tracked, and about 150 are from EgoDex, also with hand poses. The model learns to predict future frames from all of it, and wrist movements from the tracked hands. Robots predict 0.8 and 1.6 seconds ahead. Human video uses 0.6 and 1.2 seconds, because hands move faster.</p>
-    <p><b>More data was packed on 27 December.</b> We added Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 hours) and EO-Data boxes and points (91,416 records). HABIT is being packed. The totals here do not count them yet.</p>
+    <p><b>Four new datasets are packed.</b> They are Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 hours), EO-Data boxes and points (91,416 records), HABIT, two-arm Franka chores (8,240 episodes, 124 hours), and TRI Raiden (1,800 demos, 22 hours, plus 135 matched success and failure pairs). Next, we add them to the training mix. The totals here do not count them yet.</p>
     <p><b>The mix.</b> We choose how often the model sees each group. No robot is the main one. The cool-down is the last 12% of the steps, where the learning rate falls and robot demonstrations go up to 91.5%.</p>
     <table class="mix num">
       <thead><tr><th>Group</th><th>Hours</th><th>Main mix</th><th>Cool-down</th></tr></thead>
@@ -592,7 +592,7 @@
         <tr><td>Eggplant in basket</td><td>11</td><td>39</td></tr>
       </tbody>
     </table>
-    <p>All four models took the same test on the same machine: 24 positions, 3 seeds and 4 tasks. Next, we plan more rounds. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores.</p>
+    <p>All four models took the same test on the same machine: 24 positions, 3 seeds and 4 tasks. A third round is training. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores.</p>
   </div>
 </div>
 
