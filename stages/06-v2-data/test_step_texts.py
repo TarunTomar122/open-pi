@@ -234,14 +234,36 @@ with contextlib.redirect_stdout(io.StringIO()):
                             R[f"{k0}{i}/{j}/sample"] = digest(s.get(i, draw))
                 if split == "train" and not idle:
                     sets[d] = s
-    w = {n: F.DEFAULT_MIX[n] for n in sets}
+    # the shares of 26 December for both codes, so that the mixes compare the code and not the table
+    w = dict(droid=0.1653, soar=0.0523, armnetbench=0.003, agibot=0.0442, yam_abc=0.1035, human1m_real=0.065, human1m_studio=0.035, egodex=0.02)
+    w = {n: w[n] for n in sets}
     mix = F.V2Mix(sets, w)
     R["mix"] = json.dumps(mix.contents(), sort_keys=True)
     for n, i in enumerate(np.random.default_rng(3).integers(0, len(mix), 500).tolist()):
         R[f"mix/{n}"] = digest([mix.locate(i), mix.partner(i), mix.get(i, draws[n % 24] + n)])
-    R["tables"] = digest([F.DEFAULT_MIX, F.COOLDOWN_MIX, F.MIX_GROUPS])
+    R["tables"] = [F.DEFAULT_MIX, F.COOLDOWN_MIX, F.MIX_GROUPS]
 json.dump(R, open(out, "w"))
 '''
+
+
+NEW_STORES = {"galaxea": "Bimanual", "habit": "Bimanual", "raiden_teleop": "Bimanual", "raiden_paired": "Value pool"}
+
+
+def without_new_stores() -> dict:
+    """The mix without the four stores of 28 December: what a run gave that did not know them."""
+    return {n: w for n, w in F.DEFAULT_MIX.items() if n not in NEW_STORES}
+
+
+def tables_moved(old: dict, new: dict) -> None:
+    """Takes the tables of shares out of two dumps and checks what 28 December changed in them, and nothing else: the four new stores came in, every
+    other robot source has 0.95 of its share, in both phases, and human video has what it had."""
+    (a, ac, ag), (b, bc, bg) = old.pop("tables"), new.pop("tables")
+    assert set(b) - set(a) == set(bc) - set(ac) == set(NEW_STORES) and set(a) <= set(b) and set(ac) <= set(bc) and list(ag) == list(bg)
+    keep = lambda n: 1.0 if n in ag["Human video"] else 0.95
+    for was, now in ((a, b), (ac, bc)):
+        assert all(abs(now[n] - keep(n) * x) < 1e-12 for n, x in was.items()) and abs(sum(now.values()) - 1) < 1e-9
+        assert all(now[n] > 0 for n in NEW_STORES)
+    assert all(set(bg[g]) - set(ag[g]) == {n for n, x in NEW_STORES.items() if x == g} and all(bg[g][n] == b[n] for n in bg[g]) for g in ag)
 
 
 def test_unchanged():
@@ -270,6 +292,8 @@ def test_unchanged():
         assert p.returncode == 0, p.stderr[-3000:]
         return json.loads((tmp / name).read_text())
     old, new = run(tmp / "old", "old.json"), run(REPO, "new.json")
+    whole = dict(new)
+    tables_moved(old, new)
     assert old.keys() == new.keys() and not [k for k in old if old[k] != new[k]], [k for k in old if old[k] != new.get(k)][:5]
     for n in hands:
         texts = [v for k, v in new.items() if k.startswith(n + "/train/0.0/") and k.endswith("/text")]
@@ -277,9 +301,9 @@ def test_unchanged():
     # the word means nothing on a hands' store, and the comparison sees a robot that has it
     for n in hands:
         declare(root, n)
-    assert run(REPO, "said.json") == new
+    assert run(REPO, "said.json") == whole
     declare(root, "droid")
-    diff = {k.split("/")[0] for k, v in run(REPO, "on.json").items() if v != new[k]}
+    diff = {k.split("/")[0] for k, v in run(REPO, "on.json").items() if v != whole[k]}
     assert diff == {"droid", "mix"}, diff
     print(f"  {len(new):,} outputs identical to {BEFORE}'s", flush=True)
 

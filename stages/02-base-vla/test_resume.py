@@ -193,6 +193,13 @@ def test_loader_options_run():
     assert "resumed from step 2" in T2._v2_loader_run(cmd, "resume-load")
 
 
+def test_text_every():
+    """A run from before 28 December has image-text on every 8th step: the refusal says that its own commit goes on with it."""
+    was = dict(vars(parse()), text_every=8)
+    assert refused(T.check_resume_args, parse(), was) == "the checkpoint was made with text_every=8, not 4; use a new --run-id, or resume from the run's own commit"
+    assert "own commit" not in refused(T.check_resume_args, parse(), dict(vars(parse()), batch=8))
+
+
 # ---------- M4: the image-text records ----------
 def test_text_records():
     """settle_text: the ids in their order and the count by source; a file more, a file less or another order is refused."""
@@ -222,6 +229,15 @@ def test_text_records():
         assert msg is None and "WARNING --allow-resume-changes" in out
         out, msg = said(T.settle_text, parse(), recs(tmp), {k: v for k, v in was.items() if k != "text_used"})
         assert msg is None and "does not say which image-text records" in out
+        # the mix's shares, changed under the same name; a checkpoint from before they were kept is not compared
+        assert a.text_used["shares"] == T.MIXES[a.mix]
+        other = dict(was, text_used=dict(was["text_used"], shares=dict(T.MIXES[a.mix], vqa=0.10)))
+        msg = refused(T.settle_text, parse(), recs(DATA), other)
+        assert "other shares of the image-text mix 2b-v2" in msg and "'vqa': 0.1," in msg and ALLOW in msg, msg
+        out, msg = said(T.settle_text, parse(ALLOW), recs(DATA), other)
+        assert msg is None and "WARNING --allow-resume-changes" in out
+        out, msg = said(T.settle_text, parse(), recs(DATA), dict(was, text_used={k: v for k, v in was["text_used"].items() if k != "shares"}))
+        assert msg is None and "does not say which image-text shares" in out and "not compared" in out
         # the same ids with another text, as after a change of turn_fixes.py: one word, a word moved between two answers, a turn between two records
         import pyarrow as pa
         plain = recs(DATA)
@@ -887,7 +903,7 @@ def test_wrist_sample_number():
     return dict(samples=n, with_wrist=views)
 
 
-TESTS = [test_steps_change, test_loader_options, test_loader_options_run, test_text_records, test_text_records_run, test_tokenizer_files,
+TESTS = [test_steps_change, test_loader_options, test_loader_options_run, test_text_every, test_text_records, test_text_records_run, test_tokenizer_files,
          test_interrupt, test_foreign_handler, test_foreign_handler_two_processes, test_step_file_after_a_rollback, test_refused_exit,
          test_two_arm_server, test_room_for_every_text, test_act_masks, test_stage_reads_run_steps, test_eval_ema_after_a_bad_step,
          test_eval_ema_run, test_too_long_codes, test_wrist_sample_number]

@@ -508,7 +508,7 @@ def test_bridge_text_rows(tmp_path, lists):
 def test_mix_without_taco():
     import v2_frames as F
     g = F.MIX_GROUPS["Franka"]
-    assert g["taco_play"] == 0 and abs(sum(g.values()) - 0.2115) < 1e-9 and abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9
+    assert g["taco_play"] == 0 and abs(sum(g.values()) - 0.200925) < 1e-9 and abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9
 
     class Rows:
         def __len__(self):

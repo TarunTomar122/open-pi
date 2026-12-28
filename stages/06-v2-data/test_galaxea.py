@@ -9,7 +9,7 @@ Run from the repo root:
   uv run stages/06-v2-data/test_galaxea.py -k gripper   # names holding "gripper" (one name, no comma list)
   OPI_GALAXEA_TABLES=<folder with subsets/<set>/meta and data> uv run ... -k real    # the rules on the source's own tables
 
-  registry    id 12, tag, 14 numbers, relative arm targets, two wrists; private everywhere; in no mix
+  registry    id 12, tag, 14 numbers, relative arm targets, two wrists; private everywhere; in the mix with a two-arm share and in the gates' list of stores
   gripper     packed and scaled grippers stay in 0 ... 1, state and action, any converter mix-up is caught
   drops       every rule of plan_set on an episode made to break it, and none on a good one
   misfiled    an episode with another task's steps is left out; paraphrases, few words and tiny sets are not
@@ -118,7 +118,10 @@ def test_registry():
     assert '"datasets/v2/galaxea/*"' in (HERE.parent / "00-set-the-table" / "data" / "hf_backup.py").read_text().split("NOT_BACKED_UP = [")[1].split("]")[0]
     # one split tag, one scale: another source under this one has to borrow galaxea's statistics
     assert not [n for n, s in SOURCES.items() if n != "galaxea" and SPLIT_TAGS.get(n, TAGS.get(n)) == "r1lite" and s.stats_from != "galaxea"]
-    assert "galaxea" not in F.DEFAULT_MIX and "galaxea" not in F.COOLDOWN_MIX and F.group_of("galaxea") == "Bimanual"
+    assert F.MIX_GROUPS["Bimanual"]["galaxea"] == F.DEFAULT_MIX["galaxea"] == 0.0145 and F.COOLDOWN_MIX["galaxea"] > 0.0145 and "galaxea" not in F.REASON_MIX
+    assert F.group_of("galaxea") == "Bimanual" and not F.is_failure("galaxea")
+    gates = (HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text()
+    assert '"galaxea": "derived/bimanual/galaxea/stage/datasets/v2/galaxea"' in gates.split("IN_VOLUME = {")[1].split("}")[0]
 
 
 def test_gripper():

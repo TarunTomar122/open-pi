@@ -52,9 +52,8 @@ BUCKETS = {
     "vqa": dict(groups=("D",)),                                       # R13 VQAv2, R17 A-OKVQA and Visual7W
     "captions": dict(groups=("E",)),                                  # R14 Localized Narratives
     "robot_grounding": dict(groups=("F",)),                           # varied robot and simulated scenes (RoboPoint, RefSpatial, LIBERO)
-    # EO-Data1.5M's boxes and points on pictures of real robots other than Bridge's (eo_grounding.py). In no mix yet: a mix that names
-    # it (eo_grounding=<share>) draws on it and needs nothing else changed here. Lower the other shares by as much: they are scaled to sum
-    # to 1. In a run of 24 million draws, a share over about 0.08 passes over its records more than 22 times. Private only
+    # EO-Data1.5M's boxes and points on pictures of real robots other than Bridge's (eo_grounding.py), in "2b-v2" since 28 December.
+    # In a run of 48 million draws, a share over about 0.041 passes over its records more than 22 times. Private only
     "eo_grounding": dict(groups=("G",), sources=("eo",), pool=("eo",)),
 }
 # Shares of the draws. "2a" and "2b" are the defaults; the "-old" rows are the schedule of
@@ -67,7 +66,9 @@ MIXES = {
     # Run v2's 2b: the 2b shares with the large spatial bucket. VSR and CLEVR alone (28,397 records) would be seen
     # hundreds of times in a 14-day run. 25 Dec: some of VQA's and the varied robot grounding's draws went to Bridge grounding
     # and the spatial bucket, whose records are seen far less often in 750,000 steps (V2.md, section 2, has the passes).
-    "2b-v2": dict(bridge_grounding=0.45, robot_grounding=0.15, spatial_large=0.18, vqa=0.10, captions=0.12),
+    # 28 Dec: a batch on every 4th step (48 million draws) and EO-Data's grounding. No bucket may come round more than 22 times, which holds
+    # robot grounding under 0.090, VQA under 0.0515, captions under 0.0916 and eo under 0.0419; what they gave up went to Bridge grounding.
+    "2b-v2": dict(bridge_grounding=0.555, robot_grounding=0.085, eo_grounding=0.04, spatial_large=0.18, vqa=0.05, captions=0.09),
     "2a-old": "records",
     "2b-old": dict(bridge_grounding=0.40, visual_genome=0.20, spatial=0.10, vqa=0.15, captions=0.15),
 }

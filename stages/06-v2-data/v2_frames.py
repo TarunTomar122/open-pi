@@ -172,17 +172,22 @@ LATENT_STATS_FILE = "latent_stats.json"    # a source's own Wan latent statistic
 # yam_abc_mistake (yam_abc's "mistake" segments against clean rows of the same task: MistakeView) is not in the mix yet. To put it in: a
 # share here, in the value pool. Until then it is made only when $OPI_V2_MIX or $OPI_V2_SOURCES names it.
 # armnetbench and armnetbench_fail are one balance domain: scale them together (test_v2.test_armnetbench_balance).
+# 28 Dec: galaxea, habit, raiden_teleop and raiden_paired came in (V2.md, section 5f). Every other robot source, demonstrations and value pool
+# alike, was multiplied by 0.95, so they all keep their ratios to each other (hence the long numbers); human video stays at 15%. The freed
+# 3.75% of demonstrations went to the three new two-arm sets, 0.5% of the value pool to raiden_paired. 0.95 is as low as yam_abc
+# (1.3 passes) allows. The two large new sets make 1.3 passes, raiden_teleop 4.5 like yam_molmoact, raiden_paired about 12 or 13.
 HUMAN, VALUE_POOL = "Human video", "Value pool"
 MIX_GROUPS = {
-    "Franka": {"droid": 0.1653, "molmoact_household": 0.0157, "fmb": 0.0195, "molmoact_tabletop": 0.0061,
-               "hydra": 0.0049, "taco_play": 0.0},                                              # 21.15
-    "Google": {"fractal": 0.1082, "bc_z": 0.0264},                                              # 13.46
-    "WidowX": {"bridge": 0.0584, "bridge_ivy": 0.0062},                                         # 6.46
-    "SO-100/101": {"so100_v1": 0.0235, "so100_v2": 0.024, "so100_v3": 0.0649, "armnetbench": 0.003},     # 11.54
-    "Bimanual": {"yam_abc": 0.1035, "fineart": 0.057, "agibot": 0.0442, "yam_molmoact": 0.0192},     # 22.39
+    "Franka": {"droid": 0.157035, "molmoact_household": 0.014915, "fmb": 0.018525, "molmoact_tabletop": 0.005795,
+               "hydra": 0.004655, "taco_play": 0.0},                                            # 20.0925
+    "Google": {"fractal": 0.10279, "bc_z": 0.02508},                                            # 12.787
+    "WidowX": {"bridge": 0.05548, "bridge_ivy": 0.00589},                                       # 6.137
+    "SO-100/101": {"so100_v1": 0.022325, "so100_v2": 0.0228, "so100_v3": 0.061655, "armnetbench": 0.00285},     # 10.963
+    "Bimanual": {"yam_abc": 0.098325, "fineart": 0.05415, "agibot": 0.04199, "yam_molmoact": 0.01824,
+                 "galaxea": 0.0145, "habit": 0.0145, "raiden_teleop": 0.0085},                  # 25.0205
     HUMAN: {"human1m_real": 0.065, "human1m_studio": 0.035, "egodex": 0.02, "epic_kitchens": 0.02, "holoassist": 0.01},     # 15
-    VALUE_POOL: {"soar": 0.0523, "roboarena_paired": 0.0164, "robocolosseum_franka": 0.0183,
-                 "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055,                       # 10
+    VALUE_POOL: {"soar": 0.049685, "roboarena_paired": 0.01558, "robocolosseum_franka": 0.017385,
+                 "robocolosseum_yam": 0.007125, "armnetbench_fail": 0.005225, "raiden_paired": 0.005,     # 10
                  "droid_fail": 0.0, "roboarena_fail": 0.0, "sim_practice": 0.0},
 }
 DEFAULT_MIX = {n: v for group in MIX_GROUPS.values() for n, v in group.items()}
@@ -216,11 +221,11 @@ def _reason_ends():
 # 25 Dec, with the second round of labels (stages/00-set-the-table/data/reason_more.py): the community SO-100 sets and
 # YAM joined. WidowX, Franka and Google keep their ratio to each other (35 : 35 : 20), and SO-100/101 and YAM get as much
 # as Google, so that the Franka, Google, SO-100/101 and YAM families carry reasoning on about the same part of their own
-# draws. Since DROID, YAM, so100_v2, so100_v3 and Fractal left (below) that part is 68% for WidowX (its cap), 5% for SO-100/101, 4% for Franka and none for Google and YAM: 5.9% of all draws, 7.3% in the cool-down
-# (train.py's start-up table on the full stores). so100_v1, FMB and MolmoAct are at the limit of passes, so $OPI_V2_REASON_PASSES moves theirs and $OPI_V2_REASON_SHARE hardly does (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
+# draws. Since DROID, YAM, so100_v2, so100_v3, Fractal, Hydra and FMB left (below) that part is 68% for WidowX (its cap), 6% for SO-100/101, 0.3% for Franka and none for Google and YAM: 4.9% of all draws, 6.0% in the cool-down
+# (counted with this loader on the full stores). so100_v1 and MolmoAct are at the limit of passes, so $OPI_V2_REASON_PASSES moves theirs and $OPI_V2_REASON_SHARE hardly does (V2.md, section 5f). The launch guard refuses a run while a source named here has no labels.
 # 27 Dec: DROID, Fractal, yam_abc, yam_molmoact, so100_v2 and so100_v3 give none any more (reason_ends.NO_REASONING). The others keep their ratio to each other, but Fractal's share goes to those other than Bridge; the rest of the
 # Franka family has too few labelled rows to take DROID's place. $OPI_V2_DROID_REASONING=1 and $OPI_V2_YAM_REASONING=1 bring DROID and yam_abc back, $OPI_V2_SO100_V3_REASONING=1 so100_v3, $OPI_V2_FRACTAL_REASONING=1 Fractal (once labels of its count, reason_ends.ASKS),
-# $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone.
+# $OPI_V2_DROID_REASONING=pick DROID's pick-and-place tasks alone. 28 Dec: hydra and fmb left too (the final audit, 20261228-0354: 56 and 33% wrong steps).
 # REASON_MIX and REASON_ROBOT are made from these when somebody first asks for them (reason_tables): that reads reason_ends.py, which the packers' images do not have,
 # and a packer opens its store with this module (V2Frames) without ever drawing reasoning.
 _REASON_ALL = {"bridge": 0.27,
@@ -283,7 +288,7 @@ T_REF_MIN_EPISODES = 5
 # A person drove these episodes (policy_type), so they give no value data: some wins of a paired domain, and every episode of raiden_teleop, whose
 # robots and tasks are those of the rollouts in raiden_paired. The stores that must say so.
 BY_HAND, BY_HAND_SOURCES = "teleoperated", ("armnetbench", "raiden_teleop")
-# The most slots of a V2Mix. The launch mix needs 143 million (321 million in its cool-down) for a slot for every row; at
+# The most slots of a V2Mix. The launch mix needs about 154 million (321 million in its cool-down) for a slot for every row; at
 # 64 million, the limit until 25 Dec, yam_abc, fineart and agibot had none for over half of their rows. Slots cost no
 # memory (v2.shuffled), except under --frame-importance: 4 bytes each.
 MAX_POOL = 1 << 30

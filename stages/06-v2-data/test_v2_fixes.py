@@ -2246,8 +2246,8 @@ def test_bridge_ivy():
     finally:
         B.pack_episode = keep
     assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
-    # the mix: 0.62 of WidowX's 6.46 points; a mix without it, or a share of 0, gives it no draws
-    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.0646) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.0062
+    # the mix: 0.589 of WidowX's 6.137 points; a mix without it, or a share of 0, gives it no draws
+    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.06137) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.00589
     make_store(v2, "droid", [eef_episode(40)])
     old = os.environ.pop("OPI_V2_MIX", None)
     try:
@@ -2263,13 +2263,13 @@ def test_bridge_ivy():
         if old is not None:
             os.environ["OPI_V2_MIX"] = old
     # a missing source: a loud warning, one line per group saying where its share goes. bridge_ivy and droid are all
-    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 72%
+    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 74%
     text = log.getvalue()
     line = {x.strip().split(":")[0]: x for x in text.splitlines() if x.startswith("  ")}
     assert "sources of the mix are missing under" in text and "sim_practice" not in text.split("missing under")[1].split("!!!")[0]
-    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "22.4% of the draws" in line["Bimanual"]
+    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "25.0% of the draws" in line["Bimanual"]
     assert "fractal (no store)" in line["Google"] and "hydra" in line["Franka"] and line["Franka"].endswith("go to droid")
-    assert abs(m.share["bridge_ivy"] - 0.0646 / 0.2761) < 0.01 and off.names == env.names == ["droid"], m.share
+    assert abs(m.share["bridge_ivy"] - 0.06137 / 0.262295) < 0.01 and off.names == env.names == ["droid"], m.share
     assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}
 
 
@@ -2499,7 +2499,8 @@ def test_every_row_has_a_slot():
                 so100_v2=476242, so100_v3=1488195, molmoact_household=317786, molmoact_tabletop=121094, fmb=451904, hydra=161483,
                 armnetbench=59334, armnetbench_fail=194508, soar=1076302, robocolosseum_franka=389139, robocolosseum_yam=116110,
                 roboarena_paired=244445, bridge_ivy=121783, egodex=1892933, human1m_real=5662593, human1m_studio=3373697,
-                epic_kitchens=816525, holoassist=788091, yam_abc=14836742, yam_molmoact=860850, fineart=7602773, agibot=5778529)
+                epic_kitchens=816525, holoassist=788091, yam_abc=14836742, yam_molmoact=860850, fineart=7602773, agibot=5778529,
+                galaxea=2235160, habit=2195939, raiden_teleop=382878, raiden_paired=72150)
 
     class Rows:
         def __init__(self, n):
@@ -2516,9 +2517,29 @@ def test_every_row_has_a_slot():
         k = mix.names.index("yam_abc")
         j = np.random.default_rng(0).integers(0, mix.L[k], 1000)              # the first slot of row j is row j
         assert all(mix.locate(int(mix.offsets[k] - (-x * mix.n[k] // mix.L[k]))) == (k, x) for x in j.tolist())
+    # and no source's average row comes round more than 22 times over the launch run
+    cool = F.cooldown_weights(F.DEFAULT_MIX)
+    passes = {k: F.view_passes(w, cool[k], rows[k], **F.REASON_RUN) for k, w in F.DEFAULT_MIX.items() if w > 0}
+    assert set(passes) <= set(rows) and all(0 < x <= 22 for x in passes.values()), passes
     old = F.V2Mix(src, F.DEFAULT_MIX, max_pool=64_000_000)
     lost = {n: 1 - a / b for n, a, b in zip(old.names, old.n, old.L)}
     assert all(lost[n] > 0.5 for n in ("yam_abc", "fineart", "agibot")), lost
+
+
+def test_reasoning_share():
+    """5.0% of the launch run's draws carry reasoning, with no labelled row above 16 passes (V2.md, section 5f): the shares that build_mix makes
+    from the row counts of 28 December on the full stores (labelled rows, all rows)."""
+    import v2_frames as F
+    rows = dict(bridge=(773_150, 1_123_434), so100_v1=(103_949, 490_053), armnetbench=(40_471, 57_082), molmoact_household=(12_904, 315_762),
+                molmoact_tabletop=(3_767, 119_907))
+    assert set(rows) == set(F.REASON_MIX) and F.REASON_PASSES == 16
+    keep = F.reason_keep(F.DEFAULT_MIX, {s: n for s, (n, _) in rows.items()}, F.REASON_PASSES, {s: n for s, (_, n) in rows.items()})
+    main, cool = (F.scale_reasoning(F.with_reasoning(w, list(rows), x), keep) for w, x in ((F.DEFAULT_MIX, F.REASON_SHARE), (F.COOLDOWN_MIX, F.REASON_SHARE_COOLDOWN)))
+    part = [sum(x for k, x in w.items() if k.endswith(F.REASON_SUFFIX)) for w in (main, cool)]
+    assert np.allclose(part, (0.0490, 0.0598), atol=5e-4) and abs(0.88 * part[0] + 0.12 * part[1] - 0.0503) < 5e-4, part
+    for s, (n, size) in rows.items():
+        view, plain = F.view_passes(main[s + "+reason"], cool[s + "+reason"], n, **F.REASON_RUN), F.view_passes(main[s], cool[s], size, **F.REASON_RUN)
+        assert view + plain < 16 + 1e-9, (s, view, plain)
 
 
 # ---------- the draw weights: AgiBot's one-arm episodes, common tasks (OPI_V2_AGIBOT_STATIC_WEIGHT, OPI_V2_TASK_TEMP) ----------
@@ -2875,6 +2896,60 @@ def test_task_balance():
         assert np.allclose(numbers(r.pass_report(**F.REASON_RUN)[0]), [plain, plain * w.max()], rtol=2e-3)
         one = r.names.index("yam_abc+reason")
         assert r.locate(int(r.offsets[one])) == (one, 0) and r.sets[one].partner(0) == 4
+
+
+def test_hydra_and_fmb_give_no_reasoning():
+    """The final audit (20261228-0354) found 56% and 33% of their steps wrong. With their label files on the disk, no draw of either has a reasoning text, in the main
+    mix and the cool-down, with the shares as DEFAULT_MIX has them; every draw is what it is without the files, and the labels' wrong episodes still leave."""
+    import types
+    from unittest import mock
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    import v2_frames as F
+    reason_ends, root = F._reason_ends(), Path(tempfile.mkdtemp(prefix="opi-audit7-"))
+    out, names = ("hydra", "fmb"), ("hydra", "fmb", "molmoact_household")
+    assert set(out) <= set(reason_ends.NO_REASONING) and not set(out) & (set(F.REASON_MIX) | set(F.REASON_ROBOT))
+    assert F.DEFAULT_MIX["hydra"] > 0 < F.DEFAULT_MIX["fmb"] and not any(x.endswith(F.REASON_SUFFIX) and x.split("+")[0] in out for x in F.with_reasoning(F.DEFAULT_MIX, [*F.REASON_MIX, *out]))
+    for n in names:
+        make_store(root, n, [eef_episode(24) for _ in range(3)])
+        lab = root / "labels" / n / "label-off"
+        lab.mkdir(parents=True)
+        rows = [dict(r, instruction_matches_video=e != 2) for e in range(3) for r in reason_rows({e: 24})]
+        pq.write_table(pa.Table.from_pylist(rows), lab / "reasoning.parquet")
+
+    def mix(reasoning, labels="labels"):
+        with clean_env(OPI_V2_FILTER="off", OPI_V2_TRIM="0", OPI_V2_IDLE="off", OPI_V2_SOURCES=",".join(names), OPI_V2_REASON_PASSES="0", OPI_V2_REASON_DIR=str(root / labels)), redirect_stdout(io.StringIO()):
+            m = F.build_mix("train", types.SimpleNamespace(reasoning=reasoning), root=root, bridge=False)
+            return m, m.cooldown()
+    whole = sum(F.DEFAULT_MIX[n] for n in names)
+    for m, table in zip(mix(1), (F.DEFAULT_MIX, F.COOLDOWN_MIX)):
+        assert set(m.names) == {*names, "molmoact_household+reason"} and not m.no_labels
+        seen = {n: 0 for n in m.names}
+        for i in range(len(m)):
+            n = m.names[m.locate(i)[0]]
+            seen[n] += 1
+            assert (m.get(i)["reason"] is not None) == n.endswith("+reason"), n
+        assert all(seen.values())
+        for n in out:
+            assert abs(seen[n] / len(m) - table[n] / sum(table[x] for x in names)) < 0.02, (n, seen, whole)
+    m, plain = mix(1)[0], mix(0)[0]
+    for n in out:                                                       # their samples are those of a run without reasoning
+        a, b = m.sets[m.names.index(n)], plain.sets[plain.names.index(n)]
+        assert len(a) == len(b) > 0 and set(np.unique(a.f.ep).tolist()) == {0, 1}
+        for i in range(len(a)):
+            x, y = a.get(i), b.get(i)
+            assert np.array_equal(x["actions"], y["actions"]) and x["value"] == y["value"] and x["instruction"] == y["instruction"] and a.partner(i) == b.partner(i)
+    with mock.patch.dict(reason_ends.NO_REASONING, clear=True):         # the files do hold reasoning: only the list keeps it out
+        assert {x + "+reason" for x in names} <= set(mix_names(mix, F))
+
+
+def mix_names(mix, F) -> list[str]:
+    """The sources of a mix whose shares are made anew, as in a run that starts with another NO_REASONING."""
+    was = {k: F.__dict__.pop(k) for k in ("REASON_MIX", "REASON_ROBOT") if k in F.__dict__}
+    try:
+        return mix(1)[0].names
+    finally:
+        F.__dict__.update(was)
 
 
 def test_draw_weights_math():

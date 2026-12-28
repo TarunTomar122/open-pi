@@ -11,7 +11,7 @@ The record format. Every source is turned into the same table, one row per recor
   group         A (Bridge grounding), B (Visual Genome), C (spatial), D (VQA), E (captions),
                 F (grounding on varied robot and simulated scenes, p12_robot_build.py): the
                 groups whose stage-2b sampling weights decisions.md sets. G (grounding on real
-                robots other than Bridge's, eo_grounding.py) is in no mix yet and never public
+                robots other than Bridge's, eo_grounding.py) is in run v2's mix alone and never public
   task          objects, box, point, trace (grounding); vqa, spatial, caption. The larger Bridge set
                 (p12_bridge_big.py) adds point_1s, trace_path, left_right, closer and move
   split         train, heldout (the stage-2a gate), or excluded (left out, see p12_check.py)

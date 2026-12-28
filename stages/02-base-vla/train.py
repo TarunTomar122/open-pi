@@ -235,18 +235,21 @@ DEFAULTS = {
 # clips, the evaluation EMA, the instruction-conditioned ViT head, the crop) with every v2 piece on.
 # The last 12% of the steps are a cool-down (24 Dec): the rates fall to a tenth while the robot draws keep
 # the same shares per robot with fewer failures and more reasoning and wrist views (V2.md, section 5e).
-# One image-text example for every 8 robot samples (--text-ratio 0.125: a batch on every 8th step; 0.25 until
-# 25 Dec, halved for the 750,000-step run so the image-text sets repeat about half as often) from the mix
-# with the large spatial set, so that no image-text set is seen dozens of times in a long run (V2.md, section 2).
-# Its loss weighs 0.6 on those steps (v1: 0.1 on every step), so its pull over the run is about 3/4 of v1's (0.3 until 26 Dec;
-# the paired check of part3/RESULTS.md: 0.6 forgets less image-text, with no cost to the action losses). A labelled robot sample
+# One image-text example for every 4 robot samples (--text-ratio 0.25: a batch on every 4th step) from the mix with the large
+# spatial set and EO-Data's grounding, so that no image-text set is seen more than 22 times in the 750,000-step run (V2.md, section 2).
+# Its loss weighs V2_TEXT_WEIGHT on those steps, so its pull over the run is v1's (0.1 on every step). From 26 to 28 Dec it was 0.6 on
+# every 8th step. The box check of 27 Dec chose every 4th, at 0.3 (Bridge boxes 63.7 against 39.8 for 0.3 on every 8th after 4,000
+# steps, the robot losses alike); the 4B's rehearsal passed its box floor only narrowly, so 0.4 (V2.md, section 5k). The flow loss takes four noise draws of each action chunk, their times
+# spread evenly (--flow-draws 4 --tau-strata 1, the A/B of 27 Dec: V2.md, section 5l). A labelled robot sample
 # trains with the full text, the subtask only or no text at 0.65 / 0.30 / 0.05 (0.5 / 0.25 / 0.25 until 26 Dec; the same check:
 # about 2% lower reasoning loss).
 # The quality token stays at q = 0 for the whole 750,000-step run (25 Dec; it was on from step 3,000): Q learns to spot the
 # made-up negatives, so the ranks of Q - V are not to steer the policy. Failures train the value
 # expert only (--fail-policy none). Switching to an advantage of V alone, by a resume: V2.md, section 5.
+V2_TEXT_WEIGHT = 0.4      # run v2's image-text loss weight, on every 4th step; the one place it is set (--text-weight overrides it)
 DEFAULTS["v2"] = {"2a": dict(DEFAULTS["pi1"]["2a"]),
-                  "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=0.6, reason_split=(0.65, 0.30, 0.05), text_ratio=0.125, text_every=None, mix="2b-v2", history=5,
+                  "2b": dict(DEFAULTS["pi1"]["2b"], text_weight=V2_TEXT_WEIGHT, reason_split=(0.65, 0.30, 0.05), text_ratio=0.25, text_every=None, mix="2b-v2", history=5,
+                             flow_draws=4, tau_strata=1,
                              history_tokens=16, reasoning=1, value=1, quality=1, act_dim=32, quality_start=750_001, decay_frac=0.12, cooldown_frac=0.12, state_clip=5.0, action_clip=2.0,
                              val_fixed_every=5, weights_every=50_000,
                              weight_decay=0.01, new_warmup=300)}      # the new parts (and the value expert) warm up from 0
@@ -1006,11 +1009,11 @@ def parse_args(argv=None):
     ap.add_argument("--fast-experts", type=int, default=0, choices=[0, 1], help="1: the action and value experts attend without a "
                     "mask tensor, so that FlashAttention takes the call, and with --fuse the value expert's layers are one compiled "
                     "function (fast_lm.unmask, V2.md section 6d). The same function: every token reads the same keys; bf16 rounding differs")
-    ap.add_argument("--flow-draws", type=int, default=1, help="2b: K noise draws of every sample's action chunk in the one pass "
+    ap.add_argument("--flow-draws", type=int, default=None, help="2b: K noise draws of every sample's action chunk in the one pass "
                     "of the action expert, their flow errors averaged (V2.md section 5l): the same expected gradient, less noise; "
-                    "no other loss changes. May change at a resume; validation keeps one draw")
-    ap.add_argument("--tau-strata", type=int, default=0, choices=[0, 1], help="1: 2b: the flow times of a micro-batch, and of a sample's "
-                    "--flow-draws, are spread evenly over their distribution, which stays the same for each (vla.stratified_tau)")
+                    "no other loss changes. May change at a resume; validation keeps one draw. Default 1, 4 under --recipe v2")
+    ap.add_argument("--tau-strata", type=int, default=None, choices=[0, 1], help="1: 2b: the flow times of a micro-batch, and of a sample's "
+                    "--flow-draws, are spread evenly over their distribution, which stays the same for each (vla.stratified_tau). Default 0, 1 under --recipe v2")
     ap.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp32"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--workers", type=int, default=-1, help="DataLoader workers per stream (-1: 3 on a GPU machine, 0 on a Mac)")
@@ -1081,7 +1084,7 @@ def parse_args(argv=None):
     ap.add_argument("--fetch", action="store_true", help="download the pinned weights and tokenizer (and the FAST code), "
                     "then stop; for a login node with internet before jobs on nodes without it")
     ap.add_argument("--high-text-weight", action="store_true",
-                    help="2b: image-text loss weight at least 0.3 instead of 0.1 (--recipe v2 has 0.6 already), for when the gate scores drop by more than 5 points")
+                    help="2b: image-text loss weight at least 0.3 instead of 0.1 (--recipe v2 has more already), for when the gate scores drop by more than 5 points")
     ap.add_argument("--seed", type=int, default=0)
     vg = ap.add_argument_group("video prediction (stage 2b with --video; stage 3 of the plan)")
     vg.add_argument("--video", action="store_true", help="2b: also predict future Wan 2.1 latents in the action expert")
@@ -1412,12 +1415,14 @@ def parse_args(argv=None):
     a.crop_scale, a.crop_ratio = tuple(a.crop_scale), tuple(a.crop_ratio)
     if a.vit_head_text and a.stage != "2b":
         ap.error("--vit-head-text belongs to stage 2b")
+    a.flow_draws = 1 if a.flow_draws is None else a.flow_draws
+    a.tau_strata = a.tau_strata or 0
     if a.flow_draws < 1:
         ap.error("--flow-draws must be 1 or more")
     if (a.flow_draws > 1 or a.tau_strata) and a.stage != "2b":
         ap.error("--flow-draws and --tau-strata belong to stage 2b (2a has no flow loss)")
     if a.flow_draws > 1 and a.action_adarms:
-        ap.error("--flow-draws with --action-adarms is not built")
+        ap.error(f"--flow-draws {a.flow_draws} with --action-adarms is not built: add --flow-draws 1")
     if a.flow_draws > 5 and a.fast_experts:
         ap.error(f"--fast-experts tells 8 groups of tokens apart, and 3 are the video's: --flow-draws 5 at most, not {a.flow_draws}")
     if a.high_text_weight:
@@ -1863,19 +1868,24 @@ def text_hash(strings) -> bytes:
 def settle_text(a, recs, was_args=None):
     """The training image-text records go into the run's arguments, so into every checkpoint: their ids in order (a draw is a position in that
     list, so with a file more or less the same position is another question) and their questions and answers (record_fixes.py and turn_fixes.py
-    rewrite some under the same id). A resume on others is refused."""
+    rewrite some under the same id), and the mix's shares (imagetext_loader.MIXES), which can change under the same name. A resume on others is refused."""
     turns = recs.turns.combine_chunks() if hasattr(recs.turns, "chunks") else recs.turns
     said, per = turns.flatten(), np.asarray(turns.value_lengths().fill_null(0), np.int64)
     short = lambda *parts: hashlib.sha256(b"".join(parts)).hexdigest()[:16]
     names, n = np.unique(np.asarray(recs.source, dtype=str), return_counts=True)
     a.text_used = dict(hash=short(text_hash(recs.ids)), turns=short(per.tobytes(), *(text_hash(said.field(k)) for k in ("q", "a"))),
-                       rows=dict(zip(names.tolist(), n.tolist())))
+                       rows=dict(zip(names.tolist(), n.tolist())), shares=copy.deepcopy(MIXES[a.mix]))
     if was_args is None:
         return
     was = was_args.get("text_used")
     if was is None:
         print("WARNING the checkpoint does not say which image-text records it was made on (an older one): not compared", flush=True)
-    elif was != a.text_used:
+        return
+    if was.get("shares") is None:
+        print("WARNING the checkpoint does not say which image-text shares it was made with (an older one): not compared", flush=True)
+    elif was["shares"] != a.text_used["shares"]:
+        refuse_change(a, f"other shares of the image-text mix {a.mix} ({was['shares']}, now {a.text_used['shares']})")
+    if any(was[k] != a.text_used[k] for k in ("hash", "turns", "rows")):
         rows, now = was["rows"], a.text_used["rows"]
         diff = [f"{k} {rows.get(k, 0):,} records, now {now.get(k, 0):,}" for k in dict.fromkeys([*rows, *now]) if rows.get(k) != now.get(k)]
         same = "the same records, other questions or answers" if was["hash"] == a.text_used["hash"] else "the same counts, other records or another order"
@@ -1900,7 +1910,8 @@ def check_resume_args(a, was_args):
                                "turn_boost": 1.0, "video_augment": 0, "clean_latent_dropout": 0.0}.get(k, getattr(a, k)))
         if was != getattr(a, k):
             sys.exit(f"the checkpoint was made with {k}={was}, not {getattr(a, k)}; use a new --run-id"
-                     + (f", or OPI_V2_ACTION_SCALE={was}" if k == "action_scale" else ""))
+                     + (f", or OPI_V2_ACTION_SCALE={was}" if k == "action_scale" else
+                        ", or resume from the run's own commit" if k == "text_every" else ""))
     same = lambda x, y: (tuple(x) if isinstance(x, list) else x) == (tuple(y) if isinstance(y, list) else y)
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
                + (RESUME_V2 if a.stage == "2b" and a.recipe == "v2" else ()) if k in was_args and not same(was_args[k], getattr(a, k))]

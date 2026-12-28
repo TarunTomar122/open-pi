@@ -36,7 +36,7 @@ All arms start from one checkpoint, so they train on the same draws from the sam
 
 **What to time**
 
-- `step_s` in the log, steps 221 to 239 (the first steps compile; the profiled ones are slower). Compare the same step numbers, and steps with and without image-text apart (1 in 8). Give the median and the mean.
+- `step_s` in the log, steps 221 to 239 (the first steps compile; the profiled ones are slower). Compare the same step numbers, and steps with and without image-text apart (1 in 4 since 28 December, 1 in 8 before). Give the median and the mean.
 - The profile's rows (`<out>/profile.json`): "LM backward" (C), the video encoder (D), "data wait" (all: pinning must not raise it).
 - The profile's list of waits: the line that read the advantages (`v2.py`, `robot_loss`) must be gone from all arms.
 - The log line "ranks balanced by estimated cost" (B): about 1.10x before and under 1.03x after. If "before" is under 1.05x on the real mix, B saves half of the estimate or less. Its CPU time should be under 10 ms a step.
