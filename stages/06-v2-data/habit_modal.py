@@ -7,6 +7,7 @@ Look at the sheets and the numbers. Then every scenario:
   modal run --detach stages/06-v2-data/habit_modal.py::shards                  # --sets S5780,S6754 for some; a done shard is skipped
   modal run stages/06-v2-data/habit_modal.py::finish                           # episodes, statistics, wrist, and info.json last
   modal run stages/06-v2-data/habit_modal.py::sheets --out <folder>            # one sheet for each of the 49 scenarios, and index.csv
+  modal run stages/06-v2-data/habit_modal.py::screen --out <folder>            # dry run of filter_v2.py with the steps the person did
 --pilot on any of them means the pilot's store. A plan of some scenarios is always a pilot, so the real store never holds a part that
 looks like the whole. Start a detached run with nohup and a log file.
 
@@ -136,6 +137,28 @@ def sheet_remote(scenario: str, pilot: bool) -> tuple[bytes, list[str]]:
     return H.sheet(_root(pilot) / H.NAME, scenario)
 
 
+@app.function(image=image, volumes={DATA: vol}, cpu=8.0, memory=32768, timeout=3600)
+def screen_remote(pilot: bool) -> dict:
+    """filter_v2.py on the store, its list made in this container's own /tmp: the volume is only read. {file name: text}"""
+    _code()
+    import csv
+    import io
+    import filter_v2 as F
+    import human_steps as P
+    rows = F.run_source(_root(pilot) / "habit", WORKERS)
+    F.write_lists(Path("/tmp/lists"), "habit", rows)
+    table, _ = F.summarise({"habit": rows})
+    lines, text = P.table(rows), io.StringIO()
+    w = csv.DictWriter(text, list(lines[0]), lineterminator="\n")
+    w.writeheader()
+    w.writerows(lines)
+    every, gone = sum(x["rows"] for x in lines), sum(x["rows_dropped"] for x in lines)
+    hours = lambda n: round(n / 5 / 3600, 2)
+    person = dict(steps=sum(x["steps"] for x in lines), human_steps=sum(x["human_steps"] for x in lines), open_moved=sum(x["open_moved"] for x in lines),
+                  episodes_dropped=sum(x["episodes_dropped"] for x in lines), hours=hours(every), hours_dropped=hours(gone), hours_left=hours(every - gone))
+    return {"habit.csv": Path("/tmp/lists/habit.csv").read_text(), "scenarios.csv": text.getvalue(), "summary.txt": table + "\n" + json.dumps(person) + "\n"}
+
+
 def _plan(sets: str, pilot: bool) -> dict:
     if sets and not pilot:
         raise SystemExit("a plan of some scenarios is a pilot: add --pilot")
@@ -200,6 +223,16 @@ def finish(pilot: bool = False, accept_missing: str = ""):
 @app.local_entrypoint()
 def sheets(out: str, sets: str = "", pilot: bool = False):
     _sheets(out, sets, pilot)
+
+
+@app.local_entrypoint()
+def screen(out: str, pilot: bool = False):
+    """A dry run: habit.csv (the filter list as filter_v2.py would write it), scenarios.csv and summary.txt, in --out only."""
+    d = _outside_repo(out)
+    d.mkdir(parents=True, exist_ok=True)
+    for name, text in screen_remote.remote(pilot).items():
+        (d / name).write_text(text)
+    print((d / "summary.txt").read_text(), flush=True)
 
 
 @app.local_entrypoint()
