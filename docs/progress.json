@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T08:15:00Z",
+  "updated": "2026-12-28T10:52:00Z",
   "current": 6,
-  "next": "The third round of Stage 5 practice is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. We are rebuilding the index that training reads from, and then one last data check runs. The main run waits for our final go.",
+  "next": "Stage 5 practice finished after 4 rounds, and the results are under review. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. Two smaller checks are still running. The main run waits for our final go.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -366,9 +366,9 @@
         {
           "name": "Practise the four SimplerEnv test tasks in the simulator at new start positions, and train on the tries that work.",
           "weight": 2,
-          "status": "doing",
-          "progress": 0.75,
-          "note": "Restarted on 27 December from Stage 2b at step 27,172. After two rounds it finished 59.4% of 288 standard test tries (171), up from 40.3% (116) before practice and 55.6% (160) after round 1. The 24 standard test positions are held out and never used to pick a round. This is practice on the test tasks themselves, so it is not a zero-shot score; that stays 37.2%. The third round is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. Stage 5 ends after its tests."
+          "status": "done",
+          "note": "Restarted on 27 December from Stage 2b at step 27,172. After two rounds it finished 59.4% of 288 standard test tries (171), up from 40.3% (116) before practice and 55.6% (160) after round 1. The 24 standard test positions are held out and never used to pick a round. This is practice on the test tasks themselves, so it is not a zero-shot score; that stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review.",
+          "date": "2026-12-28"
         }
       ],
       "short": "Value expert"
@@ -453,9 +453,9 @@
         {
           "name": "Rebuild the index of the new mix, and check that the value expert cannot tell wins from failures without the pictures.",
           "weight": 0.5,
-          "status": "doing",
-          "progress": 0,
-          "note": "The rebuild is running. The check, a shortcut probe, comes after it and is the last data check before launch."
+          "status": "done",
+          "note": "The check, a shortcut probe, passed on the launch mix with no flags.",
+          "date": "2026-12-28"
         },
         {
           "name": "Check the full v2 code on 8 H100s.",
@@ -529,7 +529,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. The third round is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. We are rebuilding the index that training reads from, and then one last data check runs. The main run waits for our final go.",
+    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. Two smaller checks are still running. The main run waits for our final go.",
     "open": "4",
     "lanes": [
       {
@@ -807,7 +807,7 @@
               "specs": [
                 [
                   "rounds",
-                  "four; the fourth is the last"
+                  "four, all finished; results under review"
                 ],
                 [
                   "start",
@@ -833,9 +833,9 @@
               "pass": "a higher score on the held-out standard test positions than before practice",
               "text": "After two rounds of practice, the robot finishes 59.4% of the standard test tries, up from 40.3% before practice. It practises the four test tasks at new random start positions, and each round trains on the tries that worked. This is practice on the test tasks themselves, so it is not a zero-shot score. Our zero-shot score stays 37.2%."
             },
-            "status": "now",
-            "progress": 0.75,
-            "status_note": "we restarted Stage 5 on 27 December and three rounds are done. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores. The third round is tested, and we kept it as our best so far. The fourth and last round is training, with more practice on the hard eggplant starts and on turning the wrist. Stage 5 ends after its tests",
+            "status": "done",
+            "progress": 1.0,
+            "status_note": "Stage 5 practice finished after 4 rounds, results under review. We restarted it on 27 December. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores",
             "name": "5 · practise the test tasks"
           }
         ]
@@ -1018,7 +1018,7 @@
               "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
             },
             "status": "now",
-            "status_note": "about 3,950 hours are in the mix after our filters, including four new datasets: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). The action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. We are rebuilding the index of the new mix, and then the last data check runs",
+            "status_note": "about 3,950 hours are in the mix after our filters, including four new datasets: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). The action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. The shortcut probe, the last data check, passed on the launch mix with no flags",
             "name": "v2 robot data"
           }
         ]
@@ -1051,15 +1051,13 @@
   "run_page": {
     "_about": "Every number on run.html. The field list, and which ones change at each check-in, is at the top of docs/assets/js/run.js.",
     "now": {
-      "status": "training",
-      "text": "The fourth and last round of practice on the test tasks is training",
+      "status": "done",
+      "text": "Stage 5 practice finished after 4 rounds, results under review",
       "block": "5",
       "from_step": 0,
-      "step": 3,
+      "step": 4,
       "to_step": 4,
-      "eta": "2026-12-28T10:45:00Z",
-      "updated": "2026-12-28T07:42:00Z",
-      "live_until": "2026-12-28T11:30:00Z"
+      "updated": "2026-12-28T10:52:00Z"
     },
     "pilot_blocks": [
       "2a",
@@ -1317,14 +1315,15 @@
       },
       {
         "name": "Rebuild the index of the new mix",
-        "status": "now",
-        "progress": 0,
-        "note": "training reads its samples through an index, and the new sets change it. The rebuild is running"
+        "status": "done",
+        "progress": 1.0,
+        "note": "training reads its samples through an index, and the new sets changed it. We rebuilt it for the launch mix"
       },
       {
         "name": "Shortcut probe",
-        "status": "next",
-        "note": "the last data check before launch. It tests whether the value expert could tell wins from failures without looking at the pictures. Then the main run waits for our final go"
+        "status": "done",
+        "note": "passed on the launch mix with no flags. It tests whether the value expert could tell wins from failures without looking at the pictures",
+        "progress": 1.0
       },
       {
         "name": "Multi-robot reasoning chains",
@@ -1348,6 +1347,24 @@
         "status": "done",
         "progress": 1.0,
         "note": "it ran 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare. Two things are not good yet at this early point: the model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. We will watch both in the main run"
+      },
+      {
+        "name": "Check A: can the model see the angle of an object?",
+        "status": "done",
+        "progress": 1.0,
+        "note": "yes. The vision side of our v1 model reads the angle with an error of about 1 degree. So the fixes for turning the wrist go to the action side, not to vision"
+      },
+      {
+        "name": "Check B: reasoning weight",
+        "status": "now",
+        "progress": 0,
+        "note": "still running. It tests how strongly reasoning should count in training"
+      },
+      {
+        "name": "Check C: turn boost",
+        "status": "now",
+        "progress": 0,
+        "note": "still running. It tests giving wrist turns more weight in training"
       },
       {
         "name": "Fixes from the dress rehearsal",
