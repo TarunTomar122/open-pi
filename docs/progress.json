@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T17:09:00Z",
+  "updated": "2026-12-28T17:11:00Z",
   "current": 6,
   "next": "Stage 5 practice finished after 4 rounds, and the results are under review. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
   "current_run": null,
@@ -1375,7 +1375,7 @@
       {
         "name": "Fixes from the dress rehearsal",
         "status": "next",
-        "note": "faster checkpoint saves are done, in the systems check above. A faster start-up check is still to do before the main run starts"
+        "note": "Still to do: a 400-step launch drill on the full setup, which also checks the faster start-up."
       },
       {
         "name": "Fixes from four data audits",
