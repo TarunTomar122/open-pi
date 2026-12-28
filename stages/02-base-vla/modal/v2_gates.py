@@ -75,6 +75,10 @@ IN_VOLUME = {
     "yam_molmoact": "derived/yam/yam_molmoact/stage/datasets/v2/yam_molmoact",
     "fineart": "derived/bimanual/fineart/stage/datasets/v2/fineart",
     "agibot": "derived/bimanual/agibot/stage/datasets/v2/agibot",
+    "galaxea": "derived/bimanual/galaxea/stage/datasets/v2/galaxea",
+    "habit": "derived/bimanual/habit/stage/datasets/v2/habit",
+    "raiden_teleop": "derived/raiden/full/stage/datasets/v2/raiden_teleop",
+    "raiden_paired": "derived/raiden/full/stage/datasets/v2/raiden_paired",      # beside raiden_teleop: it is scaled by its statistics
     "roboarena_paired": "derived/paired/roboarena_paired/stage/datasets/v2/roboarena_paired",
     "robocolosseum_franka": "derived/paired/robocolosseum_franka/stage/datasets/v2/robocolosseum_franka",
     "robocolosseum_yam": "derived/paired/robocolosseum_yam/stage/datasets/v2/robocolosseum_yam",

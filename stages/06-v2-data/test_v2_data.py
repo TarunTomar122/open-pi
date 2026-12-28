@@ -668,11 +668,19 @@ def test_robot_mix():
             for k, v in w.items():
                 by[F.group_of(k)] = by.get(F.group_of(k), 0.0) + v
             return by
-        want = {"Franka": 0.2115, "Google": 0.1346, "WidowX": 0.0646, "SO-100/101": 0.1154, "Bimanual": 0.2239, "Human video": 0.15,
+        want = {"Franka": 0.200925, "Google": 0.12787, "WidowX": 0.06137, "SO-100/101": 0.10963, "Bimanual": 0.250205, "Human video": 0.15,
                 "Value pool": 0.10}
         got = groups(F.DEFAULT_MIX)
         assert set(got) == set(want) and all(abs(got[k] - v) < 1e-9 for k, v in want.items()), got
         assert abs(sum(F.DEFAULT_MIX.values()) - 1) < 1e-9
+        # 28 Dec: four new stores; every other robot source gave up a twentieth, so their ratios are those of 26 December
+        new, was = {"galaxea": 0.0145, "habit": 0.0145, "raiden_teleop": 0.0085, "raiden_paired": 0.005}, {
+            "droid": 0.1653, "molmoact_household": 0.0157, "fmb": 0.0195, "molmoact_tabletop": 0.0061, "hydra": 0.0049, "fractal": 0.1082, "bc_z": 0.0264,
+            "bridge": 0.0584, "bridge_ivy": 0.0062, "so100_v1": 0.0235, "so100_v2": 0.024, "so100_v3": 0.0649, "armnetbench": 0.003, "yam_abc": 0.1035,
+            "fineart": 0.057, "agibot": 0.0442, "yam_molmoact": 0.0192, "soar": 0.0523, "roboarena_paired": 0.0164, "robocolosseum_franka": 0.0183,
+            "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055}
+        assert {n for n, v in F.DEFAULT_MIX.items() if v > 0} == {*new, *was, *F.MIX_GROUPS[F.HUMAN]}
+        assert all(F.DEFAULT_MIX[n] == v for n, v in new.items()) and all(abs(F.DEFAULT_MIX[n] - 0.95 * v) < 1e-12 for n, v in was.items())
         cool = groups(F.COOLDOWN_MIX)
         assert abs(sum(cool.values()) - 1) < 1e-9 and abs(cool["Value pool"] - 0.04) < 1e-9 and abs(cool["Human video"] - 0.045) < 1e-9
         for k, v in F.DEFAULT_MIX.items():
@@ -718,13 +726,13 @@ def test_regroup():
     assert all(abs(F.regroup(base, base)[k] - v) < 1e-12 for k, v in base.items())
     r = F.regroup(base, [n for n in base if not n.startswith("yam")])                # no YAM: the other two-arm sets
     assert abs(r["bridge"] - base["bridge"]) < 1e-12 and all(abs(groups(r)[g] - v) < 1e-9 for g, v in full.items())
-    assert abs(r["fineart"] - 0.2239 * 5.7 / 10.12) < 1e-9 and "yam_abc" not in r
+    assert abs(r["fineart"] - 0.250205 * 0.05415 / 0.13364) < 1e-9 and "yam_abc" not in r
     two = [n for n in base if F.group_of(n) != "Bimanual"]                           # no two-arm set at all
     r = F.regroup(base, two)
     assert abs(sum(r.values()) - 1) < 1e-9
     assert all(abs(r[n] - base[n] / (1 - full["Bimanual"])) < 1e-9 for n in two)
     r = F.regroup(base, ["bridge", "soar", "egodex"])
-    assert abs(r["bridge"] - 0.0646 / 0.3146) < 1e-9 and abs(r["soar"] - 0.10 / 0.3146) < 1e-9
+    assert abs(r["bridge"] - 0.06137 / 0.31137) < 1e-9 and abs(r["soar"] - 0.10 / 0.31137) < 1e-9
     assert F.regroup(base, ["sim_practice", "bridge"])["sim_practice"] == 0.0        # at 0 it does not hold its group
 
 
@@ -746,7 +754,7 @@ def test_mix_drift():
     text = F.check_drift({"main mix": m, "cool-down": m.cooldown()})
     assert "no share is too high" in text and "too high\n" not in text.replace("no share is too high", "")
     line = next(x for x in text.splitlines() if x.split()[:1] == ["bridge"])
-    assert line.split()[1:] == ["5.84%", "5.84%", "1.00x"], line                  # source and view together
+    assert line.split()[1:] == ["5.55%", "5.55%", "1.00x"], line                  # source and view together
     # any one source gone: refused by name, also where the others stay under the limits (hydra: 2% more for Franka)
     high = lambda bad: [b for b in bad if " gets " in b]
     for gone in every:
@@ -758,16 +766,16 @@ def test_mix_drift():
         F.check_drift({"main mix": m})
         raise AssertionError("a mix without hydra was let through")
     except SystemExit as e:
-        assert "hydra is missing: its target is 0.49%" in str(e)
+        assert "hydra is missing: its target is 0.47%" in str(e)
     # labels: a source of REASON_MIX without its view, in both phases
     m = mix(every, [n for n in F.REASON_MIX if n != "so100_v1"])
     m.no_labels = ["so100_v1"]
     for phase in (m, m.cooldown()):
         assert phase.drift()[1] == ["so100_v1 has no reasoning labels, and 13.7% of the reasoning draws are to come from it"]
-    # both YAM sets gone: fineart and agibot at 2.2 times, their group as it was
+    # both YAM sets gone: the other five two-arm sets at 1.87 times, their group as it was
     m = mix([n for n in every if not n.startswith("yam")])
     bad = high(m.drift()[1])
-    assert len(bad) == 2 and bad[0].startswith("fineart gets 12.6") and "2.21x" in bad[0] and bad[1].startswith("agibot"), bad
+    assert [b.split()[0] for b in bad] == ["fineart", "agibot", "galaxea", "habit", "raiden_teleop"] and bad[0].startswith("fineart gets 10.1") and all("1.87x" in b for b in bad), bad
     # human video without holoassist: the other four within the limit; without Human-1M's two sources (10 of the 15
     # points) the other three get three times their share, in both phases
     assert "ssv2" not in every and high(mix([n for n in every if n != "holoassist"]).drift()[1]) == []
@@ -775,15 +783,15 @@ def test_mix_drift():
     for phase in (m, m.cooldown()):
         bad = high(phase.drift()[1])
         assert len(bad) == 3 and bad[0].startswith("egodex gets") and all("3.00x" in x for x in bad), bad
-    # two groups gone: every group at 1.6 times, and with it each source
+    # two groups gone: every group at 1.67 times, and with it each source
     m = mix([n for n in every if F.group_of(n) not in ("Bimanual", "Human video")])
     _, bad = m.drift()
-    assert sum(b.startswith("group ") for b in bad) == 5 and all( "1.60x" in b for b in bad if b.startswith("group")), bad
+    assert sum(b.startswith("group ") for b in bad) == 5 and all("1.67x" in b for b in bad if b.startswith("group")), bad
     try:
         F.check_drift({"main mix": m})
         raise AssertionError("a drifted mix was let through")
     except SystemExit as e:
-        assert "group Franka gets 33.7" in str(e) and "--allow-mix-drift" in str(e) and "target" in str(e)
+        assert "group Franka gets 33.5" in str(e) and "--allow-mix-drift" in str(e) and "target" in str(e)
     assert "WARNING --allow-mix-drift" in F.check_drift({"main mix": m}, allow=True)
     # another table is a drift too, and a source at 0 in the approved mix may not come back unseen
     _, bad = mix(every + ["roboarena_fail"], table={**F.DEFAULT_MIX, "roboarena_fail": 0.01}).drift()
@@ -878,8 +886,8 @@ def test_failure_mix():
     from v2_frames import V2Mix, reference_times
     os.environ.pop("OPI_V2_FAILURES", None)
     fail = {k: v for k, v in F.DEFAULT_MIX.items() if F.is_failure(k)}
-    assert fail == {"droid_fail": 0.0, "soar": 0.0523, "roboarena_paired": 0.0164, "robocolosseum_franka": 0.0183,
-                    "robocolosseum_yam": 0.0075, "armnetbench_fail": 0.0055, "roboarena_fail": 0.0, "sim_practice": 0.0}
+    assert fail == {"droid_fail": 0.0, "soar": 0.049685, "roboarena_paired": 0.01558, "robocolosseum_franka": 0.017385,
+                    "robocolosseum_yam": 0.007125, "armnetbench_fail": 0.005225, "raiden_paired": 0.005, "roboarena_fail": 0.0, "sim_practice": 0.0}
     assert F.without_failures(F.DEFAULT_MIX) == F.DEFAULT_MIX
     os.environ["OPI_V2_FAILURES"] = "off"
     try:

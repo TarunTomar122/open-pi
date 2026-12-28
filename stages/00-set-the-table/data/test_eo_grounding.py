@@ -332,7 +332,7 @@ def test_round_trip_through_the_loader(packed, monkeypatch, tmp_path):
                  width=1, height=1, image_key="", dhash=1) for g, s in (("A", "bridge"), ("D", "vqav2"), ("E", "localized_narratives"), ("F", "libero"), ("C", "vsr"))]
     pq.write_table(pa.Table.from_pylist(base, schema=record_schema()), data / "derived/imagetext/index.parquet")
     plain = IT.ImageTextRecords("train", root=data)
-    # the one-line change that puts the set in a mix
+    # the one-line change that puts the set in a mix (here v1's, whose other buckets these made-up records fill)
     monkeypatch.setitem(IT.MIXES, "with-eo", dict(IT.MIXES["2b"], eo_grounding=0.10))
     assert IT.pool_sets("with-eo") == ("eo",)
     recs = IT.ImageTextRecords("train", root=data, pool=IT.pool_sets("with-eo"), frozen_grip=False, fixes=True)
@@ -366,9 +366,11 @@ def test_round_trip_through_the_loader(packed, monkeypatch, tmp_path):
         IT.ImageTextRecords("train", root=other, pool=("eo",))
 
 
-def test_the_mixes_are_as_they_were():
-    assert IT.MIXES["2b-v2"] == dict(bridge_grounding=0.45, robot_grounding=0.15, spatial_large=0.18, vqa=0.10, captions=0.12)
-    assert IT.pool_sets("2b-v2") == ("refspatial2d",) and all("eo" not in IT.pool_sets(m) for m in IT.MIXES)
+def test_the_mixes():
+    """The set is in run v2's mix since 28 December and in no other: v1's mixes are as they were."""
+    assert IT.MIXES["2b-v2"] == dict(bridge_grounding=0.555, robot_grounding=0.085, eo_grounding=0.04, spatial_large=0.18, vqa=0.05, captions=0.09)
+    assert IT.MIXES["2b"] == dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12)
+    assert IT.pool_sets("2b-v2") == ("eo", "refspatial2d") and all("eo" not in IT.pool_sets(m) for m in IT.MIXES if m != "2b-v2")
     assert IT.pool_records(Path("/r"), "refspatial2d") == Path("/r/derived/grounding/records")
 
 

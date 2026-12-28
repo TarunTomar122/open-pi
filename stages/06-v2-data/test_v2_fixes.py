@@ -2246,8 +2246,8 @@ def test_bridge_ivy():
     finally:
         B.pack_episode = keep
     assert len(V2Frames("bridge_ivy", "train", root=v2, options=opts()).ep_start) == 3
-    # the mix: 0.62 of WidowX's 6.46 points; a mix without it, or a share of 0, gives it no draws
-    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.0646) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.0062
+    # the mix: 0.589 of WidowX's 6.137 points; a mix without it, or a share of 0, gives it no draws
+    assert abs(F.DEFAULT_MIX["bridge"] + F.DEFAULT_MIX["bridge_ivy"] - 0.06137) < 1e-9 and F.DEFAULT_MIX["bridge_ivy"] == 0.00589
     make_store(v2, "droid", [eef_episode(40)])
     old = os.environ.pop("OPI_V2_MIX", None)
     try:
@@ -2263,13 +2263,13 @@ def test_bridge_ivy():
         if old is not None:
             os.environ["OPI_V2_MIX"] = old
     # a missing source: a loud warning, one line per group saying where its share goes. bridge_ivy and droid are all
-    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 72%
+    # there is of WidowX and Franka, so they take the shares of their groups, and split the empty groups' 74%
     text = log.getvalue()
     line = {x.strip().split(":")[0]: x for x in text.splitlines() if x.startswith("  ")}
     assert "sources of the mix are missing under" in text and "sim_practice" not in text.split("missing under")[1].split("!!!")[0]
-    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "22.4% of the draws" in line["Bimanual"]
+    assert "yam_abc (no " in line["Bimanual"] and "the other groups" in line["Bimanual"] and "25.0% of the draws" in line["Bimanual"]
     assert "fractal (no store)" in line["Google"] and "hydra" in line["Franka"] and line["Franka"].endswith("go to droid")
-    assert abs(m.share["bridge_ivy"] - 0.0646 / 0.2761) < 0.01 and off.names == env.names == ["droid"], m.share
+    assert abs(m.share["bridge_ivy"] - 0.06137 / 0.262295) < 0.01 and off.names == env.names == ["droid"], m.share
     assert {m.get(i, i)["source"] for i in range(0, len(m), 7)} == {"bridge_ivy", "droid"}
 
 
@@ -2499,7 +2499,8 @@ def test_every_row_has_a_slot():
                 so100_v2=476242, so100_v3=1488195, molmoact_household=317786, molmoact_tabletop=121094, fmb=451904, hydra=161483,
                 armnetbench=59334, armnetbench_fail=194508, soar=1076302, robocolosseum_franka=389139, robocolosseum_yam=116110,
                 roboarena_paired=244445, bridge_ivy=121783, egodex=1892933, human1m_real=5662593, human1m_studio=3373697,
-                epic_kitchens=816525, holoassist=788091, yam_abc=14836742, yam_molmoact=860850, fineart=7602773, agibot=5778529)
+                epic_kitchens=816525, holoassist=788091, yam_abc=14836742, yam_molmoact=860850, fineart=7602773, agibot=5778529,
+                galaxea=2235160, habit=2195939, raiden_teleop=382878, raiden_paired=72150)
 
     class Rows:
         def __init__(self, n):

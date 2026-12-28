@@ -404,7 +404,7 @@ SOURCES["yam_abc_mistake"] = replace(
     domain="yam_abc_mistake_paired", view_of="yam_abc")
 TAGS["yam_abc_mistake"], SPLIT_TAGS["yam_abc_mistake"] = TAGS["yam_abc"], SPLIT_TAGS["yam_abc"]
 # TRI Raiden, two YAM arms (raiden.py holds the rules, raiden_modal.py packs both): demonstrations for the policy alone, and rollouts of policies in
-# pairs of a win and a failure for the value expert alone, scaled by the demonstrations' statistics. In no mix yet: name them in $OPI_V2_MIX.
+# pairs of a win and a failure for the value expert alone, scaled by the demonstrations' statistics.
 RAIDEN_ATTRIBUTION = ("Raiden multitask teleoperation and evaluation rollouts (Toyota Research Institute, TRI-ML on Hugging Face), CC BY-NC 4.0. "
                       "Non-commercial: private, never redistributed.")
 SOURCES["raiden_teleop"] = Source(

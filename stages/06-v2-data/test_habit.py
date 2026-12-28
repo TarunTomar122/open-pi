@@ -9,7 +9,7 @@ Run from the repo root:
   uv run stages/06-v2-data/test_habit.py -k tilt      # names holding "tilt" (one name, no comma list)
   OPI_HABIT_META=<folder with info.json, episodes.jsonl, subtasks.jsonl> uv run ... -k real    # the plan of the source's own lists
 
-  registry    id 13, tag, 14 numbers, relative hand poses, two wrists; private; in no mix, and not in the gates' list of stores
+  registry    id 13, tag, 14 numbers, relative hand poses, two wrists; private; in the mix with a two-arm share and in the gates' list of stores, not in the reasoning mix
   gripper     0 = open in the source, 100 = open in the store, 0 ... 1 and 1 = open as served
   clean_grip  a reading that only repeats a changed command is read between its neighbours
   tilt        a jaw that swings through sideways: the source's angles jump, the store's do not, and the hand is the same
@@ -102,11 +102,10 @@ def test_registry():
     assert '"fr3_two_arms": "fr3 two arms"' in (HERE.parent / "02-base-vla" / "v2.py").read_text()
     assert C.DIM_MASK[E] == [True] * 14 and C.STATE_ANGLES[E] == [] and E in C.RELATIVE and C.ROTATIONS[E] == (3, 10) and E not in F.WRIST_ROLL
     assert C.GRIPPER_ACTION[E] == C.GRIPPER_STATE[E] == "minmax"
-    for mix in (F.DEFAULT_MIX, F.COOLDOWN_MIX, F.REASON_MIX):
-        assert "habit" not in mix
+    assert F.MIX_GROUPS["Bimanual"]["habit"] == F.DEFAULT_MIX["habit"] == 0.0145 and F.COOLDOWN_MIX["habit"] > 0.0145 and "habit" not in F.REASON_MIX
     assert F.group_of("habit") == "Bimanual" and not F.is_failure("habit")
     gates = (HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text()
-    assert "habit" not in gates.split("IN_VOLUME = {")[1].split("}")[0], "only after finish: v2_text_embed.py stops when a store of that list is missing"
+    assert '"habit": "derived/bimanual/habit/stage/datasets/v2/habit"' in gates.split("IN_VOLUME = {")[1].split("}")[0], "finished 28 Dec: the jobs look for it there"
     never = (HERE.parent / "00-set-the-table" / "data" / "hf_backup.py").read_text().split("NOT_BACKED_UP = [")[1].split("]")[0]
     assert '"datasets/v2/habit/*"' in never
 
@@ -497,7 +496,7 @@ def test_served():
 
 def test_unchanged():
     """The code before this source and the code now, on stores of robots and hands that are in the mix (one of them with declared steps): every row list,
-    text, sample, partner, mix, hash and draw. A habit store beside them changes no default mix."""
+    text, sample, partner, mix, hash and draw. A habit store beside them changes no mix that does not name it, and the default mix by its own share alone."""
     import test_bimanual as TB
     import test_human1m as TM
     import test_step_texts as TS
@@ -516,12 +515,18 @@ def test_unchanged():
     T.quiet(stats_v2.human_pose_stats, root)
 
     names = ["droid", "agibot", "yam_abc", "human1m_real"]
-    mix = lambda: T.quiet(F.build_mix, "train", types.SimpleNamespace(data_root=None, video_all=1, reasoning=0, pad_mask=1), latents=object(), root=root, bridge=False)
-    alone = mix()
+    mix = lambda w=None: T.quiet(F.build_mix, "train", types.SimpleNamespace(data_root=None, video_all=1, reasoning=0, pad_mask=1), latents=object(), root=root, bridge=False, weights=w)
+    alone, default = mix(TS.without_new_stores()), mix()
     shutil.copytree(packed()[0] / "habit", root / "habit")
-    beside = mix()
+    beside, joined = mix(TS.without_new_stores()), mix()
     assert set(alone.names) == set(beside.names) == set(names) and json.dumps(alone.contents(), sort_keys=True) == json.dumps(beside.contents(), sort_keys=True)
     assert [alone.locate(i) for i in range(0, len(alone), 7)] == [beside.locate(i) for i in range(0, len(beside), 7)]
+    # in the default mix it draws, in the two-arm group and in no other's place
+    assert set(default.names) == set(names) and set(joined.names) == {*names, "habit"} and {n: joined.contents()["rows"][n] for n in names} == default.contents()["rows"]
+    two = ("agibot", "yam_abc")
+    assert all(abs(joined.share[n] - default.share[n]) < 1e-3 for n in ("droid", "human1m_real")), (joined.share, default.share)
+    assert abs(sum(joined.share[n] for n in (*two, "habit")) - sum(default.share[n] for n in two)) < 1e-3
+    assert abs(joined.share["habit"] / joined.share["yam_abc"] - 0.0145 / 0.098325) < 1e-3
     shutil.rmtree(root / "habit")
 
     got = subprocess.run(["git", "-C", str(REPO), "archive", BEFORE, "stages"], capture_output=True)
@@ -537,8 +542,9 @@ def test_unchanged():
         assert p.returncode == 0, p.stderr[-3000:]
         return json.loads((tmp / name).read_text())
     old, new = run(tmp / "old", "old.json"), run(REPO, "new.json")
+    TS.tables_moved(old, new)
     assert old == new, [k for k in old if old[k] != new.get(k)][:5]
-    assert all(any(k.startswith(n + "/") and k.endswith("/sample") for k in new) for n in names) and "mix/0" in new and "tables" in new
+    assert all(any(k.startswith(n + "/") and k.endswith("/sample") for k in new) for n in names) and "mix/0" in new
     print(f"  {len(new):,} outputs identical to {BEFORE}'s", flush=True)
 
 

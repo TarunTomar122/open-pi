@@ -1182,7 +1182,7 @@ def test_armnetbench_balance():
     from v2_frames import DEFAULT_MIX
     names = ("armnetbench", "armnetbench_fail")
     assert {SOURCES[n].domain for n in names} == {"armnetbench_paired"} and "armnetbench_paired" in W.PAIRED_DOMAINS
-    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)
+    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62, raiden_paired=0.5)
     p = {n: v * (1.0 if n in wins or n.endswith("_fail") else 0.9) for n, v in DEFAULT_MIX.items()
          if v > 0 and SOURCES[n].role in ("bc", "value")}
     p["armnetbench"] *= 0.53
@@ -1221,7 +1221,7 @@ def test_real_without_failures():
     from types import SimpleNamespace
     from sources import SOURCES
     from v2_frames import COOLDOWN_MIX, DEFAULT_MIX
-    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62)
+    wins = dict(soar=0.56, roboarena_paired=0.45, robocolosseum_franka=0.5, robocolosseum_yam=0.62, raiden_paired=0.5)
     assert not [n for n, v in DEFAULT_MIX.items() if v > 0 and SOURCES[n].role == "value" and SOURCES[n].domain == "real"]
     old = dict(DEFAULT_MIX, droid_fail=0.0185, soar=0.0412, roboarena_paired=0.0129, robocolosseum_franka=0.0144)
 
@@ -1255,8 +1255,7 @@ def test_real_without_failures():
     bal, now, fails = run(DEFAULT_MIX)
     was, plain, cool, cool_was = run(old)[1], run(DEFAULT_MIX, 1 - 1e-9)[1], run(COOLDOWN_MIX)[1], run(_cooldown(old))[1]
     assert plain > 0.8 and abs(now - 0.25) < 0.02 and abs(now - was) < 0.02 and abs(cool - cool_was) < 0.03, (plain, now, was, cool, cool_was)
-    # raiden_paired is in no mix yet: its half is test_paired_domains_balance's
-    assert set(W.PAIRED_DOMAINS) - set(fails) == {"raiden_paired"} and all(abs(f - 0.5) < 0.03 for d, f in fails.items() if d != "real"), fails
+    assert set(W.PAIRED_DOMAINS) == set(fails) - {"real"} and all(abs(f - 0.5) < 0.03 for d, f in fails.items() if d != "real"), fails
     b2 = W.OutcomeBalance(0.4, 0.5)
     b2.load_state_dict(bal.state_dict())
     assert b2.alone() == bal.alone() and 0 < bal.alone() < 0.1
@@ -1527,7 +1526,7 @@ def test_v2_old_behaviour():
         off = ["--value-fail-share", "0", "--value-sim-fail-share", "0", "--wrong-instruction", "0",
                "--return-norm", "fixed", "--adv-key", "source", "--fail-policy", "bc", "--pad-mask", "0",
                "--value-clip", "0", "--instruction-dropout", "0", "--action-negatives", "0", "--latent-stats", "bridge",
-               "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0",
+               "--cooldown-frac", "0", "--action-latent", "0", "--text-every", "1", "--mix", "2b", "--pack", "0", "--flow-draws", "1", "--tau-strata", "0",
                "--text-weight", "0.1", "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1",
                "--reason-split", "0.5", "0.25", "0.25"]
         out = {}
@@ -3667,7 +3666,7 @@ def test_wrist_off_identical():
             os.symlink(V.REPO / d, ref / d)
         out, text = {}, ["--text-every", "1", "--mix", "2b", "--text-weight", "0.1", "--pack", "0",      # that code's image-text stream, and its padding (--pack rounds differently)
                          "--weight-decay", "0", "--state-clip", "1", "--action-clip", "1", "--value-memory", "1",
-                         "--reason-split", "0.5", "0.25", "0.25"]
+                         "--reason-split", "0.5", "0.25", "0.25", "--flow-draws", "1", "--tau-strata", "0"]
         same = ["--fail-policy", "low_q", "--value-fail-share", "0", "--value-sim-fail-share", "0", "--action-negatives", "0", "--wrong-instruction", "0"]
         for which, root, extra in (("ref", ref / "stages" / "02-base-vla", []), ("off", HERE, ["--wrist", "0", "--action-latent", "0", *text]),
                                    ("on", HERE, ["--wrist", "1", "--action-latent", "0", *text])):
@@ -5056,8 +5055,8 @@ def test_reason_split():
     import contextlib, io
     log = io.StringIO()
     with contextlib.redirect_stdout(log):         # the text weight may change on a resume, but never silently
-        T.check_resume_args(parse(), dict(vars(parse()), text_weight=0.3))
-    assert "text_weight was 0.3 in the checkpoint, now 0.6" in log.getvalue(), log.getvalue()
+        T.check_resume_args(parse(), dict(vars(parse()), text_weight=0.6))
+    assert "text_weight was 0.6 in the checkpoint, now 0.4" in log.getvalue(), log.getvalue()
     _refused(lambda: T.check_resume_args(parse(), was), "--reason-split 0.5 0.25 0.25 keeps")
     a65 = W.estimate_cost(split=(0.65, 0.30, 0.05))
     assert W.estimate_cost() == W.estimate_cost(split=W.REASON_SPLIT) and a65["ratio_robot"] > W.estimate_cost()["ratio_robot"]
@@ -5609,7 +5608,7 @@ def _refused(fn, *words):
 
 
 def test_image_text_ratio():
-    """--text-ratio (0.125 under --recipe v2) and the 2b-v2 mix, on the made-up records plus a made-up pool set: the
+    """--text-ratio (0.25 under --recipe v2) and the 2b-v2 mix, on the made-up records plus made-up pool sets: the
     steps that take a batch, a resume's place in the stream, v2_stage_reads.text_draws, the shares, the refusals."""
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -5620,16 +5619,19 @@ def test_image_text_ratio():
     import v2_stage_reads as R
     v2 = ["--stage", "2b", "--recipe", "v2"]
     got = lambda *x: (lambda a: (a.text_every, a.mix))(T.parse_args([*x]))
-    assert got(*v2) == (8, "2b-v2") and T.parse_args(v2).text_ratio == 0.125
+    assert got(*v2) == (4, "2b-v2") and T.parse_args(v2).text_ratio == 0.25
     m, v1 = IT.MIXES["2b-v2"], IT.MIXES["2b"]
     assert abs(sum(m.values()) - 1) < 1e-9 and v1 == dict(bridge_grounding=0.40, robot_grounding=0.20, spatial_small=0.15, vqa=0.13, captions=0.12)
-    # passes over each bucket in the launch run (records counted on the training volume; Bridge after record_fixes.py, 26 Dec): none above 22
-    records = dict(bridge_grounding=2_028_753, robot_grounding=196_349, spatial_large=483_790, vqa=112_426, captions=199_829)
-    passes = {k: round(750_000 / 8 * 256 * m[k] / n, 1) for k, n in records.items()}
-    assert passes == dict(bridge_grounding=5.3, robot_grounding=18.3, spatial_large=8.9, vqa=21.3, captions=14.4), passes
+    # passes over each bucket in the launch run (records after every repair, as train.py counted them on the training volume on 27 Dec; eo: its manifest): none above 22
+    records = dict(bridge_grounding=2_026_540, robot_grounding=196_347, eo_grounding=91_416, spatial_large=483_613, vqa=112_426, captions=199_829)
+    assert set(m) == set(records)
+    passes = {k: 750_000 / got(*v2)[0] * 256 * m[k] / n for k, n in records.items()}
+    assert max(passes.values()) <= 22, passes
+    passes = {k: round(x, 1) for k, x in passes.items()}
+    assert passes == dict(bridge_grounding=13.1, robot_grounding=20.8, eo_grounding=21.0, spatial_large=17.9, vqa=21.3, captions=21.6), passes
     weight = lambda *x: T.parse_args([*x]).text_weight
-    assert weight(*v2) == 0.6 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
-    assert weight(*v2, "--high-text-weight") == 0.6 and weight("--stage", "2b", "--high-text-weight") == 0.3
+    assert weight(*v2) == T.V2_TEXT_WEIGHT == 0.4 and weight(*v2, "--text-weight", "0.1") == 0.1 and weight("--stage", "2b") == 0.1      # v1's is as it was
+    assert weight(*v2, "--high-text-weight") == 0.4 and weight("--stage", "2b", "--high-text-weight") == 0.3
     assert got(*v2, "--text-ratio", "0.5")[0] == 2 and got(*v2, "--text-ratio", "1")[0] == 1
     assert got(*v2, "--text-every", "3")[0] == 3 and got(*v2, "--text-batch", "128", "--text-ratio", "0.25")[0] == 2
     assert got("--stage", "2b") == (1, "2b") and got("--stage", "2a", "--recipe", "v2") == (1, "2a")
@@ -5643,7 +5645,7 @@ def test_image_text_ratio():
         (tmp / "derived").mkdir()
         (tmp / "derived" / "imagetext").symlink_to(DATA / "derived" / "imagetext")
         a = T.parse_args([*v2, "--batch", "8", "--micro-batch", "4", "--data-root", str(tmp)])
-        _refused(lambda: T.text_records(a, tmp), "refspatial2d", "--mix 2b")
+        _refused(lambda: T.text_records(a, tmp), "needs eo, refspatial2d", "--mix 2b")
         rec = tmp / IT.POOL_RECORDS
         rec.mkdir(parents=True)
         t = pq.read_table(DATA / "derived" / "imagetext" / "index.parquet")
@@ -5654,13 +5656,22 @@ def test_image_text_ratio():
             t = put(c, v)
         t = t.append_column("image_key", pa.array(["k"] * 60))           # the pool's records have more columns
         pq.write_table(t, rec / "refspatial2d-000.parquet")
+        _refused(lambda: T.text_records(a, tmp), "needs eo of the grounding pool", "v2_eo_grounding.py")       # each set is asked for
+        eo = tmp / IT.POOL_HOME["eo"]
+        (eo / "records").mkdir(parents=True)
+        g = t.slice(0, 40)
+        for c, v in (("id", [f"eo-{i}" for i in range(40)]), ("source", ["eo"] * 40), ("group", ["G"] * 40)):
+            g = g.set_column(g.schema.get_field_index(c), c, pa.array(v))
+        pq.write_table(g, eo / "records" / "eo-000.parquet")
+        (eo / "manifest.json").write_text(json.dumps(dict(records=40)))
         recs = T.text_records(a, tmp)
         plain = IT.ImageTextRecords("train", root=tmp)
-        assert len(recs) == len(plain) + 55 and recs[len(recs) - 1]["image"].shape == (256, 256, 3)
+        assert len(recs) == len(plain) + 55 + 40 and recs[len(recs) - 1]["image"].shape == (256, 256, 3)
         n = IT.mix_counts(recs, a.mix)
         small = IT.mix_counts(plain, "2b")["spatial_small"]["records"]
         assert n["spatial_large"]["records"] == small + 55 and n["spatial_large"]["share"] == IT.MIXES["2b-v2"]["spatial_large"]
-        assert not (IT.mix_weights(recs, "2b") > 0)[recs.source == "refspatial2d"].any()       # v1's mix is as it was
+        assert n["eo_grounding"] == dict(records=40, share=IT.MIXES["2b-v2"]["eo_grounding"])
+        assert not (IT.mix_weights(recs, "2b") > 0)[np.isin(recs.source, ["refspatial2d", "eo"])].any()       # v1's mix is as it was
         pq.write_table(put("source", ["gqa"] * 60), rec / "refspatial2d-001.parquet")
         try:
             T.text_records(a, tmp)
@@ -5680,7 +5691,7 @@ def test_image_text_ratio():
                     out.append([next(it) for _ in range(a.text_batch)])
             return out
         whole = used(0, 21)
-        assert len(whole) == 21 // a.text_every       # 2 at the launch's 0.125 (5 at 0.25)
+        assert len(whole) == 21 // a.text_every == 5       # at the launch's 0.25
         for cut in range(22):
             assert used(0, cut) + used(cut, 21) == whole, cut
         flat = [x for b in whole for x in b]
@@ -7363,10 +7374,15 @@ def test_flow_draws():
     import train as T
     v2 = ["--stage", "2b", "--init", "none", "--recipe", "v2"]
     x, y = T.parse_args(v2), T.parse_args(v2 + ["--flow-draws", "4", "--tau-strata", "1", "--fast-experts", "1"])
-    assert (x.flow_draws, x.tau_strata) == (1, 0) and (y.flow_draws, y.tau_strata) == (4, 1)
+    v1 = T.parse_args(["--stage", "2b"])
+    assert (x.flow_draws, x.tau_strata) == (y.flow_draws, y.tau_strata) == (4, 1) and (v1.flow_draws, v1.tau_strata) == (1, 0)       # the recipe's, and v1's
+    x = T.parse_args(v2 + ["--flow-draws", "1", "--tau-strata", "0"])
+    assert (x.flow_draws, x.tau_strata) == (1, 0)
+    assert [(a.flow_draws, a.tau_strata) for a in (T.parse_args(["--stage", "2a", "--recipe", "v2"]), T.parse_args(v2 + ["--flow-draws", "1"]))] == [(1, 0), (1, 1)]
     T.check_resume_args(y, {k: v for k, v in vars(x).items() if k not in ("flow_draws", "tau_strata")})
     T.check_resume_args(x, vars(y))
-    for bad in (["--flow-draws", "0"], ["--flow-draws", "6", "--fast-experts", "1"], ["--flow-draws", "2", "--action-adarms", "--action-latent", "0"]):
+    for bad in (["--flow-draws", "0"], ["--flow-draws", "6", "--fast-experts", "1"], ["--flow-draws", "2", "--action-adarms", "--action-latent", "0"],
+                ["--action-adarms", "--action-latent", "0"]):
         _refused(lambda: T.parse_args(v2 + bad), "--flow-draws")
     _refused(lambda: T.parse_args(["--stage", "2a", "--tau-strata", "1"]), "--tau-strata")
     r2 = lambda d: {k: [float(f"{x:.2g}") for x in v] for k, v in d.items()}

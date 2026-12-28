@@ -17,7 +17,7 @@
   uv run stages/06-v2-data/test_raiden.py              # every test
   uv run stages/06-v2-data/test_raiden.py -k tail      # names holding "tail" (one name, no comma list)
 
-  registry    two private stores, one robot tag, the rollouts scaled by the demonstrations' statistics; in no mix
+  registry    two private stores, one robot tag, the rollouts scaled by the demonstrations' statistics; in the mix, one with a two-arm share, one in the value pool, and in the gates' list
   tail        frozen_tail; in the packed store no picture and no number of a rollout's tail, and every row of a demonstration, still end included
   numbers     joints in degrees and grippers 0 ... 100 from joint_state and joint_action; the 20 end-effector numbers are poison and never read
   wrists      a mark at the top left of each camera's picture is at the top left in the store
@@ -255,15 +255,19 @@ def pictures(source):
 # ---------- the tests ----------
 def test_registry():
     import v2 as W
-    from v2_frames import BY_HAND_SOURCES, COOLDOWN_MIX, DEFAULT_MIX
+    from v2_frames import BY_HAND_SOURCES, COOLDOWN_MIX, DEFAULT_MIX, MIX_GROUPS, REASON_MIX
     a, b = SOURCES[TELEOP], SOURCES[PAIRED]
     for s in (a, b):
         assert not s.redistribute and s.licence == "CC BY-NC 4.0" and "Non-commercial" in s.attribution and s.embodiment == "yam_bimanual" and s.step == 6
         assert s.camera == R.TOP and TAGS[s.name] == "yam" and SPLIT_TAGS[s.name] == "yam_raiden" and s.name in TWO_WRISTS and s.name in MANIFEST_LAST
-        assert not DEFAULT_MIX.get(s.name) and not COOLDOWN_MIX.get(s.name), "a mix changed"
+        assert s.name not in REASON_MIX
     assert a.role == "bc" and a.domain == "real" and not a.stats_from
     assert (b.kind, b.role, b.domain, b.stats_from) == ("paired", "value", "raiden_paired", TELEOP) and b.domain in W.PAIRED_DOMAINS
     assert TELEOP in BY_HAND_SOURCES and PAIRED not in BY_HAND_SOURCES
+    assert MIX_GROUPS["Bimanual"][TELEOP] == DEFAULT_MIX[TELEOP] == 0.0085 < COOLDOWN_MIX[TELEOP]              # a demonstration
+    assert MIX_GROUPS["Value pool"][PAIRED] == DEFAULT_MIX[PAIRED] == 0.005 > COOLDOWN_MIX[PAIRED] > 0         # and a value-only source
+    listed = (HERE.parent / "02-base-vla" / "modal" / "v2_gates.py").read_text().split("IN_VOLUME = {")[1].split("}")[0]
+    assert all(f'"{n}": "derived/raiden/full/stage/datasets/v2/{n}"' in listed for n in (TELEOP, PAIRED))
 
 
 def test_tail():
@@ -631,17 +635,25 @@ def test_unchanged():
     pq.write_table(pq.read_table(d).append_column("policy_type", pa.array(["teleoperated", "act", "act", "act"])), d)
     names = {"yam_abc", "droid", "soar", "armnetbench"}
 
-    def mix():
+    def mix(w=None):
         out = io.StringIO()
         with clean_env(), redirect_stdout(out):
-            return F.build_mix("train", types.SimpleNamespace(data_root=None), root=root, bridge=False), out.getvalue()
-    alone, _ = mix()
+            return F.build_mix("train", types.SimpleNamespace(data_root=None), root=root, bridge=False, weights=w), out.getvalue()
+    alone, _ = mix(TS.without_new_stores())                      # a mix that does not name the two stores
+    default, _ = mix()
     for state in ("whole", "not whole"):
         for s in (TELEOP, PAIRED):
             shutil.copytree(packed()[0] / s, root / s, dirs_exist_ok=True)
             if state == "not whole":
                 (root / s / SM.NAME).unlink()
-        beside, said = mix()
+        if state == "whole":                                     # the default mix names both: they draw, each in its own group
+            joined, _ = mix()
+            assert set(joined.names) == {*names, TELEOP, PAIRED} and {n: joined.contents()["rows"][n] for n in names} == default.contents()["rows"]
+            for group in (("droid",), ("yam_abc", TELEOP), ("soar", PAIRED), ("armnetbench",)):
+                assert abs(sum(joined.share[n] for n in group) - sum(default.share[n] for n in group if n in names)) < 1e-3, (group, joined.share, default.share)
+        else:                                                    # and is refused while one of them is not whole
+            refused(mix, SM.NAME)
+        beside, said = mix(TS.without_new_stores())
         assert set(alone.names) == set(beside.names) == names and json.dumps(alone.contents(), sort_keys=True) == json.dumps(beside.contents(), sort_keys=True)
         assert [alone.locate(i) for i in range(0, len(alone), 7)] == [beside.locate(i) for i in range(0, len(beside), 7)]
         assert (said.count("which this mix does not name") == 2) == (state == "not whole"), said
@@ -661,8 +673,9 @@ def test_unchanged():
         assert p.returncode == 0, p.stderr[-3000:]
         return json.loads((tmp / name).read_text())
     old, new = run_(tmp / "old", "old.json"), run_(REPO, "new.json")
+    TS.tables_moved(old, new)
     assert old == new, [k for k in old if old[k] != new.get(k)][:5]
-    assert all(any(k.startswith(n + "/") and k.endswith("/sample") for k in new) for n in names) and "mix/0" in new and "tables" in new
+    assert all(any(k.startswith(n + "/") and k.endswith("/sample") for k in new) for n in names) and "mix/0" in new
     print(f"  {len(new):,} outputs identical to {BEFORE}'s", flush=True)
 
 

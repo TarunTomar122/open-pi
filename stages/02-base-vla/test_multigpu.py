@@ -1061,7 +1061,7 @@ def test_flow_draws():
     one = ["--steps", "4", "--val-every", "2", "--wrist", "1", "--text-ratio", "0.25", "--balance-ranks", "1", "--batch", "16", "--micro-batch", "8",
            "--text-batch", "4", "--text-micro-batch", "2", "--sort-buckets", "1", "--prefetch-fsdp", "1", "--fused-adamw", "--device-prefetch", "1",
            "--fast-experts", "1", "--fuse", "1", "--workers", "1"]
-    four = one + ["--flow-draws", "4", "--tau-strata", "1"]
+    one, four = one + ["--flow-draws", "1", "--tau-strata", "0"], one + ["--flow-draws", "4", "--tau-strata", "1"]
     T._v2_loader_run(one, ids[0], gpus=2)
     out = T._v2_loader_run(four, ids[1], gpus=2)
     line = "flow loss: 4 noise draws a sample, times spread evenly over their distribution"
