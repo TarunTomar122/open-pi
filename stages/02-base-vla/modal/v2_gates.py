@@ -36,7 +36,7 @@ BASE = f"{DATA}/open-pi-data"                 # the sets the stage-3 app and the
 GATES = f"{BASE}/v2-gates"                    # what this app adds: the pulled stores and the results
 ROOT = "/opi/data"                            # a container's data root: links into the volume
 OWNER = "tarat122"
-FAST = "v2-scale10-v1024-split-clip2-sym"     # the refit with symmetric action scales (26 Dec); v2-scale10-v1024-split-clip2 of 25 Dec is refused under them
+FAST = "v2-scale10-v1024-split-clip2-sym-n4"  # refit of 28 Dec with Galaxea, HABIT and TRI Raiden; the -sym fit of 26 Dec lacks them and is refused
 BRIDGE_FAST = "scale10-v1024"                 # v1's Bridge tokenizer, for the precomputed codes (--v2-data bridge and v1)
 # The launch's loader settings (V2.md, section 6b): a robot tag per source, and FAST codes over a source's valid steps only.
 # Fractal's chunk is 5 steps of real motion; coded at 8, steps 6 to 8 were copies of step 5 and hid gripper switches.
