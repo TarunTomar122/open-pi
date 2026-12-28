@@ -41,11 +41,13 @@ and per question the area under the ROC curve (AUROC; 0.5: nothing to learn) of 
                                can come out lower than its parts
 
 Where wins and failures are matched one for one (V2Frames.matched: yam_abc_mistake by task and place, raiden_paired by task and length), what one fold holds
-too much of the others hold too little of, so held-out folds push a clean set far below 0.5 and hide a leak. Trees are then fitted on the training
-split and scored on the validation split, which is matched by itself. The loader counts the matched cells and stops when they are not even.
+too much of the others hold too little of, so held-out folds push a clean set far below 0.5 and hide a leak. The text's model and the trees of the
+place and the length are then fitted on the training split and scored on the validation split, which is matched by itself. The text's number is that
+one or the folds', whichever is higher: folds only push it down there, so a high one is a leak, also one that the validation split does not have. The
+loader counts the matched cells and stops when they are not even.
 
 An AUROC above LIMIT is flagged, a position or a length above POSITION_LIMIT, an addition above ADDS, and the exit code is 1; so is a text below 1 -
-LIMIT (then the folds split what belongs together, and the score says nothing) and a paired domain with one outcome only. A length (where it is
+LIMIT where nothing is matched (then the folds split what belongs together, and the score says nothing) and a paired domain with one outcome only. A length (where it is
 judged) or an addition counts only when it holds with the pairs or episodes drawn anew (the lowest 2.5% of REDRAWS), as a validation split may have
 few of them; one over its limit that does not hold has a "?" in the table. Where under FEW are scored, or so few that the error alone passes ADDS, a
 note under the table says so: no flag there is no proof. A fold's score is of draws the fit has not seen, so chance gives about 0.5; with few episodes
@@ -146,15 +148,24 @@ def held_out(y, x, group, make, seed: int = 0, folds: int = 5, w=None) -> float:
     return float(np.mean(got)) if got else float("nan")
 
 
-def judge(rows: list[dict], y, group) -> dict:
-    """{feature: AUROC} for the labels y."""
+def judge(rows: list[dict], y, group, val: tuple[list[dict], list] | None = None) -> dict:
+    """{feature: AUROC} for the labels y. val: (rows, labels) of the validation split, to score the text on too (sources whose outcomes
+    are matched): the higher of the two scores counts."""
     from sklearn.tree import DecisionTreeClassifier
     from droid_text_check import model
     y, group = np.asarray(y, int), np.unique(np.asarray(group, str), return_inverse=True)[1]
     text = np.array([r["text"] for r in rows], object)
     w = np.array([r["weight"] for r in rows], float)
     w = None if (w == 1).all() else w
-    out = dict(text=0.5 if len(set(text)) == 1 else held_out(y, text, group, model, w=w))
+    if len(set(text)) == 1:
+        out = dict(text=0.5)
+    elif val is None:
+        out = dict(text=held_out(y, text, group, model, w=w))
+    else:
+        m = model()
+        m.fit(text, y, **({} if w is None else {f"{m.steps[-1][0]}__sample_weight": w}))
+        a = auroc(np.asarray(val[1], int), m.predict_proba(np.array([r["text"] for r in val[0]], object))[:, 1], [r["weight"] for r in val[0]])
+        out = dict(text=Matched(np.fmax(a, held_out(y, text, group, model, w=w))))
     for k, name in enumerate(NUMBERS):
         x = np.array([r["numbers"][k] for r in rows], float)
         if len(set(x)) == 1:                          # the same for every draw
@@ -261,6 +272,10 @@ class NotJudged(float):
     """A length's number in a domain that is not matched by length: shown, never flagged."""
 
 
+class Matched(float):
+    """A text's number where wins and failures are matched: a low one is what folds do to a clean set, so only one above LIMIT is flagged."""
+
+
 def matched(mix, by: str = "") -> set[str]:
     """The domains whose wins and failures are matched one for one; by: on this ("place", "length")."""
     return {s.f.domain for s in mix.sets if (m := getattr(s.f, "matched", ())) and (not by or by in m)}
@@ -287,14 +302,17 @@ def probe(mix, prompter, settings, draws: int = 8000, wrong: float = 0.5, seed: 
             paired.setdefault(f.domain, []).append(k)
     other = {d: [k for k, s in enumerate(val.sets) if getattr(s.f, "domain", "") == d] if val is not None else [] for d in matched(mix) & set(paired)}
     if gone := sorted(d for d, sets in other.items() if not sets):
-        raise ValueError(f"{', '.join(gone)}: wins and failures are matched, so the place and the length are scored on the validation split, and none was given")
+        raise ValueError(f"{', '.join(gone)}: wins and failures are matched, so the text, the place and the length are scored on the validation split, and none was given")
     out, by_length = [], matched(mix, "length")
 
     def add(question, where, rows, y, group, sets=()):
         y = [bool(v) for v in y]
-        few = min(sum(y), len(y) - sum(y)) < 50
+        few, split = min(sum(y), len(y) - sum(y)) < 50, None
+        if sets and not few and other.get(where):
+            v = draw(val, prompter, settings, other[where], draws, 0.0, seed)
+            split = v, [not r["win"] for r in v]
         out.append(dict(question=question, where=where, n=len(rows), y=float(np.mean(y)) if y else float("nan"),
-                        auroc=None if few else judge(rows, y, group)))
+                        auroc=None if few else judge(rows, y, group, split)))
         if sets and not few:
             a, b, noise = places(mix, sets, PLACES, seed), places(val, other[where], PLACES, seed) if other.get(where) else None, {}
             got = by_place(*a, val=b, noise=noise)
@@ -315,7 +333,7 @@ def off(name: str, v: float) -> bool:
 
 
 def over(name: str, v: float) -> bool:
-    return not v <= (ADDS if name in ADDITIONS else POSITION_LIMIT) if name in POSITIONS else not 1 - LIMIT <= v <= LIMIT
+    return not v <= (ADDS if name in ADDITIONS else POSITION_LIMIT) if name in POSITIONS else not (0 if isinstance(v, Matched) else 1 - LIMIT) <= v <= LIMIT
 
 
 def notes(rows: list[dict]) -> list[str]:

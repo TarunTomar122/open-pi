@@ -29,6 +29,8 @@
              the task and the place together reach 0.60
   matched    wins and failures matched one for one by task and place: held-out folds miss a leak of 0.59, the validation split does not,
              and a clean set passes; a probe without that split is refused
+  matched_text     one sentence a task and as many wins as failures in each: held-out folds put the text under 0.40, the validation split does not and
+             nothing is flagged; a planted wording is, also in the training split alone
   two_arm_wrists   a two-arm robot's wrist pictures, old layout and new, are two views without being read
 """
 from __future__ import annotations
@@ -104,16 +106,16 @@ def test_demo_rate():
     both = "negative or true", "all, as the mix draws them"
     seen, judge = {}, P.judge
 
-    def keep(rows, y, group):
+    def keep(rows, y, group, val=None):
         seen[len(seen)] = rows
-        return judge(rows, y, group)
+        return judge(rows, y, group, val)
     # every soar text ends in a word that no droid text has, so a text tells the store
     kw = dict(flags=("--demo-wrong-text-rate", "0.03"), text=lambda ok, k: TASKS[k // 2 % 4].rstrip(".") + " now")
     P.judge = keep
     try:
         got, bad = run(**kw)
         rows = seen[len(seen) - 1]
-        P.judge = lambda rows, y, group: judge([dict(r, weight=1.0) for r in rows], y, group)
+        P.judge = lambda rows, y, group, val=None: judge([dict(r, weight=1.0) for r in rows], y, group, val)
         plain, flagged = run(**kw)
     finally:
         P.judge = judge
@@ -282,6 +284,33 @@ def test_matched():
     print(said)
 
 
+def text_rows(pairs: int, leak: float, seed: int, n=4000):
+    """raiden_paired's kind of set, as judge() takes it: one sentence a task, pairs of a win and a failure of the same task. A pair's two
+    episodes have other lengths and the next pair has them the other way round, so a task is even and a fold is not.
+    leak: the share of the failures that end in another word."""
+    g = np.random.default_rng(seed)
+    length = np.repeat(np.random.default_rng((seed, 1)).uniform(20, 300, (pairs // 2, 2)), 2, axis=0)
+    length[1::2] = length[1::2, ::-1]
+    k = g.choice(2 * pairs, n, p=(length / length.sum()).reshape(-1))
+    pair, lost = k // 2, k % 2 == 1
+    said = np.random.default_rng((seed, 2)).random(2 * pairs) < leak
+    rows = [dict(text=TASKS[p // 2 % 4] + (" again" if f and said[e] else ""), numbers=(9, 5, 1, 8), weight=1.0) for p, f, e in zip(pair.tolist(), lost.tolist(), k.tolist())]
+    return rows, lost.tolist(), [f"pair {p}" for p in pair]
+
+
+def test_matched_text():
+    import shortcut_probe as P
+    said = {}
+    for name, train, other in (("clean", 0.0, 0.0), ("leak", 0.8, 0.8), ("leak in the training split alone", 0.8, 0.0)):
+        (rows, y, group), val = text_rows(24, train, 2), text_rows(16, other, 3)[:2]
+        folds, both = P.judge(rows, y, group)["text"], P.judge(rows, y, group, val)["text"]
+        said[name] = dict(folds=round(folds, 3), matched=round(both, 3))
+        assert P.off("text", both) == (train > 0) and P.off("text", folds), said      # the clean one's folds: what was flagged on 28 December
+    # a low score is no alarm where outcomes are matched, and still one elsewhere; no score at all is one in both
+    assert P.off("text", 0.3) and not P.off("text", P.Matched(0.3)) and P.off("text", P.Matched(0.61)) and P.off("text", P.Matched("nan"))
+    print(said)
+
+
 def test_two_arm_wrists():
     """Both layouts of a two-arm robot's wrist pictures count as two views, without the pictures."""
     import shortcut_probe as P
@@ -298,7 +327,7 @@ def test_two_arm_wrists():
 
 
 if __name__ == "__main__":
-    for f in (test_clean, test_demo_rate, test_planted, test_position, test_natural_length, test_length, test_priors, test_matched, test_two_arm_wrists):
+    for f in (test_clean, test_demo_rate, test_planted, test_position, test_natural_length, test_length, test_priors, test_matched, test_matched_text, test_two_arm_wrists):
         t = time.time()
         f()
         print(f"PASS  {f.__name__}  ({time.time() - t:.1f} s)", flush=True)
