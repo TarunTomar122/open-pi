@@ -56,14 +56,14 @@
       <li><b>Text-only works</b><span>A language model that had only read text learned to see and act from about 65 hours of real demos. It finishes 37% of the simulator test tries without ever training in the simulator.</span></li>
       <li><b>It needs a sharper view</b><span>Each camera frame reaches the model as only 64 image pieces, a blurry view, and it often misses grasps that need a turned wrist. v2 uses 256 pieces per frame, adds a wrist camera and remembers the last few frames.</span></li>
       <li><b>Silent bugs, caught early</b><span>Padding after an episode added fake arm motion, extreme arm poses were cut off, the reasoning markers shared word vectors with hundreds of other words, and the reasoning said "done" too early. All four are fixed for v2.</span></li>
-      <li><b>Practice helps the tasks it covers</b><span>Two rounds of practice on the four test tasks, at new start positions, raised the standard test score from 40.3% to 59.4%. This is not a zero-shot score, so 37.2% stays our headline. Earlier practice on other objects and tables did not lift the test tasks. <a href="index.html#pilot-practice">See the full result.</a></span></li>
+      <li><b>Practice helps the tasks it covers</b><span>Four rounds of practice on the four test tasks, at new start positions, raised the standard test score from 40.3% to 76.4%. In the last two rounds we steered the wrist during practice, never at test time. This is not a zero-shot score, so 37.2% stays our headline. Earlier practice on other objects and tables did not lift the test tasks. <a href="index.html#pilot-practice">See the full result.</a></span></li>
     </ol>
   </section>
 
   <section id="next" class="part">
     <h2>What's next</h2>
     <ol class="nexts">
-      <li><b class="when">Now</b><div><h3>Reviewing the practice results, and getting v2 ready</h3><p>Stage 5 practice finished after 4 rounds, and the results are under review. The robot rarely turns its wrist before grasping, which caps the spoon and carrot scores. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go.</p></div></li>
+      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>Stage 5 practice is done after four rounds. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go.</p></div></li>
       <li><b class="when">Next</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
       <li><b class="when">Then</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>Short tests of the pilot on these low-cost arms did not yet beat simply holding the arm still, on demos from people it had not seen. v2 learns from about 220 hours of their community demos from the start. Then we will release a base model and a LeRobot kit for them on Hugging Face.</p></div></li>
     </ol>

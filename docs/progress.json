@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-28T17:11:00Z",
+  "updated": "2026-12-28T17:54:00Z",
   "current": 6,
-  "next": "Stage 5 practice finished after 4 rounds, and the results are under review. We found the robot rarely turns its wrist before grasping, which caps the spoon and carrot tasks. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
+  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -367,7 +367,7 @@
           "name": "Practise the four SimplerEnv test tasks in the simulator at new start positions, and train on the tries that work.",
           "weight": 2,
           "status": "done",
-          "note": "Restarted on 27 December from Stage 2b at step 27,172. After two rounds it finished 59.4% of 288 standard test tries (171), up from 40.3% (116) before practice and 55.6% (160) after round 1. The 24 standard test positions are held out and never used to pick a round. This is practice on the test tasks themselves, so it is not a zero-shot score; that stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review.",
+          "note": "Restarted on 27 December from Stage 2b at step 27,172. After four rounds it finishes 76.4% of 288 standard test tries (220), up from 40.3% (116) before practice. Round 1 gave 55.6% (160), round 2 59.4% (171) and round 3 66.7% (192). The 24 standard test positions are held out and never used to pick a round. This is practice on the test tasks themselves, so it is not a zero-shot score; that stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time.",
           "date": "2026-12-28"
         }
       ],
@@ -529,7 +529,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days.",
     "days": 14,
-    "now": "Stage 5 works: after two rounds of practice in the simulator, our v1 model finishes 59.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. Stage 5 practice finished after 4 rounds, and the results are under review. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
+    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Two smaller checks are delayed, with results expected on the night of 28 December. The main run waits for our final go.",
     "open": "4",
     "lanes": [
       {
@@ -807,7 +807,7 @@
               "specs": [
                 [
                   "rounds",
-                  "four, all finished; results under review"
+                  "four, all finished"
                 ],
                 [
                   "start",
@@ -822,8 +822,36 @@
                   "171 of 288, 59.4%"
                 ],
                 [
+                  "round 3",
+                  "192 of 288, 66.7%"
+                ],
+                [
+                  "round 4",
+                  "220 of 288, 76.4%"
+                ],
+                [
                   "round 2 by task",
                   "spoon 39, carrot 45, stack 48, eggplant 39, each of 72"
+                ],
+                [
+                  "round 3 by task",
+                  "spoon 52, carrot 51, stack 50, eggplant 39, each of 72"
+                ],
+                [
+                  "round 4 by task",
+                  "spoon 61, carrot 60, stack 56, eggplant 43, each of 72"
+                ],
+                [
+                  "wrist steering",
+                  "rounds 3 and 4, during practice only, never at test time"
+                ],
+                [
+                  "round 4 on development starts",
+                  "81.5%, on starts matched to the test but not the test starts"
+                ],
+                [
+                  "held-out Bridge loss",
+                  "0.2354 after round 4, 0.2362 after round 3"
                 ],
                 [
                   "test",
@@ -831,11 +859,11 @@
                 ]
               ],
               "pass": "a higher score on the held-out standard test positions than before practice",
-              "text": "After two rounds of practice, the robot finishes 59.4% of the standard test tries, up from 40.3% before practice. It practises the four test tasks at new random start positions, and each round trains on the tries that worked. This is practice on the test tasks themselves, so it is not a zero-shot score. Our zero-shot score stays 37.2%."
+              "text": "After four rounds of practice, the robot finishes 76.4% of the standard test tries, up from 40.3% before practice. All four rounds practised in simulation on the same four test tasks, from new random starts, with the test starts held out. So this measures practice on the test tasks. It does not show that the robot can do new tasks. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Our zero-shot score stays 37.2%."
             },
             "status": "done",
             "progress": 1.0,
-            "status_note": "Stage 5 practice finished after 4 rounds, results under review. We restarted it on 27 December. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores",
+            "status_note": "done after four rounds, on 28 December; round 4 won 220 of 288 test tries",
             "name": "5 · practise the test tasks"
           }
         ]
@@ -1052,12 +1080,12 @@
     "_about": "Every number on run.html. The field list, and which ones change at each check-in, is at the top of docs/assets/js/run.js.",
     "now": {
       "status": "done",
-      "text": "Stage 5 practice finished after 4 rounds, results under review",
+      "text": "Stage 5 practice is done after 4 rounds",
       "block": "5",
       "from_step": 0,
       "step": 4,
       "to_step": 4,
-      "updated": "2026-12-28T10:52:00Z"
+      "updated": "2026-12-28T17:54:00Z"
     },
     "pilot_blocks": [
       "2a",

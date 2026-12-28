@@ -326,7 +326,7 @@
     <h1 class="title">Building an open version of π1 all by myself <span class="tsub">(with crowdfunded compute <span class="emo">🙏</span>)</span></h1>
     <dl class="meta">
       <dt>Started</dt><dd>19 December 2026</dd>
-      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">59.4% after two rounds of practice on the test tasks</a>; the main run is being prepared: its dress rehearsal is finished, the new data mix passed its last data check, and two smaller checks are still to finish</dd>
+      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">76.4% after four rounds of practice on the test tasks</a>; the main run is being prepared: its dress rehearsal is finished, the new data mix passed its last data check, and two smaller checks are still to finish</dd>
       <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
       <dt>Data</dt><dd><a href="dataset.html">what is in the v2 dataset</a> · <a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
       <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> · <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></dd>
@@ -576,27 +576,30 @@
 
   <div id="pilot-practice">
     <h3 class="sub3">Practice on the test tasks</h3>
-    <p><b>After two rounds of practice in the simulator, our pilot model finishes 59.4% of the standard test tries, up from 40.3%.</b> We restarted Stage 5 on 27 December. The robot practises the four SimplerEnv WidowX tasks at new random start positions, and each round trains on its successful tries. The 24 standard test positions are held out and never used to pick a round.</p>
-    <p>This is practice on the test tasks themselves, so it is not a zero-shot score. Our zero-shot score stays 37.2%.</p>
+    <p><b>After four rounds of practice in the simulator, our pilot model finishes 76.4% of the standard test tries, up from 40.3%.</b> We restarted Stage 5 on 27 December. The robot practises the four SimplerEnv WidowX tasks at new random start positions, and each round trains on its successful tries. The 24 standard test positions are held out and never used to pick a round.</p>
+    <p>All four rounds practised in simulation on the same four test tasks, from new random starts, with the test starts held out. So this measures practice on the test tasks. It does not show that the robot can do new tasks. Our zero-shot score stays 37.2%.</p>
+    <p>In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time.</p>
     <table class="mix num">
       <thead><tr><th>Stage 2b model</th><th>Tries won</th><th>Score</th></tr></thead>
       <tbody>
         <tr><td>Published, zero-shot (smoothed weights)</td><td>107 of 288</td><td>37.2%</td></tr>
         <tr><td>Before practice (raw weights, same within noise)</td><td>116 of 288</td><td>40.3%</td></tr>
         <tr><td>After practice round 1</td><td>160 of 288</td><td>55.6%</td></tr>
-        <tr><td><b>After practice round 2</b></td><td><b>171 of 288</b></td><td><b>59.4%</b></td></tr>
+        <tr><td>After practice round 2</td><td>171 of 288</td><td>59.4%</td></tr>
+        <tr><td>After practice round 3</td><td>192 of 288</td><td>66.7%</td></tr>
+        <tr><td><b>After practice round 4</b></td><td><b>220 of 288</b></td><td><b>76.4%</b></td></tr>
       </tbody>
     </table>
     <table class="mix num">
-      <thead><tr><th>Tries won, of 72 per task</th><th>Published</th><th>After round 2</th></tr></thead>
+      <thead><tr><th>Tries won, of 72 per task</th><th>Published</th><th>Round 2</th><th>Round 3</th><th>Round 4</th></tr></thead>
       <tbody>
-        <tr><td>Spoon on towel</td><td>31</td><td>39</td></tr>
-        <tr><td>Carrot on plate</td><td>36</td><td>45</td></tr>
-        <tr><td>Stack the blocks</td><td>29</td><td>48</td></tr>
-        <tr><td>Eggplant in basket</td><td>11</td><td>39</td></tr>
+        <tr><td>Spoon on towel</td><td>31</td><td>39</td><td>52</td><td>61</td></tr>
+        <tr><td>Carrot on plate</td><td>36</td><td>45</td><td>51</td><td>60</td></tr>
+        <tr><td>Stack the blocks</td><td>29</td><td>48</td><td>50</td><td>56</td></tr>
+        <tr><td>Eggplant in basket</td><td>11</td><td>39</td><td>39</td><td>43</td></tr>
       </tbody>
     </table>
-    <p>All four models took the same test on the same machine: 24 positions, 3 seeds and 4 tasks. Stage 5 practice finished after 4 rounds, and the results are under review. We found that the robot rarely turns its wrist before grasping, which caps the spoon and carrot scores.</p>
+    <p>All six took the same test on the same A100 setup: 24 positions, 3 seeds and 4 tasks. On matched development starts, which are not the test starts, round 4 finishes 81.5%. Its loss on held-out Bridge recordings stayed the same (0.2354, against 0.2362 after round 3), so round 4 did not hurt its fit to real robot data. Stage 5 is done.</p>
   </div>
 </div>
 
