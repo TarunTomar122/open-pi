@@ -119,7 +119,7 @@ def reads(argv, steps) -> set:
     a = T.parse_args(argv)
     a.steps = a.steps or steps
     paths = T.Paths(a.data_root)
-    cache, aug = LatentCache(paths=paths), T.ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio)
+    cache, aug = LatentCache(paths=paths), T.SA.make_aug(a.seed, a.crop_scale, a.crop_ratio)       # as train.py (crop, and the jitter its variable asks for)
     fast = fast_refit.MultiFast(a.fast_dir)
     src, vsrc = (W.make_source(a, s, T.BridgeFrames, fast, None, g, cache) for s, g in (("train", aug), ("val", None)))
     recs = T.text_records(a, paths.root)
