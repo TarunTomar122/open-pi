@@ -101,8 +101,8 @@
     $("bar").style.width = (100 * d.step / d.total_steps).toFixed(1) + "%";
     if (l) {
       var falling = l[1] < 0.9 * f[1], started = l[2] < 0.97, begun = l[2] < 0.997;
-      $("move-h").textContent = falling ? "Works" : "Not yet";
-      $("move").textContent = falling ? "It is learning to move. The error in its moves fell from " + f[1].toFixed(2) + " to " + l[1].toFixed(2) + "." : "The error in its moves is not falling yet. It is " + l[1].toFixed(2) + " now.";
+      $("move-h").textContent = falling ? "Improving" : "Not yet";
+      $("move").textContent = falling ? "It is learning to move, but it is not yet good at tasks. The error in its moves fell from " + f[1].toFixed(2) + " to " + l[1].toFixed(2) + "." : "The error in its moves is not falling yet. It is " + l[1].toFixed(2) + " now.";
       $("pred-h").textContent = started ? "Improving" : begun ? "Just started" : "Not yet";
       $("pred").textContent = started ? "It is starting to predict what will change. Its score is " + l[2].toFixed(3) + ", where 1 is no better than guessing that nothing changes."
         : begun ? "It has just begun to predict what will change. Its score is " + l[2].toFixed(3) + ", where 1 is no better than guessing that nothing changes. That is still a very small step, hard to see in the chart."
