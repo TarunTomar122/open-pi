@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-29T13:58:00Z",
+  "updated": "2026-12-29T14:00:00Z",
   "current": 6,
   "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, but the new part that predicts the future has not learned yet, and a fix is in review.",
   "current_run": null,
@@ -1048,7 +1048,7 @@
                 ],
                 [
                   "tests",
-                  "the SO-101 simulator, then real arms"
+                  "the SO-101 simulator, the same 288 SimplerEnv WidowX tries as v1, and real SO-100 arms"
                 ]
               ],
               "text": "While the 4B main run waits for its machine, we train a 1.7B version of v2 on our free A100. We first trained it on WidowX data only. On 29 December we changed course, so that friends can try it on their real SO-100 arms. The bar shows how far the new run is."
@@ -1090,7 +1090,7 @@
               {
                 "name": "Test the finished model",
                 "status": "todo",
-                "note": "in the SO-101 simulator, then on our friends' real arms"
+                "note": "in the SO-101 simulator, on the same 288 SimplerEnv WidowX tries as v1, and on our friends' real SO-100 arms. We include the WidowX tries because 40% of the robot data is Bridge, which uses that arm"
               }
             ]
           }
