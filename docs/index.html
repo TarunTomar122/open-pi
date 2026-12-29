@@ -694,7 +694,7 @@
       var f = it.status === "done" ? 1 : (it.status === "now" ? (it.progress || 0) : 0), r = el("div", "prow " + it.status), t = el("div");
       r.appendChild(el("span", "chip", LBL[it.status] || it.status));
       t.appendChild(el("b", null, it.name)); if (it.note) t.appendChild(el("p", null, it.note)); r.appendChild(t);
-      r.appendChild(el("span", "pp", Math.round(f * 100) + "%"));
+      r.appendChild(el("span", "pp", (f > 0 && f < 0.01 ? (f * 100).toFixed(1) : Math.round(f * 100)) + "%"));
       box.appendChild(r); sum += f;
       if (it.status !== "done") left.push(it.name);
     });

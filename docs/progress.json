@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-29T01:43:00Z",
+  "updated": "2026-12-29T04:48:00Z",
   "current": 6,
-  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a is done and passed its gate. The 400-step drill for stage 2b is running, and stage 2b comes next.",
+  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a is done and passed its gate. Stage 2b has been training since 29 December, and it should end around midday UTC on 3 January.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -529,7 +529,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days. A block may hold 'steps' (same fields as v2_prep items): the page shows them as a tracker whose % is their mean. The 1.7B block (v2s) does not count in the main run's %.",
     "days": 14,
-    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a is done and passed its gate. The 400-step drill for stage 2b is running, and stage 2b comes next.",
+    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a is done and passed its gate. Stage 2b has been training since 29 December, and it should end around midday UTC on 3 January.",
     "open": "4",
     "lanes": [
       {
@@ -975,8 +975,8 @@
             "name": "v2 recipe on the 1.7B model, 256 image tokens",
             "sub": "full v2 recipe · 256 image tokens · on our free A100",
             "status": "now",
-            "progress": 0.33,
-            "status_note": "stage 2a is done and passed its gate on 28 December. The 400-step drill for stage 2b is running now. Stage 2b comes next, once the 2a weights are copied, at about 05:00 UTC on 29 December",
+            "progress": 0.3349,
+            "status_note": "stage 2b has been training since 29 December, 04:11 UTC, and is healthy at step 500 of 109,000. It should end around midday UTC on 3 January",
             "detail": {
               "title": "v2 recipe on the 1.7B model, 256 image tokens",
               "when": "from 28 Dec",
@@ -1001,11 +1001,11 @@
                 ],
                 [
                   "stage 2b",
-                  "on our free A100, about 150 hours"
+                  "109,000 steps on our free A100, about 128 hours"
                 ],
                 [
                   "data",
-                  "about as many robot samples as v1 saw"
+                  "Bridge only, 6.96M robot samples, as many as v1 saw"
                 ],
                 [
                   "test",
@@ -1023,8 +1023,9 @@
               },
               {
                 "name": "Stage 2b: the full v2 recipe",
-                "status": "next",
-                "note": "on our free A100, about 150 hours. Its 400-step memory and speed drill is running now. Stage 2b starts once the 2a weights are copied, at about 05:00 UTC on 29 December"
+                "status": "now",
+                "note": "training on our free A100 since 29 December, 04:11 UTC. It runs 109,000 steps in about 128 hours, until around midday UTC on 3 January. The robot data is Bridge only, with 6.96M robot samples, as many as v1 saw, so the comparison is fair. At step 500 all is healthy: about 4.0 seconds a step, and the losses fall (actions 1.31 to 0.35, reasoning 3.35 to 0.81, video 2.01 to 0.99, from step 25). The first full validation is at step 5,000, around 10:00 UTC on 29 December",
+                "progress": 0.0046
               },
               {
                 "name": "Test on the same 288 tries as v1",
