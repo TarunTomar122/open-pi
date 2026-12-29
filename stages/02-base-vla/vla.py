@@ -828,7 +828,7 @@ class VLA(nn.Module):
                 from jepa_future import JepaRows       # here, not at the top: only a run with the flag needs it
                 with torch.random.fork_rng(devices=[]):
                     torch.manual_seed(2468)
-                    self.jepa = JepaRows(expert_width, lm.n_layers, **jepa)
+                    self.jepa = JepaRows(expert_width, lm.n_layers, look_dim=lm.kv_heads * lm.head_dim, **jepa)
 
     # -- parameter groups
     def parts(self) -> dict:
@@ -1060,8 +1060,13 @@ class VLA(nn.Module):
     def jepa_pass(self, ctx, x_tau, tau, b, keep=None):
         """--jepa-future: the actions' velocity beside the rows that predict the future, in training, validation and serving alike,
         and the rows' states after the layers of keep (default: the one the prediction is read from). b["jepa_open"] [B]: the
-        samples whose actions read the rows (without it: all). Nothing here looks at a target."""
-        rows = self.jepa.rows(b["act_pos"], b.get("jepa_open"), keep=keep, given=b.get("jepa_given"))
+        samples whose actions read the rows (without it: all). With --jepa-look 1 each row starts from its own cell of the current picture, as the
+        LM's first layer holds it (behind the stop-gradient, as all that the expert reads). Nothing here looks at a target."""
+        cells = None
+        if self.jepa.look is not None:
+            from jepa_future import own_cells
+            cells = own_cells(ctx["kv"][0][1], b["kind"] == KIND_IMAGE, self.n_image, math.isqrt(self.jepa.tokens))
+        rows = self.jepa.rows(b["act_pos"], b.get("jepa_open"), keep=keep, given=b.get("jepa_given"), cells=cells)
         v, extra = self.expert(ctx, mask_dims(x_tau, b), tau, b["state"], b["act_pos"], self.lm.rope, video=rows, act_keys=b.get("action_valid"))
         return v, extra["feats"]
 

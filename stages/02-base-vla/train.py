@@ -2364,6 +2364,8 @@ def train(a, dist):
         meta, ck, first = MG.load(shard_dir, dist)
         check_resume_args(a, meta["args"])
         was_args = meta["args"]
+        if JF.starts_again(a, was_args):
+            sys.exit("--jepa-look 1 on a checkpoint without it is built for one GPU only; use a new --run-id")
         MG.load_local(vla, {**{k: first["model"][k] for k in MG.table_keys(vla)}, **ck["model"]})
         MG.load_optimizer(opt, ck["opt"])
         gen.set_state(ck["gen"])
@@ -2386,6 +2388,10 @@ def train(a, dist):
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=False, mmap=True)
         check_resume_args(a, ck["args"])
         was_args = ck["args"]
+        if JF.starts_again(a, was_args):
+            ck = JF.new_rows(ck, vla, opt)
+            print(f"the rows that predict the future start again at step {ck['step']}, each from its own cell of the picture (--jepa-look 1); every other "
+                  "weight, average and optimiser state goes on", flush=True)
         V.load_weights(vla, ck["model"])
         ema_state = ck.get("eval_ema")
         set_trainable(vla, groups, table, sched, ck["step"])
@@ -2405,6 +2411,8 @@ def train(a, dist):
         import stage5 as S5
         out.mkdir(parents=True, exist_ok=True)
         (out / "PRIVATE").write_text(S5.PRIVATE_NOTE)
+    if a.jepa_future:              # the open share of the actions' route counts from here
+        a.jepa_from = JF.first_step(a, was_args or {}, step)
     ema = None
     if a.eval_ema > 0:
         ema = EvalEma(vla, a.eval_ema, a.eval_ema_every, "cpu" if a.eval_ema_device == "cpu" else device)
@@ -3116,8 +3124,8 @@ def train(a, dist):
               flush=True)
 
     if jenc is not None:
-        print(f"future: {a.jepa_tokens} rows in the action expert predict the change of {JF.N_FUTURE} frames after its layer {vla.jepa.layer} of {len(vla.expert.layers)}, against {jenc.describe()}, "
-              f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_action_warm_steps}; no Wan encoder, "
+        print(f"future: {a.jepa_tokens} rows in the action expert, {'each from its own cell of the current picture,' if a.jepa_look else 'all alike at the start (--jepa-look 0),'} predict the change of {JF.N_FUTURE} frames after its layer {vla.jepa.layer} of {len(vla.expert.layers)}, against {jenc.describe()}, "
+              f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_from + a.jepa_action_warm_steps}; no Wan encoder, "
               f"expert recomputed {'yes' if vla.expert.checkpoint else 'no'}", flush=True)
 
     import step_profile as SP
@@ -3282,7 +3290,7 @@ def train(a, dist):
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
-                        b = dict(JF.with_targets(b, jenc), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed))
+                        b = dict(JF.with_targets(b, jenc), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
                     with amp:
@@ -3572,7 +3580,7 @@ def train(a, dist):
                     extra["video_by_action_noise"] = [round(float(s_ / n_), 5) if n_ else None for s_, n_ in zip(*vbins)]
                     vbins[:] = 0
                 if jenc is not None:     # 1 is what a copy of the current frame scores
-                    extra.update(JF.shares(sums), jepa_open=round(JF.open_share(step - 1, a.jepa_action_warm_steps), 4))
+                    extra.update(JF.shares(sums), jepa_open=round(JF.open_share(step - 1 - a.jepa_from, a.jepa_action_warm_steps), 4))
                 if venc is not None:     # the encoder's share of the step (it runs before each forward pass)
                     extra.update(video_encode_s=round(venc.seconds / agg["n"], 4),
                                  video_encoded_frames=round(venc.frames / agg["n"], 1), video_fallbacks=venc.fallbacks)

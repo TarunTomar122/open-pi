@@ -9,7 +9,11 @@ the current one, and the action tokens read those rows, in training and on the r
                   8 x 8). The target is z(future) - z(now), so predicting 0 is copying the current frame. Only the training step and
                   validation run the encoder. The policy server never loads it, and it is never an input of the model: the pictures
                   reach the model through SigLIP 2 alone.
-  rows            one learned query plus a learned place in the grid, in the slot of the clean Wan latent (vla.ActionExpert, n_clean). They
+  rows            one learned query, a learned place in the grid and (--jepa-look 1) what the LM sees now in the row's own cell of the current
+                  picture (JepaRows.look), in the slot of the clean Wan latent (vla.ActionExpert, n_clean). Without that look all 64 rows start
+                  as the same vector but for a place of size 0.02, read the same average of the prefix and stay copies of each other (a mean
+                  cosine of 0.99 after layer 21), while the change differs from cell to cell: nothing they say in common can explain it, and
+                  the first A100 run stood at an FVU of 0.9998 after 2,950 steps (V2.md). They
                   read the LM's keys and values, behind the stop-gradient, and each other. They never read an action row: with
                   --flow-draws K the first draw's actions would reach the others through them. An MLP on their state after three
                   quarters of the layers (21 of 28) gives the change of both frames. Its last layer starts at zero.
@@ -59,7 +63,8 @@ def settings(a) -> dict | None:
     a = a if isinstance(a, dict) else vars(a)
     if not a.get("jepa_future"):
         return None
-    return dict(tokens=int(a.get("jepa_tokens") or OFF["jepa_tokens"]), dim=TINY_DIM if a.get("tiny") else MODELS[a["jepa_model"]]["dim"])
+    return dict(tokens=int(a.get("jepa_tokens") or OFF["jepa_tokens"]), dim=TINY_DIM if a.get("tiny") else MODELS[a["jepa_model"]]["dim"],
+                look=bool(a.get("jepa_look")))          # none: a checkpoint from before 29 Dec (evening), whose rows are blind
 
 
 # ---------- The frozen target encoder ----------
@@ -178,12 +183,12 @@ def open_share(step, warm) -> float:
     return OPEN * min(1.0, max(step, 0) / warm) if warm else OPEN
 
 
-def open_rows(b, step, warm, seed):
-    """[B] which samples' actions read the rows at this step. Drawn from the sample's own number and the step: the same after a resume and
-    on any number of GPUs, and no other draw of the run moves."""
+def open_rows(b, step, warm, seed, start=0):
+    """[B] which samples' actions read the rows at this step (start: the step their share grows from, first_step). Drawn from the sample's own
+    number and the step: the same after a resume and on any number of GPUs, and no other draw of the run moves."""
     index = b.get("host", b)["index"].tolist()
     u = [np.random.default_rng((seed, 5021, step, int(i))).random() for i in index]
-    return torch.tensor([x < open_share(step, warm) for x in u], device=b["ids"].device)
+    return torch.tensor([x < open_share(step - start, warm) for x in u], device=b["ids"].device)
 
 
 # ---------- The part that trains ----------
@@ -192,8 +197,20 @@ def explained(num, den, cells):
     return num / torch.maximum(den, 1e-3 * cells.clamp(min=1))
 
 
+def own_cells(v, is_img, n_image, grid):
+    """[B, grid^2, kv heads x D] what an LM layer holds at the current picture's tokens (its values v [B, L, kv heads, D]), averaged to a grid x grid
+    of cells over the picture, each of unit size. is_img [B, L]: the picture tokens. The current picture is the last n_image tokens of their first
+    run, which starts at place 1: the past frames come before it in that run (v2.v2_example), and a wrist view has a run of its own behind it."""
+    first = is_img[:, 1:].long().cumprod(1).sum(1) - n_image + 1
+    at = first[:, None] + torch.arange(n_image, device=is_img.device)
+    side = math.isqrt(n_image)
+    x = v.flatten(2).gather(1, at.to(v.device)[..., None].expand(-1, -1, v.shape[2] * v.shape[3])).float()
+    x = F.adaptive_avg_pool2d(x.transpose(1, 2).unflatten(2, (side, side)), grid).flatten(2).transpose(1, 2)
+    return F.rms_norm(x, (x.shape[-1],))
+
+
 class JepaRows(nn.Module):
-    def __init__(self, width, n_layers, tokens=64, dim=1024):
+    def __init__(self, width, n_layers, tokens=64, dim=1024, look=False, look_dim=None):
         super().__init__()
         check_tokens(tokens)
         self.tokens, self.dim, self.layer = int(tokens), int(dim), max(1, round(0.75 * n_layers))
@@ -205,11 +222,20 @@ class JepaRows(nn.Module):
         nn.init.zeros_(self.head[0].bias)
         nn.init.zeros_(self.head[2].weight)
         nn.init.zeros_(self.head[2].bias)
+        self.look = None
+        if look:                               # last, so that every weight above starts as without it; its output has unit size, as the expert's states
+            self.look = nn.Linear(look_dim, width)
+            nn.init.normal_(self.look.weight, std=look_dim ** -0.5)
+            nn.init.zeros_(self.look.bias)
 
-    def rows(self, act_pos, is_open=None, keep=None, given=None) -> dict:
-        """What ActionExpert.forward takes as `video`: these rows in the clean frame's slot, all at the place after the last action."""
+    def rows(self, act_pos, is_open=None, keep=None, given=None, cells=None) -> dict:
+        """What ActionExpert.forward takes as `video`: these rows in the clean frame's slot, all at the place after the last action. cells: own_cells
+        of the LM's first layer, for a model with a look."""
         B = act_pos.shape[0]
-        return dict(x=(self.query + self.place).expand(B, -1, -1), pos=(act_pos[:, -1:] + 1).expand(B, self.tokens), mod=lambda i, more=0: None,
+        x = (self.query + self.place).expand(B, -1, -1)
+        if self.look is not None:
+            x = x + self.look(cells)
+        return dict(x=x, pos=(act_pos[:, -1:] + 1).expand(B, self.tokens), mod=lambda i, more=0: None,
                     keep=(self.layer,) if keep is None else keep, n_clean=self.tokens, clean_ok=is_open, given=given)
 
     def predict(self, feats):
@@ -238,7 +264,7 @@ class JepaRows(nn.Module):
 
 
 # ---------- train.py ----------
-OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000)       # train.py's defaults
+OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1)       # train.py's defaults
 
 
 def add_arguments(ap):
@@ -249,6 +275,9 @@ def add_arguments(ap):
     g.add_argument("--jepa-model", default=OFF["jepa_model"], help="the frozen encoder of the targets (jepa_future.MODELS); --smoke takes a tiny random one")
     g.add_argument("--jepa-weight", type=float, default=OFF["jepa_weight"], help="weight of the prediction's loss against the action loss")
     g.add_argument("--jepa-tokens", type=int, default=OFF["jepa_tokens"], help="rows, a square grid over the picture: 64 is 8 x 8; each predicts both frames")
+    g.add_argument("--jepa-look", type=int, default=OFF["jepa_look"], choices=[0, 1],
+                   help="1: each row starts from what the LM sees in the row's own cell of the current picture. 0: as before 29 Dec (evening), rows that all start "
+                        "alike and learn next to nothing. A checkpoint with 0 goes on with 1 under --allow-resume-changes: the rows start again, the rest goes on")
     g.add_argument("--jepa-action-warm-steps", type=int, default=OFF["jepa_action_warm_steps"],
                    help="the share of the samples whose actions read the rows grows from 0 to 85%% over so many steps, and stays there")
 
@@ -286,7 +315,56 @@ def check_resume(a, was: dict):
     if not on:
         return [], []
     differ = lambda ks: [f"{k}={was.get(k)}, not {getattr(a, k)}" for k in ks if was.get(k) != getattr(a, k)]
-    return differ(("jepa_tokens", "jepa_model", "video_all")), differ(("jepa_weight", "jepa_action_warm_steps"))
+    fixed, free = differ(("jepa_tokens", "jepa_model", "video_all")), differ(("jepa_weight", "jepa_action_warm_steps"))
+    if starts_again(a, was):
+        free.append("jepa_look=0, not 1: the rows that predict the future start again, every other weight goes on")
+    elif int(was.get("jepa_look") or 0) != a.jepa_look:
+        fixed.append(f"jepa_look={was.get('jepa_look') or 0}, not {a.jepa_look}")
+    return fixed, free
+
+
+# ---------- A checkpoint with blind rows goes on with rows that look ----------
+def starts_again(a, was: dict) -> bool:
+    """Whether a resume gives the checkpoint new rows. Once: the next checkpoint has jepa_look 1 and is resumed as any other."""
+    return bool(a.jepa_future and was.get("jepa_future") and a.jepa_look and not was.get("jepa_look"))
+
+
+def first_step(a, was: dict, step) -> int:
+    """The step that the rows' own clock counts from (open_share): 0, or the resume that gave them a new start."""
+    return int(step if starts_again(a, was) else was.get("jepa_from") or 0)
+
+
+def new_rows(ck: dict, vla, opt) -> dict:
+    """The checkpoint ck of a run with blind rows, for this model and optimiser: the rows' weights are the model's own fresh ones, in the
+    evaluation EMA too, and AdamW knows nothing of them yet. Everything else is the checkpoint's to the last bit."""
+    mine, own = {f"jepa.{n}": p for n, p in vla.jepa.named_parameters()}, vla.state_dict()
+    keep = lambda d: {k: v for k, v in d.items() if not k.startswith("jepa.")}
+    out = dict(ck, model={**keep(ck["model"]), **{k: v for k, v in own.items() if k.startswith("jepa.")}})
+    if ck.get("eval_ema"):
+        out["eval_ema"] = dict(ck["eval_ema"], shadow={**keep(ck["eval_ema"]["shadow"]), **{k: p.detach().float().cpu().clone() for k, p in mine.items()}})
+    # AdamW numbers its weights group by group. In both runs a group ends with its rows' weights (train.groups_of: "jepa" is the last part).
+    ids, state, groups, n = {id(p) for p in mine.values()}, {}, [], 0
+    was = ck["opt"]["param_groups"]
+    if len(was) != len(opt.param_groups):
+        raise SystemExit(f"--jepa-look 1 on a checkpoint without it: its optimiser has {len(was)} groups, this run's {len(opt.param_groups)}")
+    n_rows = sum(k.startswith("jepa.") for k in ck["model"])
+    for old, now in zip(was, opt.param_groups):
+        mask = [id(p) in ids for p in now["params"]]
+        rest = len(mask) - sum(mask)
+        gone = len(old["params"]) - rest
+        if any(mask[:rest]) or gone < 0 or bool(gone) != any(mask):
+            raise SystemExit("--jepa-look 1 on a checkpoint without it: the optimiser's groups are not the checkpoint's")
+        for i, (at, p) in enumerate(zip(old["params"][:rest], now["params"])):
+            if at in ck["opt"]["state"]:
+                state[n + i] = ck["opt"]["state"][at]
+                if state[n + i]["exp_avg"].shape != p.shape:
+                    raise SystemExit("--jepa-look 1 on a checkpoint without it: the optimiser's state is not in this model's order")
+        groups.append(dict(old, params=list(range(n, n + len(mask)))))
+        n, n_rows = n + len(mask), n_rows - gone
+    if n_rows:
+        raise SystemExit("--jepa-look 1 on a checkpoint without it: the optimiser holds other rows than the model")
+    out["opt"] = dict(ck["opt"], state=state, param_groups=groups)
+    return out
 
 
 def fvu(s: dict, more="") -> float:
