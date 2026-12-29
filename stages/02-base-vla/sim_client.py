@@ -4,7 +4,8 @@ The simulator half of the bridge. It runs in the pipeline-check environment (Pyt
 2.5, SAPIEN 2.2.2, the open-pi-zero authors' SimplerEnv fork) with stage 1's overlay on PYTHONPATH,
 and reuses stage 1's client (stages/01-noise-into-motion/policy/sim_eval.py) for everything on the
 simulator side, so stage 1 and stage 2 are scored the same way:
-  image    3rd_view_camera 640 x 480 -> 256 x 256, squashed, cv2 Lanczos (sim_eval.resize_frame)
+  image    3rd_view_camera 640 x 480 -> 256 x 256, squashed, cv2 Lanczos (sim_eval.resize_frame; --resize pil
+           smooths first)
   state    the fork's eef_pos -> x y z, sxyz Euler angles in Bridge's top-down frame, gripper
            opening (sim_eval.sim_state_raw); the server normalises it
   action   the server's chunk in metres and radians -> position change as is, roll-pitch-yaw
@@ -188,15 +189,15 @@ def grasp_summary(episodes, tasks):
     return out
 
 
-def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5.0):
+def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5.0, resize="cv2"):
     """sim_eval.run_episode with the policy behind the server; the instruction goes as text. With a
-    run-v2 server, also the past frames (hz: the simulator's control steps per second)."""
+    run-v2 server, also the past frames (hz: the simulator's control steps per second). resize: sim_eval.resize_frame's."""
     obs, _ = env.reset(options={"obj_init_options": {"episode_id": state_id}})
     instruction = normalise_instruction(env.get_language_instruction())
     limit = env.spec.max_episode_steps
     frames = [S.camera_frame(obs)]
     v2 = policy.v2
-    small = [S.resize_frame(frames[0])] if v2 else None
+    small = [S.resize_frame(frames[0], resize)] if v2 else None
     texts, roles, scores, best, cut = [], [], [], [], 0
     states, chunks, sim_actions, ever, first, step, call = [], [], [], False, None, 0, 0
     t_policy, done, terminated, info, state0_norm = 0.0, False, False, {}, None
@@ -209,7 +210,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5
         if v2:
             past, valid = past_frames(small, hz, v2["past_seconds"])
             extra = dict(past_images=past, past_valid=valid, episode=f"{task}/{state_id}/{seed}", step=step)
-        _, raw_chunk, state_n = policy.act(small[-1] if v2 else S.resize_frame(frames[-1]), raw_state, instruction,
+        _, raw_chunk, state_n = policy.act(small[-1] if v2 else S.resize_frame(frames[-1], resize), raw_state, instruction,
                                            S.noise_for(task, state_id, seed, call)[0].numpy(), extra)
         t_policy += time.time() - t0
         if v2:
@@ -229,7 +230,7 @@ def run_episode(env, policy: RemotePolicy, task, state_id, seed, act_steps, hz=5
             sim_actions.append(a)
             frames.append(S.camera_frame(obs))
             if v2:
-                small.append(S.resize_frame(frames[-1]))
+                small.append(S.resize_frame(frames[-1], resize))
             for k in GRASP_KEYS:
                 if k in info:
                     seen[k] = seen.get(k, False) or bool(info[k])
@@ -318,6 +319,8 @@ def main():
     ap.add_argument("--probe", action="store_true",
                     help="the stage-2b grasp probe: 3 practice tasks x dev layouts 1000-1023 x seed 0")
     ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8")
+    ap.add_argument("--resize", default="cv2", choices=S.RESIZES,
+                    help="how a camera frame is shrunk to 256 x 256: cv2 (default, every published number) or pil, which smooths first")
     ap.add_argument("--videos", default="share", choices=["all", "share", "none"],
                     help="MP4s of every episode, of the shared clip only, or none (GIFs are always made)")
     ap.add_argument("--max-gif-kb", type=int, default=S.SHARE_GIF_BYTES // 1000)
@@ -346,7 +349,7 @@ def main():
     kind = "full" if args.full else "quick"
     if args.suite == "practice":
         kind = "probe" if args.probe else f"practice-{P.split_of(args.state_start)}"
-    tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + v2_tag(info.get("v2")) + ("-dry-run" if args.dry_run else "")
+    tag = f"step{step:06d}-{kind}" + ("-ema" if ema else "") + v2_tag(info.get("v2")) + S.resize_tag(args.resize) + ("-dry-run" if args.dry_run else "")
     out = Path(args.out or REPO / "outputs" / "stage2" / args.run_id / "sim" / tag)
     out.mkdir(parents=True, exist_ok=True)
     states = list(range(args.state_start, args.state_start + args.states))
@@ -370,7 +373,7 @@ def main():
             for sid in states:
                 t0 = time.time()
                 rec, frames, traj = run_episode(env, policy, task, sid, seed, args.act_steps,
-                                                hz=float(task_meta[task]["control_freq"] or 5.0))
+                                                hz=float(task_meta[task]["control_freq"] or 5.0), resize=args.resize)
                 rec["suite"] = args.suite
                 if args.suite == "practice":
                     rec["task_class"], rec["split"] = P.REGISTRY[task]["cls"], P.split_of(sid)
@@ -442,9 +445,11 @@ def main():
           f"{t['policy_seconds_per_call'] * 1000:.0f} ms (model {t['model_seconds_per_call'] * 1000:.0f} ms), simulator "
           f"{t['simulator_seconds_per_step'] * 1000:.0f} ms per step", flush=True)
 
-    if args.no_page or args.suite == "practice":
+    if args.no_page or args.suite == "practice" or args.resize != "cv2":
         if args.suite == "practice":
             print("practice results stay off the run page", flush=True)
+        elif not args.no_page:
+            print(f"--resize {args.resize}: results stay off the run page, whose score is the cv2 one", flush=True)
         return
     run_dir = Path(args.page_out or REPO / "outputs" / "run-page") / "runs" / args.run_id
     if not (run_dir / "run.json").exists():

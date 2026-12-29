@@ -668,6 +668,49 @@ def count(bs, key, fn):
     return float(sum(fn(b[key]).sum().item() for b in bs))
 
 
+def plan_start(prompter) -> list[int]:
+    """The tokens every full plan starts with: its <effort> tag, whatever the effort."""
+    low, high = (prompter.ids(f"<effort>{x}</effort>\n") for x in ("low", "high"))
+    return low[:next(i for i, (x, y) in enumerate(zip(low, high)) if x != y)]
+
+
+def count_plans(bs, start) -> float:
+    """The samples of the CPU batches bs that write a full plan, from the tokens they are to write. A motion line, a subtask alone
+    and a sample between two labels start with something else, or write nothing."""
+    n = 0
+    for b in bs:
+        for mode, tgt in zip(b["reason_mode"], b["reason_tgt"]):
+            n += mode == "full" and tgt[tgt >= 0][:len(start)].tolist() == start
+    return float(n)
+
+
+class NoContextText:
+    """--drop-context-text: a robot source whose samples between two reasoning labels (role "context") have no reasoning, so
+    v2.v2_example builds them without text and v2.DrawCosts does not count any. For the training stream only. It stands here and not in
+    v2.py because the mix cache's name holds that file's contents (mix_cache.CODE), and the mix itself is the same with and without it."""
+
+    def __init__(self, src):
+        self.src = src
+
+    def __len__(self):
+        return len(self.src)
+
+    @staticmethod
+    def drop(x):
+        return dict(x, reason=None) if (x.get("reason") or {}).get("role") == "context" else x
+
+    def get(self, i, draw=None):
+        return self.drop(self.src.get(i, draw))
+
+    def outline(self, i, draw=None):
+        return self.drop(self.src.outline(i, draw))
+
+    def __getattr__(self, name):
+        if name == "src":            # not there yet while a worker unpickles it
+            raise AttributeError(name)
+        return getattr(self.src, name)
+
+
 # ---------- Validation ----------
 @torch.no_grad()
 def validate_text(vla, bs, device, amp, share=None):
@@ -1175,6 +1218,12 @@ def parse_args(argv=None):
                          "view; 0.15 with --recipe v2, else 0)")
     wg.add_argument("--reasoning", type=int, default=None, help="1: reasoning text in the robot sequences (P13 format)")
     wg.add_argument("--reason-weight", type=float, default=0.8, help="weight of the reasoning text loss")
+    wg.add_argument("--reason-denom", type=float, default=0.0,
+                    help="divide the reasoning text loss by this fixed number of written tokens (about a step's mean, over all GPUs: "
+                         "n_reason_mean in the log), so that a step with little text does not weigh each token more; 0 (default): by the step's own number")
+    wg.add_argument("--drop-context-text", type=int, default=0, choices=[0, 1],
+                    help="1: a training sample between two reasoning labels, which writes nothing, trains without the older label's text "
+                         "(NoContextText), as the robot acts with reasoning off; 0 (default): it reads that text")
     wg.add_argument("--reason-split", type=float, nargs=3, default=None, metavar=("FULL", "SUBTASK", "NONE"),
                     help="how a labelled robot sample trains: shares with the full text, the subtask only and no text (default 0.5 0.25 0.25; 0.65 0.30 0.05 with --recipe v2 at stage 2b)")
     wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
@@ -1404,6 +1453,10 @@ def parse_args(argv=None):
             a.reason_split = W.reason_split(a.reason_split)
         except ValueError as e:
             ap.error(f"--reason-split: {e}")
+    if not (math.isfinite(a.reason_denom) and a.reason_denom >= 0):
+        ap.error("--reason-denom is 0 (off) or a number of tokens above 0")
+    if (a.reason_denom or a.drop_context_text) and not (a.stage == "2b" and a.reasoning):
+        ap.error("--reason-denom and --drop-context-text need stage 2b with --reasoning 1")
     if a.video_motion_weight < 0:
         ap.error("--video-motion-weight must be 0 or more")
     a.weight_decay = a.weight_decay or 0.0
@@ -2042,6 +2095,10 @@ def check_resume_args(a, was_args):
         was, now = W.reason_split(was_args.get("reason_split")), W.reason_split(a.reason_split)      # none: before 26 Dec
         if was != now:
             changed.append(f"reason_split={was}, not {now} (--reason-split {' '.join(f'{x:g}' for x in was)} keeps the checkpoint's)")
+        for k in ("reason_denom", "drop_context_text"):
+            was, now = was_args.get(k) or 0, getattr(a, k)      # none: off, as before 29 Dec
+            if was != now:
+                changed.append(f"{k}={was:g}, not {now:g}")
     if "text_weight" in was_args and was_args["text_weight"] is not None and not same(was_args["text_weight"], a.text_weight):
         print(f"WARNING text_weight was {was_args['text_weight']:g} in the checkpoint, now {a.text_weight:g} "     # allowed: made to change
               f"(--text-weight {was_args['text_weight']:g} keeps it)", flush=True)
@@ -2450,9 +2507,10 @@ def train(a, dist):
                     print(f"practice: {practice.f.summary()}; {sampler.k}% of the robot draws, {sampler.demos:.0%} of those demonstrations; the "
                           "run is private (sim_data)", flush=True)
             mine = RankSlice(sampler, a.batch, dist.rank, dist.world)
+            read = NoContextText(src) if a.drop_context_text else src          # what the samples and their costs are read from
             per = dict(batch_size=a.micro_batch, drop_last=True)
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
-                mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(src, settings, a.seed, vla.n_image), src.partner,
+                mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(read, settings, a.seed, vla.n_image), src.partner,
                                    balance=bool(a.balance_ranks), most=a.sort_buckets_cap, base=getattr(src, "base", None),
                                    forced=os.environ.get("OPI_TEST_FULL_BUCKET") == "1")
                 if mine.forced:
@@ -2461,10 +2519,10 @@ def train(a, dist):
                 print(check_buckets(sampler, mine, dist), flush=True)
                 per = {}
             elif a.balance_ranks and dist.on:      # the same draws, TD pairs together; which GPU takes which differs
-                cost = W.DrawCosts(src, settings, a.seed, vla.n_image)
+                cost = W.DrawCosts(read, settings, a.seed, vla.n_image)
                 mine = RankBalance(sampler, a.batch, dist.rank, dist.world, cost)
                 print(check_balance(sampler, cost, a.batch, dist), flush=True)
-            return src, iter(DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), **per, **{"sampler" if per else "batch_sampler": mine},
+            return src, iter(DataLoader(W.V2Samples(read, prompter, settings, seed=a.seed), **per, **{"sampler" if per else "batch_sampler": mine},
                                         collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop,
                                         pin_memory=device == "cuda",
                                         **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {})))
@@ -2549,7 +2607,8 @@ def train(a, dist):
                 venc.frames, venc.seconds = 0, 0.0
         print(f"v2: {len(src):,} robot training samples from {a.v2_data}; history {a.history} x {a.history_tokens} tokens "
               f"(vision graph on past frames: {'yes' if a.history_grad else 'no'}); reasoning "
-              f"{'on' if a.reasoning else 'off'} (weight {a.reason_weight:g}); value expert {'on' if a.value else 'off'} "
+              f"{'on' if a.reasoning else 'off'} (weight {a.reason_weight:g}{f', over a fixed {a.reason_denom:g} tokens a step' if a.reason_denom else ''}"
+              f"{', no text between two labels' if a.drop_context_text else ''}); value expert {'on' if a.value else 'off'} "
               f"(weight {a.value_weight:g}); quality token {'off' if not a.quality else 'at q = 0 all run' if a.quality_start >= a.steps else 'on from step ' + str(a.quality_start)}; "
               + ("the value expert reads the policy's LM pass; " if v2t.one_lm_pass({"lengths": []} if a.pack else {}, step) else "")
               + f"action and state size {a.act_dim}", flush=True)
@@ -3007,6 +3066,7 @@ def train(a, dist):
     if v2t is not None:
         sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
                                       "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped", *VALUE_PARTS)})
+        sums["n_plans"], plan = 0.0, plan_start(prompter)
     v2acc, by_source = {}, {}
     n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
     NBINS = 4
@@ -3075,15 +3135,18 @@ def train(a, dist):
                 n_vid = float(sum(V.video_tokens(b) for b in rb)) if with_video else 0     # frames past the end do not count
                 if v2t is not None:
                     n_reason = count(rb, "reason_tgt", lambda t: t >= 0)
+                    n_plans = count_plans(rb, plan)
                     n_value = count(rb, "v_has", lambda t: t.float())
                     n_drop = count(rb, "instr_dropped", lambda t: t.float()) if "instr_dropped" in rb[0] else 0
                 if dist.on:      # the whole step's counts: every GPU divides its sums by them
                     n_fast, n_flow, n_vid, n_coded = dist.sum([n_fast, n_flow, n_vid, n_coded])
                     if v2t is not None:
-                        n_reason, n_value, n_drop = dist.sum([n_reason, n_value, n_drop])
+                        n_reason, n_value, n_drop, n_plans = dist.sum([n_reason, n_value, n_drop, n_plans])
                     ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
                 if v2t is not None:
+                    reason_denom = a.reason_denom or max(n_reason, 1)
                     sums["instr_dropped"] += n_drop
+                    sums["n_plans"] += n_plans
                     v2t.balance_step(rb)      # the outcome weights: mean 1 over the whole step, on every GPU
                     if a.sort_buckets:
                         rb = [v2t.ready(b) for b in rb]
@@ -3095,7 +3158,7 @@ def train(a, dist):
                         def lm_back(o):
                             with prof.span("backward, rest"):
                                 (o["fast_sum"] / max(n_fast, 1) + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1)
-                                 + a.reason_weight * o["reason_sum"] / max(n_reason, 1)).backward()
+                                 + a.reason_weight * o["reason_sum"] / reason_denom).backward()
                         back = dict(lm_back=lm_back)
                     if rb_gpu is not None:      # copied already; what the lines above added came later
                         b = {**{k: v for k, v in b.items() if k == "neg_ready"}, **rb_gpu[k_b]}
@@ -3121,7 +3184,7 @@ def train(a, dist):
                         loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
                                 + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1))
                         if v2t is not None:
-                            loss = loss + a.reason_weight * o["reason_sum"] / max(n_reason, 1)
+                            loss = loss + a.reason_weight * o["reason_sum"] / reason_denom
                             if "value_sum" in o:
                                 loss = loss + a.value_weight * o["value_sum"] / max(n_value, 1)
                         if "video_sum" in o:
@@ -3260,6 +3323,9 @@ def train(a, dist):
             for k in ("video", "value") + (("backbone", "expert") if "expert" in gn else ()):
                 if k in gn:
                     agg[f"gnorm_{k}"] = agg.get(f"gnorm_{k}", 0.0) + gn[k]
+            if "expert" in gn:       # the backbone's again, apart for the steps with an image-text batch and those without
+                k = "backbone_text" if text_step else "backbone_notext"
+                agg[f"gnorm_{k}"], agg[f"n_{k}"] = agg.get(f"gnorm_{k}", 0.0) + gn["backbone"], agg.get(f"n_{k}", 0) + 1
             if "value" in gn:
                 agg["value_clipped"] = agg.get("value_clipped", 0) + int(gn["value"] > a.value_clip)
             # One NaN or infinite number in a gradient would reach every weight through the clip. Such a step is left
@@ -3347,6 +3413,8 @@ def train(a, dist):
                 if "gnorm_expert" in agg:
                     extra.update(grad_norm_backbone=round(agg["gnorm_backbone"] / agg["n"], 4),
                                  grad_norm_expert=round(agg["gnorm_expert"] / agg["n"], 4))
+                    extra.update({f"grad_norm_{k}": round(agg[f"gnorm_{k}"] / agg[f"n_{k}"], 4)
+                                  for k in ("backbone_text", "backbone_notext") if f"n_{k}" in agg})
                 if "gnorm_value" in agg:       # --value-clip: the value expert's own norm, and how often it clipped
                     extra.update(grad_norm_value=round(agg["gnorm_value"] / agg["n"], 4),
                                  value_clip_share=round(agg["value_clipped"] / agg["n"], 4))
@@ -3354,6 +3422,9 @@ def train(a, dist):
                     extra["ema_seconds"] = round(ema.seconds, 3)
                     ema.seconds = 0.0
                 if v2t is not None:
+                    # the written reasoning tokens and the full plans of this step's batch (all GPUs), and their means since the last line
+                    extra.update(n_reason=int(n_reason), n_plans=int(n_plans), n_reason_mean=round(sums["reason_tok"] / agg["n"], 1),
+                                 n_plans_mean=round(sums["n_plans"] / agg["n"], 2))
                     if sums["reason_tok"]:
                         extra["reason_acc"] = round(sums["reason_ok"] / sums["reason_tok"], 4)
                     if sums["value_samples"]:

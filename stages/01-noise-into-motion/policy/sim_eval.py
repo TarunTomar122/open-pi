@@ -99,6 +99,7 @@ CONTROL_HZ = 5
 # simpler.py:160-162, from bridge_data_robot's widowx_controller.py.
 DEFAULT_ROT = np.array([[0, 0, 1.0], [0, 1.0, 0], [-1.0, 0, 0]])
 IMAGE_SIZE = 256
+RESIZES = ("cv2", "pil")                  # --resize: how a frame gets to that size (resize_frame)
 TEXT_CACHE = "text_siglip2_base"          # P7's cache in datasets/bridge_jpeg/meta
 TEXT_SIM = "text_siglip2_base_sim.npz"   # sim_text.py's file next to it
 RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
@@ -124,9 +125,19 @@ def camera_frame(obs: dict) -> np.ndarray:
     return obs["image"]["3rd_view_camera"]["rgb"]
 
 
-def resize_frame(frame: np.ndarray) -> np.ndarray:
-    """640 x 480 x 3 uint8 -> 256 x 256 x 3 uint8, squashed with Lanczos (open-pi-zero simpler.py:61-65)."""
+def resize_frame(frame: np.ndarray, resize: str = "cv2") -> np.ndarray:
+    """640 x 480 x 3 uint8 -> 256 x 256 x 3 uint8, squashed with Lanczos (open-pi-zero simpler.py:61-65). resize (--resize):
+    cv2 reads 8 x 8 pixels whatever the shrink factor, so fine detail aliases; pil smooths first, as the training pictures were."""
+    if resize == "pil":
+        return np.array(Image.fromarray(frame).resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.LANCZOS))
+    if resize != "cv2":
+        raise ValueError(f"resize={resize!r}: use one of {', '.join(RESIZES)}")
     return cv2.resize(frame, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_LANCZOS4)
+
+
+def resize_tag(resize: str) -> str:
+    """The output folder's suffix for a resize other than the default, so two settings never write into one folder."""
+    return "" if resize == "cv2" else f"-{resize}"
 
 
 def sim_state_raw(eef_pos: np.ndarray) -> np.ndarray:
@@ -541,7 +552,7 @@ class FakeEnv:
 
 
 # ---------- The episode loop ----------
-def run_episode(env, policy, text_table, task, state_id, seed, act_steps):
+def run_episode(env, policy, text_table, task, state_id, seed, act_steps, resize="cv2"):
     obs, reset_info = env.reset(options={"obj_init_options": {"episode_id": state_id}})
     instruction, text, text_src = text_for(text_table, env.get_language_instruction())
     limit = env.spec.max_episode_steps
@@ -551,7 +562,7 @@ def run_episode(env, policy, text_table, task, state_id, seed, act_steps):
     while not done:
         raw_state = sim_state_raw(obs["agent"]["eef_pos"])
         t0 = time.time()
-        _, raw_chunk, _ = policy.act(resize_frame(frames[-1]), raw_state, text, noise_for(task, state_id, seed, call))
+        _, raw_chunk, _ = policy.act(resize_frame(frames[-1], resize), raw_state, text, noise_for(task, state_id, seed, call))
         t_policy += time.time() - t0
         env_actions = actions_to_simpler(raw_chunk)
         states.append(raw_state)
@@ -624,7 +635,7 @@ def run_sim(args):
     text_table = load_text_table(paths)
     for task in args.tasks:   # fail early, before any simulator work, if an embedding is missing
         text_for(text_table, INSTRUCTIONS[task])
-    tag = f"step{policy.step:06d}-{'full' if args.full else 'quick'}" + ("-dry-run" if args.dry_run else "")
+    tag = f"step{policy.step:06d}-{'full' if args.full else 'quick'}" + resize_tag(args.resize) + ("-dry-run" if args.dry_run else "")
     out = Path(args.out or REPO / "outputs" / "stage1" / args.run_id / "sim" / tag)
     out.mkdir(parents=True, exist_ok=True)
     states = list(range(args.state_start, args.state_start + args.states))
@@ -648,7 +659,7 @@ def run_sim(args):
         for seed in args.seeds:
             for sid in states:
                 t0 = time.time()
-                rec, frames, traj = run_episode(env, policy, text_table, task, sid, seed, args.act_steps)
+                rec, frames, traj = run_episode(env, policy, text_table, task, sid, seed, args.act_steps, args.resize)
                 if rec["instruction"] != INSTRUCTIONS[task]:
                     print(f"warning: {task} instruction is '{rec['instruction']}', expected '{INSTRUCTIONS[task]}'", flush=True)
                 name = f"{SHORT[task]}-s{sid:02d}-seed{seed}-{'ok' if rec['success_final'] else 'fail'}"
@@ -675,7 +686,9 @@ def run_sim(args):
         print(f"clip {SHORT[c['task']]}: share {c['share_gif']} ({c['share_bytes'] / 1e6:.2f} MB, {c['share_width']} px, "
               f"every {c['share_stride']}. frame), {c['share_mp4']}; page {c['page_bytes'] / 1e6:.2f} MB", flush=True)
 
-    if args.no_page:
+    if args.no_page or getattr(args, "resize", "cv2") != "cv2":
+        if not args.no_page:
+            print(f"--resize {args.resize}: results stay off the run page, whose score is the cv2 one", flush=True)
         return
     run_dir = Path(args.page_out or REPO / "outputs" / "run-page") / "runs" / args.run_id
     if not (run_dir / "run.json").exists():
@@ -731,7 +744,7 @@ def summarise(args, policy, episodes, task_meta, clips, tag, sim_name, wall):
     return dict(
         run_id=args.run_id, tag=tag, sim=sim_name, protocol_name="full" if args.full else "quick", finished=_iso_now(), wall_seconds=round(wall, 1),
         card=card_label(args.device),
-        checkpoint=dict(file=policy.ckpt_name, step=policy.step, params=policy.params),
+        checkpoint=dict(file=policy.ckpt_name, step=policy.step, params=policy.params), resize=getattr(args, "resize", "cv2"),
         mean_success=mean, episodes_total=len(episodes), tasks=tasks,
         protocol=dict(
             sim=("a drawn stand-in with SimplerEnv's interface and no physics" if args.dry_run else
@@ -742,7 +755,7 @@ def summarise(args, policy, episodes, task_meta, clips, tag, sim_name, wall):
             control=f"{CONTROL_HZ} actions a second", chunk=M.CHUNK, executed_per_chunk=args.act_steps,
             blending="none", flow_steps=args.flow_steps, precision=args.precision,
             noise="torch.randn from a generator seeded by sha256(task|layout|seed|call)",
-            image="3rd_view_camera 640x480 -> 256x256, cv2 Lanczos, squashed; no augmentation",
+            image=f"3rd_view_camera 640x480 -> 256x256, {getattr(args, 'resize', 'cv2')} Lanczos, squashed; no augmentation",
             state="eef_pos -> xyz, sxyz Euler of R @ DEFAULT_ROT.T, gripper opening; first 6 normalised with stats.json p01/p99",
             action="action_inverse (p01/p99), roll-pitch-yaw -> axis-angle, gripper > 0.5 -> +1 open else -1",
             stats_json_sha256=policy.stats_sha256),
@@ -868,6 +881,8 @@ def main():
     ap.add_argument("--full", action="store_true", help="the full protocol of docs/evaluation.md: 24 layouts x seeds 0, 1, 2")
     ap.add_argument("--act-steps", type=int, default=4, help="actions executed per chunk of 8")
     ap.add_argument("--flow-steps", type=int, default=10)
+    ap.add_argument("--resize", default="cv2", choices=RESIZES,
+                    help="how a camera frame is shrunk to 256 x 256: cv2 (default, every published number) or pil, which smooths first")
     ap.add_argument("--precision", default="fp32", choices=["fp32", "bf16"])
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--videos", default="all", choices=["all", "share", "none"],

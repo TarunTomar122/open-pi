@@ -595,7 +595,7 @@ KEEP = ("history", "history_tokens", "history_dropout", "frame_dropout", "reason
         "value_step", "value_scale", "fail_penalty", "value_weight", "value_ema", "value_clip", "quality", "act_dim", "pad_mask", "expert_width", "expert_mlp", "state_clip",
         "action_clip", "fast_scale", "wrist", "wrist_dropout", "action_latent", "clean_latent_dropout", "video_shift", "video_mask_ratio",
         "video_clean_actions", "video_blind_text", "video_encoder", "vit_text_dropout", "flow_draws", "tau_strata", "instruction_dropout",
-        "action_negatives", "action_noise", "pack", "latent_stats", *W.STAGE5_OLD)
+        "action_negatives", "action_noise", "pack", "latent_stats", "reason_denom", "drop_context_text", *W.STAGE5_OLD)
 
 
 def settings_problems(was: dict, now: dict) -> list:
