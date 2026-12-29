@@ -43,11 +43,43 @@
 .btasks .dbar { flex: 0 0 100%; height: 8px; margin-top: 6px; border-radius: 4px; }
 .btasks .dbar i { border-radius: 0 4px 4px 0; }
 
-/* the card that links to jepa.html */
-.sidecard { display: block; margin-top: 30px; padding: 18px 22px; background: #fff; border-left: 4px solid #2f6690; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); text-decoration: none; line-height: 1.4; }
-.sidecard small { display: block; font-size: 15px; color: #2f6690; font-weight: 600; }
-.sidecard b { display: block; font-family: var(--display); font-weight: 400; font-size: 25px; line-height: 1.25; margin: 2px 0 4px; }
-.sidecard span { font-size: 16.5px; color: #3a3a3a; }
+/* the V-JEPA 2 run: on run.html (what trains now) and jepa.html */
+.where { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 20px; }
+.where b { font-family: var(--display); font-weight: 400; font-size: 30px; line-height: 1.2; }
+.where span { font-size: 16px; color: #3a3a3a; }
+.chartbox svg text.guess { fill: #9a4a1f; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-width: 4px; }
+#charts h3 { font-family: var(--display); font-weight: 400; font-size: 25px; line-height: 1.25; margin: 30px 0 0; }
+#charts h3 + p { font-size: 17px; color: #3a3a3a; margin-top: 4px; }
+#charts .key { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 14px; font-size: 15px; line-height: 1.4; color: #3a3a3a; }
+#charts .key span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; background: var(--c); }
+#charts .key span.ring::before { background: #fff; box-shadow: inset 0 0 0 3px var(--c); }
+/* The small dot that marks the fix: 7 px to see, 40 px to tap. */
+#charts .fixmark { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+#charts .fixmark::before { content: ""; position: absolute; left: 16.5px; top: 16.5px; width: 7px; height: 7px; border-radius: 50%; background: #1d3f5a; box-shadow: 0 0 0 1px #fff; }
+#charts .fixmark:hover::before, #charts .fixmark:focus::before { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #2f6690; }
+#charts .fixmark:focus { outline: none; }
+#charts .tip { width: 250px; max-width: 100%; box-sizing: border-box; }
+/* Side by side: headings, texts and charts each share a row, so both charts start at the same height. */
+@media (min-width: 760px) {
+  .pair { display: grid; grid-template: auto auto auto / repeat(2, minmax(0, 1fr)); grid-auto-flow: column; column-gap: 24px; }
+}
+.nowtag { font-family: "Source Sans 3", sans-serif; font-size: 16px; font-weight: 600; color: #5f5a52; margin-bottom: 6px; }
+.nowtag::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #a39d8d; margin-right: 9px; }
+.nowtag.on { color: #2f6a2b; }
+.nowtag.on::before { background: #3f7d3a; animation: pulse 2.4s infinite; }
+.runpage .part > h2 + p { margin-top: 12px; }
+.three { list-style: none; margin: 30px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+.three img { display: block; width: 100%; height: auto; aspect-ratio: 1; border-radius: 12px; background: #e4e0d4; }
+.three b { display: block; font-family: var(--display); font-weight: 400; font-size: 25px; line-height: 1.25; margin-top: 14px; }
+.three span { display: block; font-size: 17px; line-height: 1.45; color: #3a3a3a; margin-top: 4px; }
+.more { margin-top: 26px; }
+@media (max-width: 760px) {
+  .three { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .three li { display: grid; grid-template: auto 1fr / 112px minmax(0, 1fr); gap: 0 16px; align-items: start; }
+  .three img { grid-row: span 2; }
+  .three b { font-size: 22px; margin-top: 0; }
+  .three span { font-size: 16px; }
+}
 
 /* the chart */
 .live .sub2 { font-size: 17px; color: #3a3a3a; margin-top: 8px; }
@@ -92,4 +124,4 @@
   .chartbox { padding: 16px 14px 12px; }
   .miles li, .nexts li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
-@media (prefers-reduced-motion: reduce) { .live .status-line.on b::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .live .status-line.on b::before, .nowtag.on::before { animation: none; } }

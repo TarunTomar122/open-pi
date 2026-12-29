@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>open-π1 · Live Pilot</title>
-<meta name="description" content="A small open robot model, built from a text-only language model and trained on real kitchen robot demos. See how well it does today and what comes next.">
+<title>open-π1 · Live Run</title>
+<meta name="description" content="See the small, open robot model we are training now, our best result so far, and what comes next.">
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=6">
+<link rel="stylesheet" href="assets/css/run.css?v=7">
 </head>
 <body class="runpage live">
 <main>
@@ -22,16 +22,53 @@
   </nav>
 
   <header>
-    <h1 class="title">open-<span class="pi">π1</span> · Live Pilot</h1>
-    <p class="lede">A 2.5B robot model built around a 1.7B text-only language model, with no ready-made vision-language model, and trained on about 65 hours of real kitchen robot demos.</p>
-    <!-- The numbers on this page come from progress.json (run_page), filled in by run.js. -->
-    <p id="status" class="status-line" hidden></p>
-    <p id="fallback" class="fine">This page needs JavaScript to show its numbers. They are also in <a href="progress.json">progress.json</a>, as plain text.</p>
+    <h1 class="title">open-<span class="pi">π1</span> · Live Run</h1>
+    <p class="lede">We build small, open robot models. This page shows the one we are training now, and the best one we have finished.</p>
   </header>
 
-  <a class="sidecard" href="jepa.html"><small>In training now, a separate experiment</small><b>Does a robot act better if it first predicts what will change?</b><span>See the idea, the live charts and what does not work yet →</span></a>
+  <!-- The run that trains now. Its numbers come from jepa-metrics.json, filled in by jepa.js. -->
+  <section id="now" class="part">
+    <p id="live" class="nowtag">Our newest run</p>
+    <h2>Does a robot act better if it first predicts what will change?</h2>
+    <p>One version of our first model, the pilot, also learned to predict what comes next, but it could not use the prediction when it planned its moves. The new model can. We want to know if that makes the robot better at its tasks.</p>
+    <ol class="three">
+      <li><img src="assets/jepa/step-see.webp?v=1" width="640" height="640" alt="A robot arm over a table with a stuffed dog, a pot and a lid"><b>1. It looks</b><span>The model gets a camera picture and an instruction: “put the stuffed dog inside the pot”.</span></li>
+      <li><img src="assets/jepa/step-change.webp?v=1" width="640" height="640" alt="The same picture under a grid of 64 squares, darker blue where more will change"><b>2. It predicts</b><span>It predicts what will change in the next 1.6 seconds. Darker blue means more change.</span></li>
+      <li><img src="assets/jepa/step-moves.webp?v=1" width="640" height="640" alt="The same picture with an orange path of 8 moves from the dog to the pot"><b>3. It moves</b><span>It uses that prediction to plan the next 8 moves of the arm.</span></li>
+    </ol>
+    <p class="fine">The pictures show one real demo from BridgeData V2: the change that really happened, and the path the arm really took, which we drew by hand. They are not the model's own output.</p>
 
-  <section id="hero" class="hero" aria-label="The robot and its best score">
+    <p id="nodata" class="fine">This part needs JavaScript. The numbers are also in <a href="jepa-metrics.json">jepa-metrics.json</a>.</p>
+    <div id="nowbox" class="chartbox" hidden>
+      <div class="where"><b id="step"></b><span id="when"></span></div>
+      <div class="dbar"><i id="bar"></i></div>
+    </div>
+    <ol class="miles" id="state" hidden>
+      <li><b id="move-h"></b><span id="move"></span></li>
+      <li><b id="pred-h"></b><span id="pred"></span></li>
+    </ol>
+    <div id="charts" hidden>
+      <div class="pair">
+      <h3>Is it learning to move?</h3>
+      <p>This is how far its planned moves are from the moves in the human demos. Lower is better.</p>
+      <div class="chartbox"><div class="plot" id="c-move"></div></div>
+      <h3>Is it learning to predict?</h3>
+      <p>This is how much of the real change it misses. Lower is better, and 1 is no better than guessing that nothing changes.</p>
+      <div class="chartbox"><div class="plot" id="c-pred"></div></div>
+      </div>
+      <div class="key"></div>
+    </div>
+    <p class="more"><a href="jepa.html">See the full diagram and the details of this run →</a></p>
+  </section>
+
+  <section id="pilot" class="part">
+    <h2>Our best result so far: the pilot</h2>
+    <p>The pilot is a 2.5B robot model built around a 1.7B text-only language model, with no ready-made vision-language model. It trained on about 65 hours of real kitchen robot demos.</p>
+    <!-- The numbers from here on come from progress.json (run_page), filled in by run.js. -->
+    <p id="fallback" class="fine">This part needs JavaScript to show its numbers. They are also in <a href="progress.json">progress.json</a>, as plain text.</p>
+  </section>
+
+  <section id="hero" class="hero" aria-label="The pilot robot and its best score">
     <figure id="film">
       <video muted loop playsinline preload="metadata" width="720" height="720" poster="assets/rollouts/training-clips.jpg" src="assets/rollouts/training-clips.mp4" aria-label="Four short clips of a real robot arm in toy kitchens"></video>
       <figcaption>Real demos the model learns from, not the model itself. Clips: BridgeData V2.</figcaption>
@@ -40,7 +77,7 @@
   </section>
 
   <section id="progress" class="part">
-    <h2>Progress over time</h2>
+    <h2>How the pilot improved</h2>
     <p class="sub2">How often the robot finishes its task in SimplerEnv, by training steps.</p>
     <div id="chart" class="chartbox" hidden></div>
     <ol class="miles">
@@ -65,7 +102,7 @@
   <section id="next" class="part">
     <h2>What's next</h2>
     <ol class="nexts">
-      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>Stage 5 practice is done after four rounds. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, and the new part that predicts the future has just begun to learn, after a fix on 29 December. <a href="index.html#main-small">See its steps.</a></p></div></li>
+      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. Until then we train the smaller 1.7B model at the top of this page. It should end around 3 January, and then our friends will try it on their real SO-100 arms. <a href="index.html#main-small">See its steps.</a></p></div></li>
       <li><b class="when">Next</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
       <li><b class="when">Then</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>Short tests of the pilot on these low-cost arms did not yet beat simply holding the arm still, on demos from people it had not seen. v2 learns from about 220 hours of their community demos from the start. Then we will release a base model and a LeRobot kit for them on Hugging Face. A first version of the <a href="https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit">kit</a> is written, but it has not been tried on a real arm yet.</p></div></li>
     </ol>
@@ -75,6 +112,7 @@
 </div>
 </main>
 
-<script src="assets/js/run.js?v=12"></script>
+<script src="assets/js/jepa.js?v=6"></script>
+<script src="assets/js/run.js?v=13"></script>
 </body>
 </html>

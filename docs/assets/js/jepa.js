@@ -1,4 +1,4 @@
-// The numbers and charts of jepa.html, all from jepa-metrics.json:
+// The numbers and charts of jepa.html and the top of run.html, all from jepa-metrics.json:
 // { updated_utc, step, total_steps, status, attempts: [{ attempt, code, started_utc, train: [[step, flow, fvu]], val: [[step, flow, fvu, fvu_moving]] }] }
 (function () {
   "use strict";
@@ -95,6 +95,8 @@
     var t = d.train, l = t[t.length - 1], f = t[0];
     $("nodata").hidden = true; $("nowbox").hidden = $("charts").hidden = false; $("state").hidden = !l;
     $("step").textContent = "Step " + num(d.step) + " of " + num(d.total_steps) + " (" + (100 * d.step / d.total_steps).toFixed(1) + "%)";
+    var tag = $("live"), on = d.status === "running" && Date.now() - new Date(d.updated_utc) < 24 * 3.6e6;      // run.html only
+    if (tag) { tag.textContent = on ? "Training now" : "Our newest run"; tag.classList.toggle("on", on); }
     $("when").textContent = "Last updated: " + day(d.updated_utc, true);
     $("bar").style.width = (100 * d.step / d.total_steps).toFixed(1) + "%";
     if (l) {

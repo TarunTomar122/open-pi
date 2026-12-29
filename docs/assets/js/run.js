@@ -58,6 +58,7 @@
   function renderStatus(d) {
     var n = d.run_page.now, box = $("#status"), age = Date.now() - new Date(n.updated), eta = new Date(n.eta || NaN);
     var active = n.status === "training" || n.status === "testing", live = active && (n.live_until ? Date.now() < new Date(n.live_until) : age < STALE_HOURS * 3.6e6);
+    if (!box) return;      // the run page now opens with the V-JEPA 2 run (jepa.js)
     box.textContent = ""; box.hidden = false; box.classList.toggle("on", live);
     var side = ["updated " + ago(age) + " ago"];
     if (live && eta > Date.now()) side.push("this part ends about " + utc(eta));
