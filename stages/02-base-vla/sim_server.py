@@ -39,9 +39,12 @@ so this server holds the model and sim_client.py drives the simulator and calls 
               answer: an .npz with chunk_raw [8, 7] (metres, radians, gripper 0 ... 1),
                 chunk_norm [8, 7] (the model's units), state_norm [7], seconds (model time) and
                 nonfinite (how many chunk numbers were infinite or missing and were replaced)
+  GET /health JSON: ok, how many calls it answered (and how many had nonfinite numbers), and "latency": total_ms of the
+              last call, with --profile-latency 1 its stages too. It answers during a call too and closes its connection
   GET /info   JSON: the checkpoint, its step, the precision, the stats file's hash; for a run-v2
               checkpoint also "v2": what the client must send (past frames and their seconds) and
               the run-time settings below, and "fast_files": the hashes of the FAST tokenizer it trained with
+Every connection has a thread of its own, and the model runs one call at a time (Server).
 
 A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's past frames:
                 past_images  [5, 256, 256, 3] uint8, the frames 5, 4, 3, 2 and 1 s before this one
@@ -123,6 +126,16 @@ and action positions, and the image goes through vla.prepare_image. The action e
 with loader.Normaliser.action_inverse. The client turns that into simulator actions exactly as
 stage 1 does (sim_eval.actions_to_simpler) and executes the first 4 of the 8.
 
+Faster calls, for a robot that waits for its next chunk (fast_serve.py; all off by default, and then every number is as before):
+  --skip-unused-value 1   with one chunk a call, leave out the value expert and the second pass of the language model that it
+                          needs. The chunk is the same to the last bit. The answer's value is then nan and its scores are empty, as from a
+                          checkpoint without a value expert. With --best-of above 1 the value expert picks the chunk, so it stays
+  --compile-flow 1        torch.compile the action expert's step. The server compiles and checks it before it answers: if
+                          that fails, or a chunk is not the plain one's up to the rounding it measures, it serves the plain flow and
+                          says so; so it does when a later compiled step fails, makes numbers that are not finite or would compile again
+  --profile-latency 1     one line a call, and /health, with the milliseconds of vision, language model, flow, value expert and
+                          the rest
+
 The whole frame is used by default, also for a model trained with random crops (batches.ImageAug):
 evaluation keeps the full frame. --center-crop 0.9 (the share of the area kept) exists for
 comparisons only.
@@ -146,13 +159,16 @@ Run from the repo root:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import io
 import json
 import os
+import queue
 import sys
+import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
@@ -163,6 +179,7 @@ sys.path.insert(0, str(HERE))
 import vla as V  # noqa: E402  (also puts the stage-0 data folder on the path)
 from batches import Prompter, collate, make_prompter, robot_example, to_device  # noqa: E402
 import fast_record  # noqa: E402
+import fast_serve as FS  # noqa: E402
 from common import Paths, normalise_instruction  # noqa: E402
 from loader import Normaliser  # noqa: E402
 
@@ -516,7 +533,88 @@ class Policy:
         self.crop = args.center_crop
         self.info["center_crop"] = self.crop
         self.calls = self.nonfinite_calls = 0
+        self.last_ms = {}              # /health: the last call's milliseconds
         self.setup_v2(args)
+        self.setup_fast(args)
+
+    def setup_fast(self, args):
+        """--skip-unused-value, --compile-flow and --profile-latency (fast_serve.py)."""
+        self.skip_value = bool(getattr(args, "skip_unused_value", 0)) and self.v2 is not None and self.v2.value is not None
+        self.flow = self.latency = self.made = None        # made: with the compiled flow, the last call's normalised chunks
+        if self.skip_value:
+            self.info["skip_unused_value"] = self.best_of == 1
+            if self.best_of > 1:
+                print(f"note: --skip-unused-value does nothing with --best-of {self.best_of}: the value expert picks the chunk", flush=True)
+        if getattr(args, "compile_flow", 0):
+            self.flow = FS.CompiledFlow(self.vla, self.device)
+            self.info["compile_flow"] = self.warm_flow()
+        if getattr(args, "profile_latency", 0):
+            self.latency = FS.Latency(self.vla, self.device)
+
+    def warm_flow(self) -> dict:
+        """Compiles the flow and checks it on made-up calls, so the first real call finds it ready. The first call has every picture this
+        server can get; the others leave out the wrist or the past, with a short and a long instruction and other states."""
+        v2, written, rng = self.v2 is not None, 0, np.random.default_rng(0)
+        if v2 and self.reasoning != "off":           # text makes the prefix longer; writing some here would only take time
+            written = self.W.MAX_NEW + self.W.CAPS["memory"]
+        n = getattr(self.norm, "n", self.norm)
+        some = lambda: np.append(n.s_lo + rng.random(len(n.s_lo)) * (n.s_hi - n.s_lo), [rng.random()] * (len(n.s_lo) == 6)).astype(np.float32)      # Bridge's has no gripper in it
+        long = "Pick up the small red cube next to the blue bowl and " + "then " * 6 + "put it down on the green plate."
+        made = [made_up_call(self, rng, 4, wrist=True, state=some()), made_up_call(self, rng, 0, state=some(), text="Stop."),
+                made_up_call(self, rng, 2, wrist=True, state=some(), text=long), made_up_call(self, rng, 4, state=some(), text=long)]
+
+        def ask(call):
+            out = call()                             # with several chunks a call the best may change by rounding: compare them all
+            return self.made.float().cpu().numpy(), out["chunk_raw"] if not v2 or self.best_of == 1 else None
+        asked = getattr(self, "reasoning", None)
+        try:
+            if v2:
+                self.reasoning = "off"
+            return self.flow.warm_up([lambda c=c: ask(c) for c in made], self.best_of if v2 else 1, written, self.precision,
+                                     self.in_fp32 if self.precision == "bf16" else None)
+        finally:
+            if v2:
+                self.reasoning = asked
+            self.calls = self.nonfinite_calls = 0
+
+    @contextlib.contextmanager
+    def in_fp32(self):
+        """The policy without autocast (its weights are float32, but for --precision fp16)."""
+        kept, self.amp = self.amp, torch.autocast(device_type=self.device.split(":")[0], enabled=False)
+        try:
+            yield
+        finally:
+            self.amp = kept
+
+    def flowed(self, ask, chunks):
+        """ask(), and once more with the plain flow if --compile-flow made numbers that are not finite. chunks(out): its chunks."""
+        if self.flow is None:
+            return ask()
+        out = self.flow.sure(ask, chunks)
+        self.made = chunks(out)
+        return out
+
+    def told_info(self) -> dict:
+        """/info as it is now."""
+        return dict(self.info, **({} if self.flow is None else dict(compile_flow=self.flow.report())),
+                    calls=self.calls, nonfinite_calls=self.nonfinite_calls)
+
+    def no_value(self):
+        """Around act_plan: hides a value expert that would only score the one chunk there is."""
+        return FS.without_value(self.v2) if self.skip_value and self.best_of == 1 else contextlib.nullcontext()
+
+    def called(self, t0) -> np.float32:
+        """The end of a call: its seconds, and its milliseconds for /health."""
+        took = time.time() - t0
+        ms = dict(total_ms=round(1000 * took, 1))
+        if self.latency is not None:
+            ms.update(self.latency.stages(1000 * took))
+        self.last_ms = ms              # whole at once: /health reads it from another thread
+        if self.latency is not None:
+            print(f"call {self.calls}: " + " | ".join(f"{k.removesuffix('_ms')} {v:.0f}" for k, v in self.last_ms.items()) + " ms", flush=True)
+        if self.flow is not None:
+            self.flow.forget()
+        return np.float32(took)
 
     def robot_norm(self, store=None, key=None, arm=None, asked=None, calib=None, allow=False) -> RobotNorm:
         """The RobotNorm of a robot under this checkpoint: its clips, its action scale and, for the SO-100 family, its own relative targets
@@ -722,13 +820,15 @@ class Policy:
             emb = W.lm_inputs(vla, b, W.image_tokens(vla, b, False)[1], q)
             _, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
             ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
-            x = V.mask_dims(V.S1.sample_actions(V._Velocity(vla, b), ctx, noise.to(self.device), steps=self.flow_steps), b)
+            x = self.flowed(lambda: V.mask_dims(V.S1.sample_actions(V._Velocity(vla, b), ctx, noise.to(self.device), steps=self.flow_steps), b), lambda x: x)
         return x[..., :len(self.dim_mask)].float().cpu().numpy()
 
     @torch.no_grad()
     def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0,
                wrist_image=None, wrist_left_image=None, wrist_right_image=None) -> dict:
         W, t0 = self.W, time.time()
+        if self.latency is not None:
+            self.latency.start()
         raw, state_in, wrist = self.raw_v2(image, state_raw, instruction, past_images, past_valid, wrist_image, wrist_left_image,
                                            wrist_right_image)
         dm, state = self.dim_mask, raw["state"]
@@ -741,9 +841,10 @@ class Policy:
             rs = self.episodes[episode]
             raw["reason"] = rs.reason(int(step))
             role = raw["reason"]["role"]
-        with self.amp:
-            out = W.act_plan(self.vla, self.p, raw, self.s, mode=self.reasoning, q=self.quality,
-                             noise=self.noises(noise).to(self.device), steps=self.flow_steps, cfg=self.cfg, pick=self.pick)
+        with self.amp, self.no_value():
+            out = self.flowed(lambda: W.act_plan(self.vla, self.p, raw, self.s, mode=self.reasoning, q=self.quality,
+                                                 noise=self.noises(noise).to(self.device), steps=self.flow_steps, cfg=self.cfg, pick=self.pick),
+                              lambda out: out["chunks"])
         if rs is not None:
             rs.update(int(step), role, out["text"])
         norm_chunk = out["actions"][:, :len(dm)].float().cpu().numpy()
@@ -754,7 +855,7 @@ class Policy:
         self.calls += 1
         scores = out["scores"]
         return dict(chunk_norm=norm_chunk, chunk_raw=self.chunk_v2(norm_chunk, state_in), state_norm=state, wrist=np.bool_(bool(wrist)),
-                    seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad), text=np.array(out["text"]),
+                    seconds=self.called(t0), nonfinite=np.int32(bad), text=np.array(out["text"]),
                     role=np.array(role or ""), best=np.int32(out["best"]),
                     scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),
                     value=np.float32(out["value"] if out["value"] is not None else np.nan),
@@ -767,6 +868,8 @@ class Policy:
         if noise.shape != (V.CHUNK, V.ACT_DIM):
             raise ValueError(f"noise must be {V.CHUNK} x {V.ACT_DIM}, got {noise.shape}")
         t0 = time.time()
+        if self.latency is not None:
+            self.latency.start()
         if self.crop < 1:
             image = center_crop(image, self.crop)
         state = self.norm.state7(np.asarray(state_raw, np.float32).reshape(V.STATE_DIM))
@@ -776,7 +879,7 @@ class Policy:
         b = to_device(collate([ex]), self.device)
         x0 = torch.from_numpy(np.asarray(noise, np.float32))[None].to(self.device)
         with self.amp:
-            chunk = self.vla.sample_actions(b, x0, steps=self.flow_steps)
+            chunk = self.flowed(lambda: self.vla.sample_actions(b, x0, steps=self.flow_steps), lambda x: x)
         norm_chunk = chunk[0].float().cpu().numpy()
         bad = int((~np.isfinite(norm_chunk)).sum())
         if bad:   # an overflow (float16): send the middle of the range rather than NaN, and count it
@@ -784,7 +887,7 @@ class Policy:
             self.nonfinite_calls += 1
         self.calls += 1
         return dict(chunk_norm=norm_chunk, chunk_raw=self.norm.action_inverse(norm_chunk), state_norm=state,
-                    seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad))
+                    seconds=self.called(t0), nonfinite=np.int32(bad))
 
 
 def center_crop(frame: np.ndarray, area: float) -> np.ndarray:
@@ -809,21 +912,86 @@ def npz_bytes(d: dict) -> bytes:
     return buf.getvalue()
 
 
+class Server(ThreadingHTTPServer):
+    """Every connection has a thread of its own, so none can hold up another. The model's calls run one after the other, all on the
+    thread that serve_forever() was called from: the main one, which also warmed the model up (CUDA graphs belong to a thread)."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.jobs = queue.SimpleQueue()
+        self.episode = threading.Lock()       # with written reasoning: held by the connection whose episode the policy remembers
+
+    def model(self, call):
+        """call() on the model's thread; its result or its error here."""
+        job = dict(call=call, done=threading.Event())
+        self.jobs.put(job)
+        job["done"].wait()
+        try:
+            if "error" in job:
+                raise job["error"]
+            return job["out"]
+        finally:
+            del job                    # an error that is held by what it points at would keep the call's tensors until the garbage collector comes
+
+    def serve_forever(self, poll_interval=0.5):
+        threading.Thread(target=super().serve_forever, args=(poll_interval,), daemon=True).start()
+        while (job := self.jobs.get()) is not None:
+            try:
+                job["out"] = job["call"]()
+            except Exception as e:  # noqa: BLE001 - the connection's thread reports it
+                job["error"] = e
+            job["done"].set()
+            del job                    # the same: not until the next call
+
+    def shutdown(self):
+        super().shutdown()
+        self.jobs.put(None)
+
+
+HTTPServer = Server       # tools/sim_practice/server.py puts its own in this place: it batches the calls that wait at the same moment
+
+
 def make_handler(policy: Policy):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"      # keep the connection open between calls
+        timeout = 10                       # seconds for a connection's first request; one that sent it may wait as long as it likes
+        mine = False                       # this connection holds server.episode
+
+        def parse_request(self):
+            self.connection.settimeout(None)
+            return super().parse_request()
+
+        def model(self, call):
+            """call() when the model is free. With written reasoning the policy remembers one episode, so another client waits until
+            this connection closes."""
+            if not isinstance(self.server, Server):
+                return call()
+            if getattr(policy, "reasoning", "off") == "on" and not self.mine:
+                self.mine = self.server.episode.acquire()
+            return self.server.model(call)
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                if self.mine:
+                    self.server.episode.release()
 
         def _send(self, code, body: bytes, ctype):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            if self.path == "/health":           # a monitor does not keep its connection
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
             if self.path == "/info":
-                self._send(200, json.dumps(dict(policy.info, calls=policy.calls,
-                                                     nonfinite_calls=policy.nonfinite_calls)).encode(), "application/json")
+                self._send(200, json.dumps(policy.told_info()).encode(), "application/json")
+            elif self.path == "/health":
+                self._send(200, json.dumps(dict(ok=True, calls=policy.calls, nonfinite_calls=policy.nonfinite_calls,
+                                                latency=policy.last_ms)).encode(), "application/json")
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -837,12 +1005,13 @@ def make_handler(policy: Policy):
                     if "past_images" not in z:
                         raise ValueError("a run-v2 checkpoint needs past_images and past_valid (sim_client.py sends "
                                          "them when /info has v2)")
-                    out = policy.act_v2(z["image"], z["state"], str(z["instruction"]), z["noise"], z["past_images"],
-                                        z["past_valid"], str(z["episode"]) if "episode" in z else "",
-                                        int(z["step"]) if "step" in z else 0,
-                                        **{k: z[k] for k in policy.W.WRIST_VIEWS if k in z})
+                    a = (z["image"], z["state"], str(z["instruction"]), z["noise"], z["past_images"], z["past_valid"],
+                         str(z["episode"]) if "episode" in z else "", int(z["step"]) if "step" in z else 0)
+                    k = {k: z[k] for k in policy.W.WRIST_VIEWS if k in z}
+                    out = self.model(lambda: policy.act_v2(*a, **k))
                 else:
-                    out = policy.act(z["image"], z["state"], str(z["instruction"]), z["noise"])
+                    a = (z["image"], z["state"], str(z["instruction"]), z["noise"])
+                    out = self.model(lambda: policy.act(*a))
                 self._send(200, npz_bytes(out), "application/octet-stream")
             except Exception as e:  # noqa: BLE001 - report to the client, keep serving
                 self._send(500, f"{type(e).__name__}: {e}".encode(), "text/plain")
@@ -852,6 +1021,22 @@ def make_handler(policy: Policy):
             pass
 
     return Handler
+
+
+def made_up_call(policy: Policy, rng, k=0, wrist=False, state=None, text="Put the carrot on the plate."):
+    """The kth call of self_test() as a function without arguments: made-up pictures and, unless given, a middle state. wrist: with
+    every wrist view the checkpoint takes."""
+    pic = lambda *n: rng.integers(0, 256, (*n, V.IMAGE_SIDE, V.IMAGE_SIDE, 3), dtype=np.uint8)
+    img, given, state = pic(), state, np.array([0.30, 0.02, 0.07, 0.05, -0.10, 0.20, 1.0], np.float32)
+    noise = rng.standard_normal((V.CHUNK, len(policy.dim_mask) if policy.v2 is not None else V.ACT_DIM)).astype(np.float32)
+    if policy.v2 is None:
+        return lambda: policy.act(img, state if given is None else given, text, noise)
+    past = pic(5)
+    views = (("wrist_left_image", "wrist_right_image") if policy.two_wrists else ("wrist_image",)) if policy.wrist and wrist else ()
+    views = {v: pic() for v in views}
+    st = state if not isinstance(policy.norm, RobotNorm) else (policy.norm.n.s_lo + policy.norm.n.s_hi) / 2
+    st = st if given is None else given
+    return lambda: policy.act_v2(img, st, text, noise, past, np.arange(5) >= 4 - k, "self-test", 4 * k, **views)
 
 
 def self_test(policy: Policy, n=5):
@@ -904,6 +1089,11 @@ def main():
     ap.add_argument("--center-crop", type=float, default=1.0,
                     help="share of the frame's area to keep around the middle, resized back (default 1: the whole frame)")
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--skip-unused-value", type=int, choices=[0, 1], default=0,
+                    help="1: with one chunk a call, leave out the value expert, which only fills the answer's value and scores (the same chunk)")
+    ap.add_argument("--compile-flow", type=int, choices=[0, 1], default=0,
+                    help="1: torch.compile the action expert's step at the start (the plain flow serves if that fails)")
+    ap.add_argument("--profile-latency", type=int, choices=[0, 1], default=0, help="1: print where each call's time goes (and in /health)")
     ap.add_argument("--self-test", action="store_true", help="time a few calls on a made-up frame and exit")
     g2 = ap.add_argument_group("run v2 (a run-v2 checkpoint only; a v1 one refuses them)")
     g2.add_argument("--quality", type=float, default=None, help="the quality token q (default 0 = BC; above 0 only for a run that passed --quality-start)")
@@ -945,7 +1135,9 @@ def main():
               + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}", flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
-    policy.calls = policy.nonfinite_calls = 0
+    policy.calls, policy.nonfinite_calls, policy.last_ms = 0, 0, {}
+    if policy.flow is not None:
+        policy.flow.compiled_steps = policy.flow.plain_steps = 0
     if args.self_test:
         return
     if policy.device.startswith("cuda"):

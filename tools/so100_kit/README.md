@@ -23,7 +23,7 @@ uv run stages/02-base-vla/sim_server.py --ckpt final.pt --ema --port 8000 \
 - Use `final.pt`. Do not use `--ema` with `ckpt/latest.pt`.
 - Keep `--robot so101 --so100-arm degrees` for an SO-100 too, with or without a wrist camera.
 - `so100_v3` is a folder that holds one small file from us, `so100_v3/meta/latent_stats.json`. Keep the folder's name. The model also reads each picture through the Wan video encoder. Fetch that once with `uv run stages/00-set-the-table/data/p8_latents.py --fetch`. Without the two, replace `--robot-store so100_v3` with `--clean-latent skip`.
-- Wait for `serving on http://127.0.0.1:8000`. It serves one client at a time.
+- Wait for `serving on http://127.0.0.1:8000`. Several clients can be connected, and the model answers one call at a time. With `--reasoning on` use one arm: a second one would switch its motors on and then get no chunk until the first one disconnects.
 - Is the arm on another computer? Run `ssh -N -L 8000:127.0.0.1:8000 <gpu computer>` there and leave it open.
 
 ## 2. Calibrate and check the arm
@@ -98,7 +98,7 @@ It sends recorded episodes through the server and compares the targets with what
 | Sluggish or late at the grasp | `--blend-k 0` follows the newest chunk alone (see below) |
 | Shaky | `--blend-k 0.01` is smoother (see below). More light, a firmer camera |
 | "calibration looks wrong, so the arm does not move" | Calibrate again and move each joint to both ends. `--allow-odd-range` only if the range is right for your arm |
-| "no policy server" | Is it still loading? Is another client connected? After a lost network connection, restart the server |
+| "no policy server" | Is it still loading? After a lost network connection, restart the server |
 | The preview is dark, or shows the wrong camera | Swap `--front-cam` and `--wrist-cam`; check the light |
 
 **`--blend-k`** says how overlapping chunks are averaged. Each gets the weight exp(-k × i), and i = 0 is the **oldest**. So:

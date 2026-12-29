@@ -409,7 +409,8 @@ class MockArm:
 
 # ---------- the policy server ----------
 class PolicyServer:
-    """sim_server.py over one kept-open HTTP connection. The server answers one connection at a time, so close() matters."""
+    """sim_server.py over one kept-open HTTP connection. With --reasoning on the server keeps to one
+    connection until it closes, so close() matters."""
 
     def __init__(self, url: str, wait: float = 600, timeout: float = 20, compress: bool = False, seed: int = 0):
         u = urlparse(url if "//" in url else "http://" + url)
@@ -423,7 +424,7 @@ class PolicyServer:
             except (OSError, http.client.HTTPException) as e:
                 if time.monotonic() > end:
                     raise SystemExit(f"no policy server at {url}: {e or type(e).__name__}. Is sim_server.py running, and has it printed "
-                                     "\"serving on\"? It answers one client at a time")
+                                     "\"serving on\"?")
                 time.sleep(1)
 
     def _request(self, method, path, body=None) -> bytes:

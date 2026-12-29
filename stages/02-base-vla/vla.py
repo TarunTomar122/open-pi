@@ -1065,7 +1065,8 @@ class VLA(nn.Module):
         cells = None
         if self.jepa.look is not None:
             from jepa_future import own_cells
-            cells = own_cells(ctx["kv"][0][1], b["kind"] == KIND_IMAGE, self.n_image, math.isqrt(self.jepa.tokens))
+            v0 = ctx["raw_v0"] if "raw_v0" in ctx else ctx["kv"][0][1]          # raw_v0: fast_serve.py's kv are read already
+            cells = own_cells(v0, b["kind"] == KIND_IMAGE, self.n_image, math.isqrt(self.jepa.tokens))
         rows = self.jepa.rows(b["act_pos"], b.get("jepa_open"), keep=keep, given=b.get("jepa_given"), cells=cells)
         v, extra = self.expert(ctx, mask_dims(x_tau, b), tau, b["state"], b["act_pos"], self.lm.rope, video=rows, act_keys=b.get("action_valid"))
         return v, extra["feats"]
