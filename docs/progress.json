@@ -1075,7 +1075,7 @@
                 "name": "Predict the future with V-JEPA 2",
                 "status": "now",
                 "progress": 0,
-                "note": "not working yet. This new part of the same run replaces the video loss. 64 rows in the action expert predict how the features of V-JEPA 2, a video model from Meta, change over the next frames, and the actions read them. So far its error is about 1.000, the same as predicting nothing. A fix is in review"
+                "note": "not working yet. This new part of the same run replaces the video loss. 64 rows in the action expert predict how the features of V-JEPA 2, a video model from Meta, change over the next frames, and the actions read them. So far its error is about 1.000, the same as predicting nothing. A fix is in review. <a href=\"jepa.html\">See its own page</a>"
               },
               {
                 "name": "Simulator test for the SO-101",

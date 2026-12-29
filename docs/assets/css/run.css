@@ -43,11 +43,18 @@
 .btasks .dbar { flex: 0 0 100%; height: 8px; margin-top: 6px; border-radius: 4px; }
 .btasks .dbar i { border-radius: 0 4px 4px 0; }
 
+/* the card that links to jepa.html */
+.sidecard { display: block; margin-top: 30px; padding: 18px 22px; background: #fff; border-left: 4px solid #2f6690; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); text-decoration: none; line-height: 1.4; }
+.sidecard small { display: block; font-size: 15px; color: #2f6690; font-weight: 600; }
+.sidecard b { display: block; font-family: var(--display); font-weight: 400; font-size: 25px; line-height: 1.25; margin: 2px 0 4px; }
+.sidecard span { font-size: 16.5px; color: #3a3a3a; }
+
 /* the chart */
 .live .sub2 { font-size: 17px; color: #3a3a3a; margin-top: 8px; }
 .chartbox { background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); padding: 18px 22px 14px; margin-top: 22px; }
 .chartbox .key { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 15px; line-height: 1.4; color: #3a3a3a; }
 .chartbox .key span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; background: var(--c); }
+.chartbox .key span.ring::before { background: #fff; box-shadow: inset 0 0 0 3px var(--c); }
 .chartbox .plot { position: relative; margin-top: 8px; }
 .chartbox svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; border-radius: 6px; }
 .chartbox svg:focus-visible { outline: 2px solid #6f6846; outline-offset: 4px; }
