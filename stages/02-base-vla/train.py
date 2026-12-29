@@ -161,6 +161,7 @@ import copy
 import gc
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -308,7 +309,9 @@ class Schedule:
     ramp_steps, then constant. "vision": the same with vision_freeze_steps and vision_ramp_steps; a
     vision_freeze_steps of -1 (or a rate of 0) keeps it fixed for the whole run.
     Cool-down: with decay_frac > 0, every rate then falls along a half cosine over the last
-    decay_frac of the run's steps, to decay_to times its value at the last step."""
+    decay_frac of the run's steps, to decay_to times its value at the last step.
+    --freeze-backbone-at: "lm", "vision" and "new_backbone" (the new parts on the LM's side, split_groups) also
+    follow backbone(): down to 0 at that step, and 0 from then on. "new" does not."""
 
     def __init__(self, a):
         self.a = a
@@ -317,6 +320,18 @@ class Schedule:
         self.pre = getattr(a, "lr_new_pre", 0.0) or 0.0
         self.warm = getattr(a, "new_warmup", 0) or 0
         self.frac, self.decay_to = getattr(a, "decay_frac", 0.0) or 0.0, getattr(a, "decay_to", 0.1)
+        self.freeze_at, self.cool = getattr(a, "freeze_backbone_at", 0) or 0, getattr(a, "backbone_cool_steps", 0) or 0
+
+    def backbone_done(self, s):
+        """--freeze-backbone-at: whether the backbone stands still at step s (0-based) and only runs forward."""
+        return bool(self.freeze_at) and s >= self.freeze_at
+
+    def backbone(self, s):
+        """The factor on the backbone's rates: 1, a half cosine over the --backbone-cool-steps steps before the freeze, then 0."""
+        if self.backbone_done(s):
+            return 0.0
+        t = (s - self.freeze_at + self.cool) / self.cool if self.freeze_at and self.cool else 0.0
+        return 0.5 * (1 + math.cos(math.pi * t)) if t > 0 else 1.0
 
     def cooldown(self, s):
         total = self.a.steps or 0       # read here: with --passes the step count is set after the schedule
@@ -339,6 +354,8 @@ class Schedule:
         return 1.0
 
     def lr(self, group, s):
+        side = 1.0 if group == "new" else self.backbone(s)
+        group = "new" if group == "new_backbone" else group
         base = self.base[group]
         if group == "new" and self.pre > 0:
             start, ramp = self.when["lm"]
@@ -346,7 +363,7 @@ class Schedule:
                 base = self.pre
             elif ramp > 0 and s < start + ramp:
                 base = self.pre + (self.base["new"] - self.pre) * (s - start + 1) / ramp
-        return base * self.factor(group, s) * self.cooldown(s)
+        return base * self.factor(group, s) * self.cooldown(s) * side
 
     def frozen(self, group, s):
         return self.lr(group, s) == 0.0
@@ -382,6 +399,62 @@ EXPERT_PARTS = ("expert", "video", "value", "jepa")
 def expert_ids(vla):
     parts = vla.parts()
     return {id(p) for k in EXPERT_PARTS for p in parts.get(k, [])}
+
+
+# ---------- Backbone freeze-out (--freeze-backbone-at; V2.md, section 6f) ----------
+# The experts read the LM's keys and values behind a stop-gradient, so no expert loss reaches the backbone: the LM, SigLIP and
+# every new part that is not in EXPERT_PARTS (projector, marker rows, the LM's state token, FAST parts, ViT head, quality
+# input). The action expert has a state input of its own (ActionExpert.state_in), which stays with it.
+def split_groups(groups, expert):
+    """groups_of's groups with "new" in two: "new", the experts' weights, and "new_backbone", the rest."""
+    return dict(new=[p for p in groups["new"] if id(p) in expert], new_backbone=[p for p in groups["new"] if id(p) not in expert],
+                lm=groups["lm"], vision=groups["vision"])
+
+
+def split_optimizer(opt, expert):
+    """The same in the optimiser, in place. Each "new" group is cut where the side changes and nothing moves, so every weight
+    keeps its number in the saved state and its own moments; same_groups takes a checkpoint across in either direction."""
+    out = []
+    for g in opt.param_groups:
+        if g["name"] != "new":
+            out.append(g)
+            continue
+        out += [dict(g, params=list(ps), name="new" if own else "new_backbone")
+                for own, ps in itertools.groupby(g["params"], lambda p: id(p) in expert)]
+    opt.param_groups[:] = out
+
+
+def same_groups(sd, opt):
+    """An optimiser's saved state with its groups cut as opt's are (a checkpoint from a run with --freeze-backbone-at has more
+    of them). The weights' numbers and moments stay as they are. Nothing to do when the groups match already."""
+    lens = [len(g["params"]) for g in opt.param_groups]
+    each = [(i, g) for g in sd["param_groups"] for i in g["params"]]
+    if [len(g["params"]) for g in sd["param_groups"]] == lens or len(each) != sum(lens):      # other weights: load_state_dict says so
+        return sd
+    out, n = [], 0
+    for g, k in zip(opt.param_groups, lens):
+        out.append(dict(each[n][1], params=[i for i, _ in each[n:n + k]], name=g["name"]))
+        n += k
+    return dict(sd, param_groups=out)
+
+
+def freeze_backbone(vla, backbone):
+    """From here on the backbone (its parameters: backbone) runs forward only. The LM is called without a graph, as SigLIP is
+    with train_vision=False: under FSDP2 a sharded layer that builds one would wait for a backward pass that never comes."""
+    for p in backbone:
+        p.requires_grad_(False)
+        p.grad = None
+    for m in (vla.lm.hf, vla.vision):
+        m.gradient_checkpointing_disable()      # nothing is kept, so nothing is recomputed
+    vla.lm.forward = torch.no_grad()(vla.lm.forward)
+
+
+def without_words(bs):
+    """Robot batches (on the CPU) without a FAST or a reasoning target: those losses train the backbone alone. The tokens stay,
+    so the experts read the prefix they read before."""
+    for b in bs:
+        b.update({k: torch.full_like(b[k], -100) for k in ("fast_tgt", "reason_tgt") if k in b})
+    return bs
 
 
 def clip_grads(trainable, expert, clip, mode):
@@ -1089,6 +1162,13 @@ def parse_args(argv=None):
     ap.add_argument("--weight-decay", type=float, default=None,
                     help="AdamW's weight decay on the trained weight matrices (decay_ids: no norms, biases or embeddings; the "
                          "word table never trains). Default 0.01 for stage 2b with --recipe v2, else 0")
+    ap.add_argument("--freeze-backbone-at", type=int, default=0,
+                    help="2b: from this step on (0-based; 0: never) the LM, SigLIP and the new parts that feed or read them stand still and "
+                         "only run forward: no FAST, reasoning or ViT-head loss and no image-text batch. The action, video (or "
+                         "--jepa-future) and value parts train on as before (V2.md, section 6f). To switch it on at a resume add "
+                         "--allow-resume-changes")
+    ap.add_argument("--backbone-cool-steps", type=int, default=0,
+                    help="with --freeze-backbone-at: their learning rates fall to 0 along a half cosine over this many steps before it")
     ap.add_argument("--clip", type=float, default=1.0, help="the gradient clip (each of the two in --clip-mode split)")
     ap.add_argument("--clip-mode", default=None, choices=["joint", "split"],
                     help="joint: one clip over all trainable weights; split (default in pi1): one for the backbone "
@@ -1530,6 +1610,12 @@ def parse_args(argv=None):
         ap.error("--reason-denom and --drop-context-text need stage 2b with --reasoning 1")
     if a.video_motion_weight < 0:
         ap.error("--video-motion-weight must be 0 or more")
+    if a.freeze_backbone_at < 0 or a.backbone_cool_steps < 0:
+        ap.error("--freeze-backbone-at and --backbone-cool-steps are 0 (off) or a number of steps")
+    if a.freeze_backbone_at and a.stage != "2b":
+        ap.error("--freeze-backbone-at belongs to stage 2b (2a trains nothing but the backbone)")
+    if a.backbone_cool_steps > a.freeze_backbone_at:
+        ap.error("--backbone-cool-steps needs --freeze-backbone-at, and at most as many steps as there are before it")
     a.weight_decay = a.weight_decay or 0.0
     a.val_fixed_every, a.weights_every = a.val_fixed_every or 0, a.weights_every or 0
     if a.weight_decay < 0:
@@ -1572,6 +1658,8 @@ def parse_args(argv=None):
         ap.error("--frame-importance belongs to stage 2b")
     if a.quality_start is None:      # recipe v2 sets 750,001, never (V2.md, section 5); 1000 outside it
         a.quality_start = 1000
+    if a.freeze_backbone_at and a.quality and a.freeze_backbone_at <= a.quality_start < (a.steps or 5000):
+        ap.error("--quality-start falls after --freeze-backbone-at: the quality input would never train")
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
         a.video = True
     JF.settle_arguments(a, ap.error)
@@ -2163,6 +2251,10 @@ def check_resume_args(a, was_args):
     same = lambda x, y: (tuple(x) if isinstance(x, list) else x) == (tuple(y) if isinstance(y, list) else y)
     changed = [f"{k}={was_args[k]}, not {getattr(a, k)}" for k in RESUME_ALWAYS + (RESUME_VALUE if a.stage == "2b" and a.value else ())
                + (RESUME_V2 if a.stage == "2b" and a.recipe == "v2" else ()) if k in was_args and not same(was_args[k], getattr(a, k))]
+    for k in ("freeze_backbone_at", "backbone_cool_steps"):
+        was, now = was_args.get(k) or 0, getattr(a, k)          # none: off, as before 29 Dec
+        if was != now:
+            changed.append(f"{k}={was}, not {now}")
     if a.stage == "2b" and a.value:
         import v2 as W
         was, now = (W.STAGE5_OLD["value_memory"] if x is None else x for x in (was_args.get("value_memory"), a.value_memory))       # none: before 26 Dec
@@ -2367,7 +2459,7 @@ def train(a, dist):
         if JF.starts_again(a, was_args):
             sys.exit("--jepa-look 1 on a checkpoint without it is built for one GPU only; use a new --run-id")
         MG.load_local(vla, {**{k: first["model"][k] for k in MG.table_keys(vla)}, **ck["model"]})
-        MG.load_optimizer(opt, ck["opt"])
+        MG.load_optimizer(opt, same_groups(ck["opt"], opt))
         gen.set_state(ck["gen"])
         if a.video:
             vgen.set_state(ck["vgen"])
@@ -2395,7 +2487,7 @@ def train(a, dist):
         V.load_weights(vla, ck["model"])
         ema_state = ck.get("eval_ema")
         set_trainable(vla, groups, table, sched, ck["step"])
-        MG.load_opt(opt, ck["opt"])
+        MG.load_opt(opt, same_groups(ck["opt"], opt))
         gen.set_state(ck["gen"])
         if a.video:
             vgen.set_state(ck["vgen"])
@@ -2413,6 +2505,10 @@ def train(a, dist):
         (out / "PRIVATE").write_text(S5.PRIVATE_NOTE)
     if a.jepa_future:              # the open share of the actions' route counts from here
         a.jepa_from = JF.first_step(a, was_args or {}, step)
+    if (was_args is not None and a.freeze_backbone_at and sched.backbone(step) < 1
+            and (was_args.get("freeze_backbone_at", 0), was_args.get("backbone_cool_steps", 0)) != (a.freeze_backbone_at, a.backbone_cool_steps)):
+        print(f"WARNING the backbone's rates jump to {sched.backbone(step):.2f}x at this resume: its cool-down began at step "
+              f"{a.freeze_backbone_at - a.backbone_cool_steps}; resume at or before that step for a smooth one (V2.md, section 6f)", flush=True)
     ema = None
     if a.eval_ema > 0:
         ema = EvalEma(vla, a.eval_ema, a.eval_ema_every, "cpu" if a.eval_ema_device == "cpu" else device)
@@ -2422,6 +2518,10 @@ def train(a, dist):
             print("note: the checkpoint has no evaluation EMA; it starts again from the current weights", flush=True)
         del ema_state
     expert = expert_ids(vla)
+    train_groups, frozen = groups, False      # frozen: the backbone stands still (--freeze-backbone-at)
+    if a.freeze_backbone_at:
+        train_groups = split_groups(groups, expert)
+        split_optimizer(opt, expert)
     vids = value_ids(vla) if a.stage == "2b" else set()
     if a.pack and (a.fuse if a.fuse is not None else device == "cuda"):
         import fast_lm
@@ -3104,6 +3204,10 @@ def train(a, dist):
           + (f" (warm-up {a.new_warmup})" if a.new_warmup else "")
           + (f", {a.lr_new_pre:.1e} before the LM joins" if a.lr_new_pre else "")
           + (f"; cool-down over the last {a.decay_frac:.0%} to {a.decay_to:g}x" if a.decay_frac else ""), flush=True)
+    if a.freeze_backbone_at:
+        print(f"backbone: stands still from step {a.freeze_backbone_at}"
+              + (f", its rates down to 0 over the {a.backbone_cool_steps} steps before it" if a.backbone_cool_steps else "")
+              + ("" if a.freeze_backbone_at < a.steps else f"; WARNING this run ends at step {a.steps}, before that"), flush=True)
     if a.stage == "2b":
         print(f"2b: clip {a.clip:g} ({'backbone and action expert apart' if a.clip_mode == 'split' else 'one for all'}) | "
               + (f"evaluation EMA {a.eval_ema:g} every {a.eval_ema_every} step(s) on the "
@@ -3162,7 +3266,9 @@ def train(a, dist):
         venc.warm()
 
     def feed_robot():
-        feed.line("robot", lambda it=robot_it: take(it, a.batch // dist.world // a.micro_batch), on_the_way, encode_ahead)
+        at = itertools.count(step)         # the step that each fetch is for: they run a step ahead of the loop
+        feed.line("robot", lambda it=robot_it: take(it, a.batch // dist.world // a.micro_batch),
+                  lambda bs: on_the_way(without_words(bs) if sched.backbone_done(next(at)) else bs), encode_ahead)
 
     if feed is not None:
         if a.stage == "2b":
@@ -3207,15 +3313,25 @@ def train(a, dist):
                 gate_baseline(step)
                 t_log = time.time()
             prof.step_begin(step)
+            if sched.backbone_done(step) and not frozen:
+                frozen = True
+                freeze_backbone(vla, [p for k in ("new_backbone", "lm", "vision") for p in train_groups[k]])
+                if feed is not None:
+                    feed.drop("text")
+                    feed.idle()
+                end_workers(text_it)
+                text_it = None
+                print(f"[backbone {step}] the LM, SigLIP and {len(train_groups['new_backbone'])} weights on their side stand still from here: "
+                      "forward only, no FAST, reasoning or ViT-head loss, no image-text batch (--freeze-backbone-at)", flush=True)
+            text_step = not frozen and text_steps(step + 1, a.text_every) > text_steps(step, a.text_every)
             if probe is not None:
-                probe.step_begin(step, text_steps(step + 1, a.text_every) > text_steps(step, a.text_every))
-            vision_on = set_trainable(vla, groups, table, sched, step) if not dist.on else not sched.frozen("vision", step)
+                probe.step_begin(step, text_step)
+            vision_on = set_trainable(vla, train_groups, table, sched, step) if not dist.on else not sched.frozen("vision", step)
             for g in opt.param_groups:
                 g["lr"] = sched.lr(g["name"], step)
             opt.zero_grad(set_to_none=True)
             # the log's sums as they were, for a step that is left out because its gradient is not finite
             kept = dict(sums), dict(agg), vbins.copy(), copy.deepcopy(by_source)
-            text_step = text_steps(step + 1, a.text_every) > text_steps(step, a.text_every)
             losses_now = {}
             if a.stage == "2b":
                 if cool_at is not None and step >= cool_at and not cooling:
@@ -3239,6 +3355,7 @@ def train(a, dist):
                         rb, rb_gpu = feed.next("robot")
                     else:
                         rb, rb_gpu = take(robot_it, a.batch // dist.world // a.micro_batch), None
+                        rb = without_words(rb) if frozen else rb
                 agg["wait"] += time.time() - t_wait
                 if probe is not None:
                     probe.batch(rb)
@@ -3248,7 +3365,7 @@ def train(a, dist):
                 n_coded = count(rb, "n_codes", lambda t: t >= 0)      # the rows that have FAST codes at all
                 n_flow = count(rb, "action_mask", lambda t: t.float())
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
-                use_vit = a.vit_action_loss_weight > 0
+                use_vit = a.vit_action_loss_weight > 0 and not frozen
                 n_vid = float(sum(V.video_tokens(b) for b in rb)) if with_video else 0     # frames past the end do not count
                 if v2t is not None:
                     n_reason = count(rb, "reason_tgt", lambda t: t >= 0)
@@ -3272,7 +3389,7 @@ def train(a, dist):
                 for k_b, b in enumerate(rb):
                     n_fast_dropped = int(b["fast_dropped"].sum())
                     back = {}
-                    if a.two_backward:       # the LM's losses, as they stand in `loss` below, which then holds them without a gradient
+                    if a.two_backward and not frozen:       # the LM's losses, as they stand in `loss` below, which then holds them without a gradient
 
                         def lm_back(o):
                             with prof.span("backward, rest"):
@@ -3345,7 +3462,7 @@ def train(a, dist):
                     sums["fast_ok"], sums["dropped"] = ok0 + got[5], dr0 + got[6]
                     vbins[:] = vb0 + np.array(got[7:7 + vbins.size]).reshape(vbins.shape)
                     v2acc.update(zip(v2k, got[7 + vbins.size:]))
-                losses_now.update(fast=f_sum / max(n_fast, 1), flow=fl_sum / max(n_flow, 1))
+                losses_now.update(**({} if frozen else dict(fast=f_sum / max(n_fast, 1))), flow=fl_sum / max(n_flow, 1))
                 if jenc is not None:
                     jacc = dict(zip(JF.KEYS, dist.sum([jacc[k] for k in JF.KEYS])))
                     for k, v in jacc.items():
@@ -3468,6 +3585,9 @@ def train(a, dist):
             else:
                 opt.step()
             if shards is not None:
+                if frozen:      # FSDP2 counts a unit's forward passes until its part's next backward pass, which these two no longer have
+                    for r in (vla.vision, vla.lm.hf.model):
+                        r.reset_iter_state()
                 shards.reshard(ahead=step + 1 < a.steps)
             if teacher is not None and not bad:      # an EMA with a warm-up, so the teacher follows a short run too
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
@@ -3504,6 +3624,8 @@ def train(a, dist):
                     first.setdefault(k, v)
                 agg["gnorm"] += gnorm
                 agg["n"] += 1
+                if frozen:
+                    agg["frozen"] = agg.get("frozen", 0) + 1
             log_now = step % a.log_every == 0 or step == a.steps
             if log_now:
                 new, n_cut, n_due = map(int, dist.sum([replaced, *cuts]))
@@ -3522,9 +3644,12 @@ def train(a, dist):
                 n_all = agg["n"] + agg.get("left_out", 0)
                 loss_row = {}
                 if a.stage == "2b":
-                    loss_row.update(flow=round(sums["flow"] / agg["n"], 5), fast=round(sums["fast"] / agg["n"], 5))
-                    if a.vit_action_loss_weight > 0:
-                        loss_row["vit"] = round(sums["vit"] / agg["n"], 5)
+                    loss_row["flow"] = round(sums["flow"] / agg["n"], 5)
+                    n_words = agg["n"] - agg.get("frozen", 0)      # the steps that had the backbone's losses
+                    if n_words:
+                        loss_row["fast"] = round(sums["fast"] / n_words, 5)
+                    if a.vit_action_loss_weight > 0 and n_words:
+                        loss_row["vit"] = round(sums["vit"] / n_words, 5)
                     if v2t is not None:
                         for k in ("reason", "value"):
                             if sums[f"n_{k}_steps"]:
