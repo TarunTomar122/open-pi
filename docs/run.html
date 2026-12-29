@@ -18,6 +18,10 @@
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
 <link rel="stylesheet" href="assets/css/run.css?v=8">
+<style>
+  .chartbox table.tests td { vertical-align: top; line-height: 1.45; }
+  .chartbox table.tests td:first-child { width: 36%; padding-right: 18px; }
+</style>
 </head>
 <body class="runpage live">
 <div class="page">
@@ -31,6 +35,7 @@
     <li><a href="#pilot">The pilot</a></li>
     <li class="s"><a href="#progress">How it improved</a></li>
     <li class="s"><a href="#lessons">What it taught us</a></li>
+    <li><a href="#tests">First checkpoint tests</a></li>
     <li><a href="#next">What's next</a></li>
   </ul></nav>
 </aside>
@@ -156,6 +161,21 @@
       <li><b>Silent bugs, caught early</b><span>Padding after an episode added fake arm motion, extreme arm poses were cut off, the reasoning markers shared word vectors with hundreds of other words, and the reasoning said "done" too early. All four are fixed for v2.</span></li>
       <li><b>Practice helps the tasks it covers</b><span>Four rounds of practice on the four test tasks, at new start positions, raised the standard test score from 40.3% to 76.4%. In the last two rounds we steered the wrist during practice, never at test time. This is not a zero-shot score, so 37.2% stays our headline. Earlier practice on other objects and tables did not lift the test tasks. <a href="index.html#pilot-practice">See the full result.</a></span></li>
     </ol>
+  </section>
+
+  <section id="tests" class="part">
+    <h2>First checkpoint tests (step 10k)</h2>
+    <p>We tested an early copy of the model we are training now, saved at step 10,055 of 112,000. It is still weak: its errors are falling, but it rarely finishes a task yet.</p>
+    <div class="chartbox"><div class="nums"><table class="tests">
+      <thead><tr><th scope="col">Test</th><th scope="col">Result</th></tr></thead>
+      <tbody>
+        <tr><td>Tasks in the WidowX simulator</td><td><b>14 of 288 tries (4.9%).</b> The pilot finishes 115 (39.9%) on the same setup.</td></tr>
+        <tr><td>Tasks in the SO&#8209;101 simulator</td><td><b>0 of 120 tries.</b> It grasps nothing. A scripted arm finishes 30 of 30, so the test itself works.</td></tr>
+        <tr><td>Predicting the moves in 20 SO&#8209;100 demos it has not seen</td><td><b>Worse than holding still,</b> on all 6 joints.</td></tr>
+        <tr><td>SO&#8209;100 arms from 30 new owners, using a typical joint range instead of each arm's own</td><td><b>Almost no cost for the arm:</b> 1.007 times the error (95% range 0.99 to 1.03). The gripper is worse, at 1.24 times, because the typical range opens it to only about 44 of 100.</td></tr>
+      </tbody>
+    </table></div></div>
+    <p style="margin-top:22px">The run's own check at step 10,000 agrees: on Bridge, the WidowX data, its moves are not yet better than holding still. We will repeat these tests between steps 20,000 and 30,000, and fix the gripper range before we test on real arms.</p>
   </section>
 
   <section id="next" class="part">
