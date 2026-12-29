@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-29T04:48:00Z",
+  "updated": "2026-12-29T13:58:00Z",
   "current": 6,
-  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a is done and passed its gate. Stage 2b has been training since 29 December, and it should end around midday UTC on 3 January.",
+  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, but the new part that predicts the future has not learned yet, and a fix is in review.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -486,6 +486,33 @@
           "date": "2026-12-28"
         },
         {
+          "name": "Train a 1.7B version of v2 for real SO-100 arms.",
+          "weight": 1,
+          "status": "doing",
+          "progress": 0.0348,
+          "note": "We stopped it on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead. The new run started at 08:36 UTC that day, with 112,000 steps planned. The policy is learning, but the V-JEPA 2 future-prediction part has not learned yet, and a fix is in review.",
+          "link": "#main-small",
+          "link_text": "steps"
+        },
+        {
+          "name": "Write a simulator test for the SO-101 arm.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-29",
+          "note": "It runs in MuJoCo. We have no model score on it yet.",
+          "link": "https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval",
+          "link_text": "code"
+        },
+        {
+          "name": "Write a kit that runs the model on a real SO-100 or SO-101 arm with LeRobot.",
+          "weight": 0.5,
+          "status": "done",
+          "date": "2026-12-29",
+          "note": "It has speed limits and a slow start. It has not been tried on a real arm yet.",
+          "link": "https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit",
+          "link_text": "code"
+        },
+        {
           "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
           "status": "doing",
@@ -529,7 +556,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days. A block may hold 'steps' (same fields as v2_prep items): the page shows them as a tracker whose % is their mean. The 1.7B block (v2s) does not count in the main run's %.",
     "days": 14,
-    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train the full v2 recipe on the 1.7B model, with 256 image tokens. Its stage 2a is done and passed its gate. Stage 2b has been training since 29 December, and it should end around midday UTC on 3 January.",
+    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, but the new part that predicts the future has not learned yet, and a fix is in review.",
     "open": "4",
     "lanes": [
       {
@@ -964,24 +991,24 @@
         "gpu": true
       },
       {
-        "label": "Beside the main run · the v2 recipe on the 1.7B model",
+        "label": "Beside the main run · a 1.7B v2 model for SO-100 arms",
         "blocks": [
           {
             "k": "v2s",
             "from": 7,
             "to": 14,
             "cls": "v2",
-            "title": "v2 recipe · 1.7B · 256 tokens",
-            "name": "v2 recipe on the 1.7B model, 256 image tokens",
-            "sub": "full v2 recipe · 256 image tokens · on our free A100",
+            "title": "v2 · 1.7B · SO-100 arms",
+            "name": "v2 on the 1.7B model, for real SO-100 arms",
+            "sub": "SO-100/101 and WidowX · wrist camera · on our free A100",
             "status": "now",
-            "progress": 0.3349,
-            "status_note": "stage 2b has been training since 29 December, 04:11 UTC, and is healthy at step 500 of 109,000. It should end around midday UTC on 3 January",
+            "progress": 0.0348,
+            "status_note": "training since 29 December, 08:36 UTC, and at about step 3,900 of 112,000 at 12:45 UTC. The policy is learning, but the future-prediction part has not learned yet, and a fix is in review. It should end around 3 January",
             "detail": {
-              "title": "v2 recipe on the 1.7B model, 256 image tokens",
+              "title": "v2 on the 1.7B model, for real SO-100 arms",
               "when": "from 28 Dec",
               "from": "Qwen3-1.7B, with its own new stage 2a.",
-              "want": "To score the v2 recipe on the same test as v1, before the 4B main run.",
+              "want": "A model our friends can try on their real SO-100 arms, before the 4B main run.",
               "specs": [
                 [
                   "image tokens",
@@ -1001,18 +1028,30 @@
                 ],
                 [
                   "stage 2b",
-                  "109,000 steps on our free A100, about 128 hours"
+                  "112,000 steps on our free A100, about 3.8 seconds a step"
                 ],
                 [
                   "data",
-                  "Bridge only, 6.96M robot samples, as many as v1 saw"
+                  "about 60% SO-100/101 and 40% Bridge (WidowX)"
                 ],
                 [
-                  "test",
-                  "the same 288 SimplerEnv tries as v1"
+                  "cameras",
+                  "the main camera and the wrist camera"
+                ],
+                [
+                  "reasoning",
+                  "off"
+                ],
+                [
+                  "future prediction",
+                  "64 rows in the action expert predict how V-JEPA 2 features change, and the actions read them; no video loss"
+                ],
+                [
+                  "tests",
+                  "the SO-101 simulator, then real arms"
                 ]
               ],
-              "text": "While the 4B main run waits for its machine, we train the full v2 recipe on the 1.7B model with 256 image tokens (v1 used 64), on our free A100, for about as many robot samples as v1 saw. Then we score it on the same 288 SimplerEnv tries as v1."
+              "text": "While the 4B main run waits for its machine, we train a 1.7B version of v2 on our free A100. We first trained it on WidowX data only. On 29 December we changed course, so that friends can try it on their real SO-100 arms. The bar shows how far the new run is."
             },
             "steps": [
               {
@@ -1022,15 +1061,36 @@
                 "note": "done on 28 December, and the gate passed: 2,000 steps in 4.5 hours on a university GPU. It boxes 79.8% of objects well (69.5% with 64 image tokens, 83.6% for the 4B model). It answers 63.4% of VQAv2 questions right (58.7% with 64 tokens, 65.8% for the 4B model)"
               },
               {
-                "name": "Stage 2b: the full v2 recipe",
-                "status": "now",
-                "note": "training on our free A100 since 29 December, 04:11 UTC. It runs 109,000 steps in about 128 hours, until around midday UTC on 3 January. The robot data is Bridge only, with 6.96M robot samples, as many as v1 saw, so the comparison is fair. At step 500 all is healthy: about 4.0 seconds a step, and the losses fall (actions 1.31 to 0.35, reasoning 3.35 to 0.81, video 2.01 to 0.99, from step 25). The first full validation is at step 5,000, around 10:00 UTC on 29 December",
-                "progress": 0.0046
+                "name": "First stage 2b: WidowX only",
+                "status": "stopped",
+                "note": "we stopped it on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead"
               },
               {
-                "name": "Test on the same 288 tries as v1",
+                "name": "Stage 2b for SO-100 arms",
+                "status": "now",
+                "progress": 0.0348,
+                "note": "training on our free A100 since 29 December, 08:36 UTC. About 60% of the robot data is SO-100 and SO-101, and 40% is Bridge. The wrist camera is on and reasoning is off. It runs 112,000 steps at about 3.8 seconds each, until around 3 January. At 12:45 UTC on 29 December it was at about step 3,900. The policy is learning: its action loss fell from 0.29 to 0.21"
+              },
+              {
+                "name": "Predict the future with V-JEPA 2",
+                "status": "now",
+                "progress": 0,
+                "note": "not working yet. This new part of the same run replaces the video loss. 64 rows in the action expert predict how the features of V-JEPA 2, a video model from Meta, change over the next frames, and the actions read them. So far its error is about 1.000, the same as predicting nothing. A fix is in review"
+              },
+              {
+                "name": "Simulator test for the SO-101",
+                "status": "done",
+                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval\">test</a> is written: a simulated SO-101 arm in MuJoCo that picks and places objects. We have no score for this model yet"
+              },
+              {
+                "name": "Kit for real SO-100 and SO-101 arms",
+                "status": "done",
+                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit\">kit</a> is written. It connects the model to an arm through LeRobot, with speed limits and a slow start. It has not been tried on a real arm yet"
+              },
+              {
+                "name": "Test the finished model",
                 "status": "todo",
-                "note": "the four standard SimplerEnv WidowX tasks"
+                "note": "in the SO-101 simulator, then on our friends' real arms"
               }
             ]
           }
