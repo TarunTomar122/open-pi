@@ -16,8 +16,8 @@
     if (text != null) e.textContent = text;
     parent.appendChild(e); return e;
   }
-  function nice(v) {        // a round tick size for about four ticks up to v
-    var raw = v / 4, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  function nice(v, n) {     // a round tick size for at most n ticks up to v
+    var raw = v / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
     return [1, 2, 2.5, 5, 10].map(function (m) { return m * p; }).filter(function (s) { return s >= raw; })[0];
   }
   // One chart. col: which number of a row to draw. guess: also draw the "nothing changes" line at 1.
@@ -26,7 +26,7 @@
     var W = Math.max(240, box.clientWidth), H = W < 520 ? 260 : 300, m = { l: 36, r: 14, t: 26, b: 44 };
     var all = [], xs = [];
     d.attempts.forEach(function (a) { a.train.concat(a.val).forEach(function (r) { xs.push(r[0]); all.push(r[col]); }); });
-    var xt = nice(Math.max.apply(null, xs)), xMax = Math.ceil(Math.max.apply(null, xs) / xt) * xt;
+    var xt = nice(Math.max.apply(null, xs), W < 420 ? 3 : 4), xMax = Math.min(d.total_steps, Math.ceil(Math.max.apply(null, xs) / xt) * xt);
     var yMax = Math.max(1.2, Math.ceil(Math.max.apply(null, all) / 0.2) * 0.2); if (guess) yMax = 1.2;
     function X(v) { return m.l + (W - m.l - m.r) * v / xMax; }
     function Y(v) { return H - m.b - (H - m.t - m.b) * Math.min(v, yMax) / yMax; }
