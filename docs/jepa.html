@@ -7,7 +7,7 @@
 <meta name="description" content="We are training a small, open robot model to find out. See how it works, live charts, and what does not work yet.">
 <meta property="og:title" content="Does a robot act better if it first predicts what will change?">
 <meta property="og:description" content="We are training a small, open robot model to find out. See how it works, live charts, and what does not work yet.">
-<meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=2">
+<meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=3">
 <meta property="og:url" content="https://taruntomar122.github.io/open-pi/jepa.html">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
@@ -23,6 +23,10 @@
   .diagram img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
   .diagram figcaption { font-family: inherit; font-size: 17px; line-height: 1.5; color: #3a3a3a; margin-top: 16px; max-width: 780px; }
   .diagram .credit { display: block; font-size: 15px; color: #5f5a52; margin-top: 8px; }
+  .diagram.inside { margin-top: 24px; }
+  .diagram.inside > a { display: block; overflow-x: auto; border-radius: 12px; }
+  .diagram.inside img { aspect-ratio: 1600 / 2452; }
+  @media (max-width: 759px) { .diagram.inside img { width: 760px; max-width: none; } }
   .where { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 20px; }
   .where b { font-family: var(--display); font-weight: 400; font-size: 30px; line-height: 1.2; }
   .where span { font-size: 16px; color: #3a3a3a; }
@@ -56,10 +60,19 @@
   </header>
 
   <figure class="diagram">
-    <a href="assets/jepa/architecture.png?v=2" aria-label="Open the diagram at full size"><img src="assets/jepa/architecture-1600.png?v=2" srcset="assets/jepa/architecture-1600.webp?v=2 1600w, assets/jepa/architecture-3200.webp?v=2 3200w" sizes="(max-width: 928px) calc(100vw - 48px), 880px" width="1600" height="900" alt="Diagram. Top row: a camera picture and an instruction go into the model, which predicts what will change and then plans 8 moves. Bottom row, used only in training: V-JEPA 2 looks at the frames that really came next and gives the true change to compare with."></a>
+    <a href="assets/jepa/architecture.png?v=3" aria-label="Open the diagram at full size"><img src="assets/jepa/architecture-1600.png?v=3" srcset="assets/jepa/architecture-1600.webp?v=3 1600w, assets/jepa/architecture-3200.webp?v=3 3200w" sizes="(max-width: 928px) calc(100vw - 48px), 880px" width="1600" height="900" alt="Diagram. Top row: a camera picture and an instruction go into the model, which predicts what will change and then plans 8 moves. Bottom row, used only in training: V-JEPA 2 looks at the frames that really came next and gives the true change to compare with."></a>
     <figcaption><b>Top row:</b> the model sees a picture and an instruction. It predicts what will change in the next 1.6 seconds (blue grid), then uses that to plan its next 8 moves. <b>Bottom row, only in training:</b> V-JEPA 2, a video model from Meta, looks at what really happened next, so we can check the prediction.
       <span class="credit">The top blue grid is an illustration, not the model's output. Photos: <a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a>. Tap the diagram to enlarge it.</span></figcaption>
   </figure>
+
+  <section id="inside" class="part">
+    <h2>Inside the model</h2>
+    <p>The same model in full, for readers who know transformers. It follows one real moment from a robot demo, with its real words, arm position and moves. Dashed parts are used only in training.</p>
+    <figure class="diagram inside">
+      <a href="assets/jepa/technical.png?v=1" aria-label="Open the detailed diagram at full size"><img loading="lazy" src="assets/jepa/technical-1600.webp?v=1" srcset="assets/jepa/technical-1600.webp?v=1 1600w, assets/jepa/technical-3200.webp?v=1 3200w" sizes="(max-width: 928px) 880px, 880px" width="1600" height="2452" alt="Detailed diagram in six parts. 1: two past camera frames, the current frame, the instruction and the arm state become one row of tokens. 2: each of Qwen's 28 layers passes its keys and values, behind a stop-gradient, to the same layer of the action expert, which holds 8 noisy actions and 64 learned queries. The queries predict the future change after layer 21; the actions come out after layer 28. 3: the actions read the queries, but the queries never read the actions. 4: the 8 moves of the demo. 5: a frozen V-JEPA 2 turns the real later frames into the true change, which the loss compares with the prediction. 6: which part of the model each loss trains."></a>
+      <figcaption><span class="credit">The blue maps in part 5 are real V-JEPA 2 output for this clip, not the model's prediction. Not drawn: the wrist camera, the quality token, and a small value model that trains alongside. Photos and moves: <a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a>. Tap the diagram to enlarge it, or swipe it sideways on a phone.</span></figcaption>
+    </figure>
+  </section>
 
   <!-- Every number in the next two sections comes from jepa-metrics.json. Replace that file to refresh the page. -->
   <section id="now" class="part">
@@ -111,7 +124,7 @@
   <details class="tech">
     <summary>Technical details</summary>
     <ul class="dots">
-      <li><b>Model:</b> Qwen3-1.7B, a text-only language model, with a SigLIP 2 vision encoder and an action expert of about 0.45B parameters.</li>
+      <li><b>Model:</b> Qwen3-1.7B, a text-only language model, with a SigLIP 2 vision encoder and an action expert of about 0.64B parameters.</li>
       <li><b>Robot data:</b> about 60% SO-100 and SO-101 demos and 40% BridgeData V2 (a WidowX arm).</li>
       <li><b>Target:</b> a frozen V-JEPA 2 ViT-L encodes the current frame and the frames 0.8 and 1.6 seconds later. The model predicts the difference. V-JEPA 2 is not needed on the robot.</li>
       <li><b>Prediction score:</b> the fraction of variance unexplained (FVU), which is the squared error divided by the squared size of the change.</li>
@@ -132,6 +145,6 @@
   <footer><a href="index.html">About the open-π1 project →</a></footer>
 </div>
 </main>
-<script src="assets/js/jepa.js?v=2"></script>
+<script src="assets/js/jepa.js?v=3"></script>
 </body>
 </html>

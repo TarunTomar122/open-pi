@@ -70,7 +70,7 @@
   function draw(d) {
     var a = d.attempts[d.attempts.length - 1], t = a.train, l = t[t.length - 1], f = t[0];
     $("nodata").hidden = true; $("nowbox").hidden = $("charts").hidden = false; $("state").hidden = !l;
-    $("step").textContent = "Step " + num(d.step) + " of " + num(d.total_steps);
+    $("step").textContent = "Step " + num(d.step) + " of " + num(d.total_steps) + " (" + (100 * d.step / d.total_steps).toFixed(1) + "%)";
     $("when").textContent = "Last updated: " + day(d.updated_utc, true);
     $("bar").style.width = (100 * d.step / d.total_steps).toFixed(1) + "%";
     if (l) {
