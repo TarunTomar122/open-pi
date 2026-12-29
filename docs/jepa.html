@@ -23,6 +23,7 @@
   .diagram img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
   .diagram figcaption { font-family: inherit; font-size: 17px; line-height: 1.5; color: #3a3a3a; margin-top: 16px; max-width: 780px; }
   .diagram .credit { display: block; font-size: 15px; color: #5f5a52; margin-top: 8px; }
+  #inside > p { margin-top: 14px; }
   .diagram.inside { margin-top: 24px; }
   .diagram.inside > a { display: block; overflow-x: auto; border-radius: 12px; }
   .diagram.inside img { aspect-ratio: 1600 / 2510; }
@@ -59,17 +60,12 @@
     <p class="lede">We are training a small, open robot model to find out. It looks through a camera, reads an instruction such as “put the stuffed dog inside the pot”, and moves a robot arm.</p>
   </header>
 
-  <figure class="diagram">
-    <a href="assets/jepa/architecture.png?v=3" aria-label="Open the diagram at full size"><img src="assets/jepa/architecture-1600.png?v=3" srcset="assets/jepa/architecture-1600.webp?v=3 1600w, assets/jepa/architecture-3200.webp?v=3 3200w" sizes="(max-width: 928px) calc(100vw - 48px), 880px" width="1600" height="900" alt="Diagram. Top row: a camera picture and an instruction go into the model, which predicts what will change and then plans 8 moves. Bottom row, used only in training: V-JEPA 2 looks at the frames that really came next and gives the true change to compare with."></a>
-    <figcaption><b>Top row:</b> the model sees a picture and an instruction. It predicts what will change in the next 1.6 seconds (blue grid), then uses that to plan its next 8 moves. <b>Bottom row, only in training:</b> V-JEPA 2, a video model from Meta, looks at what really happened next, so we can check the prediction.
-      <span class="credit">The top blue grid is an illustration, not the model's output. Photos: <a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a>. Tap the diagram to enlarge it.</span></figcaption>
-  </figure>
-
   <section id="inside" class="part">
     <h2>Inside the model</h2>
-    <p>The same model in full, for readers who know transformers. It follows one real moment from a robot demo, with its real words, arm position and moves. Dashed parts are used only in training.</p>
+    <p>The model sees a picture and an instruction. It predicts what will change in the next 1.6 seconds, then uses that to plan its next 8 moves. In training, V-JEPA 2, a video model from Meta, looks at what really happened next, so we can check the prediction.</p>
+    <p>The diagram shows the model in full, for readers who know transformers. It follows one real moment from a robot demo, with its real words, arm position and moves. Dashed parts are used only in training.</p>
     <figure class="diagram inside">
-      <a href="assets/jepa/technical.png?v=2" aria-label="Open the detailed diagram at full size"><img loading="lazy" src="assets/jepa/technical-1600.webp?v=2" srcset="assets/jepa/technical-1600.webp?v=2 1600w, assets/jepa/technical-3200.webp?v=2 3200w" sizes="(max-width: 928px) 880px, 880px" width="1600" height="2510" alt="Detailed diagram in six parts. 1: two past camera frames, the current frame, the instruction and the arm state become one row of tokens. 2: each of Qwen's 28 layers passes its keys and values, behind a stop-gradient, to the same layer of the action expert, which holds 8 noisy actions and 64 learned queries. Each query starts from its own cell of the current picture, taken from Qwen's first layer. The queries predict the future change after layer 21; the actions come out after layer 28. 3: the actions read the queries, but the queries never read the actions. 4: the 8 moves of the demo. 5: a frozen V-JEPA 2 turns the real later frames into the true change, which the loss compares with the prediction. 6: which part of the model each loss trains."></a>
+      <a href="assets/jepa/technical.png?v=2" aria-label="Open the detailed diagram at full size"><img src="assets/jepa/technical-1600.webp?v=2" srcset="assets/jepa/technical-1600.webp?v=2 1600w, assets/jepa/technical-3200.webp?v=2 3200w" sizes="(max-width: 928px) 880px, 880px" width="1600" height="2510" alt="Detailed diagram in six parts. 1: two past camera frames, the current frame, the instruction and the arm state become one row of tokens. 2: each of Qwen's 28 layers passes its keys and values, behind a stop-gradient, to the same layer of the action expert, which holds 8 noisy actions and 64 learned queries. Each query starts from its own cell of the current picture, taken from Qwen's first layer. The queries predict the future change after layer 21; the actions come out after layer 28. 3: the actions read the queries, but the queries never read the actions. 4: the 8 moves of the demo. 5: a frozen V-JEPA 2 turns the real later frames into the true change, which the loss compares with the prediction. 6: which part of the model each loss trains."></a>
       <figcaption><span class="credit">The blue maps in part 5 are real V-JEPA 2 output for this clip, not the model's prediction. Not drawn: the wrist camera, the quality token, and a small value model that trains alongside. Photos and moves: <a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a>. Tap the diagram to enlarge it, or swipe it sideways on a phone.</span></figcaption>
     </figure>
   </section>
