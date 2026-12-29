@@ -519,7 +519,8 @@ def test_value_math():
 
 def test_value_loss_parts():
     """The value loss for the log by where its target comes from (the return, or the slow copy): the two parts and the
-    negatives' term add up to value_sum, each part is the same loss on its samples alone, and neither has a gradient or changes one."""
+    negatives' term add up to value_sum, each part is the same loss on its samples alone, and neither has a gradient or changes one: value_sum
+    and its gradients are, bit for bit, those of the loss written out without the parts, with and without the slow copy, the weights and the negatives."""
     import train as T
     b = dict(v_has=torch.tensor([True, True, True, False]), v_return=torch.tensor([-0.5, -0.4, -0.2, 0.0]), v_next=torch.tensor([1, -1, -1, -1]),
              v_reward=torch.full((4,), -0.016), v_fail_return=torch.full((4,), -1.0))
@@ -539,6 +540,30 @@ def test_value_loss_parts():
     assert all(neg[k] == o[k] for k in T.VALUE_PARTS) and float(neg["value_sum"].detach()) > float(o["value_sum"].detach())
     none = W.value_loss(b, vl, ql, None, w)                # as in validation, without the slow copy: every target is a return
     assert none["value_boot_n"] == 0 == none["value_boot_sum"] and abs(none["value_direct_sum"] - float(none["value_sum"].detach())) < 1e-5
+    def plain(vl, ql, ev, w, neg):                         # value_loss without its numbers for the log
+        has = b["v_has"].float() if w is None else b["v_has"].float() * w
+        tgt = W.two_hot(b["v_return"])
+        if ev is not None:
+            tgt[:1] = W.project(ev[1:2].softmax(-1), b["v_reward"][:1])
+        ce = lambda lg: -(tgt * lg.log_softmax(-1)).sum(-1)
+        out = ((ce(vl) + ce(ql)) * has).sum()
+        if neg is not None:
+            out = out + (-(W.two_hot(b["v_fail_return"][neg["idx"]]) * neg["q"].log_softmax(-1)).sum(-1) * has[neg["idx"]]).sum()
+        return out
+    compared = 0
+    for ev_ in (ev, None):
+        for w_ in (w, None):
+            for with_neg in (False, True):
+                got = []
+                for f in (lambda *x: W.value_loss(b, *x)["value_sum"], plain):
+                    leaves = [x.detach().clone().requires_grad_() for x in (vl, ql, qn[1:2])]
+                    loss = f(*leaves[:2], ev_, w_, dict(idx=torch.tensor([1]), q=leaves[2]) if with_neg else None)
+                    loss.backward()
+                    got.append([loss.detach(), *(x.grad for x in leaves)])
+                assert (got[0][3] is not None) == with_neg == (got[1][3] is not None)
+                assert all(torch.equal(x, y) for x, y in zip(*got) if x is not None) and all(float(x.abs().max()) > 0 for x in got[0] if x is not None), (w_, with_neg)
+                compared += 2 + with_neg
+    assert compared == 20
     flat = W.value_loss(b, torch.zeros(4, W.N_BINS), torch.zeros(4, W.N_BINS), ev)
     line = T.value_parts(flat)
     assert abs(line["value_direct"] - 2 * np.log(201)) < 1e-3 and abs(line["value_bootstrapped"] - 2 * np.log(201)) < 1e-3, line

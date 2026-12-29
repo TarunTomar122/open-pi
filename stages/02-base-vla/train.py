@@ -647,17 +647,29 @@ def bad_step_for_test(a, step) -> bool:
     return a.smoke and str(step + 1) in os.environ.get("OPI_TEST_BAD_STEPS", "").split(",")
 
 
-FULL_COLLECTION = 500      # steps
+FULL_COLLECTION, FIRST_COLLECTION = 500, 100      # steps: one every so many, and one so many after a start or a resume
 
 
 def settle_garbage():
     """Python's garbage collector no longer looks at what is there now: the data sources' 3.4 million objects, which stay for the whole run. A
     full collection went through them all, 2 s and more on one GPU's process at a step of its own while the others wait. What is new since is
-    still collected: the young objects as always, everything every FULL_COLLECTION steps, on all GPUs at the same step (0.25 s)."""
+    still collected: the young objects as always, everything every FULL_COLLECTION steps and once FIRST_COLLECTION steps after the start, on
+    all GPUs at the same step (0.25 s)."""
     gc.unfreeze()
     gc.collect()
     gc.freeze()
     gc.set_threshold(*gc.get_threshold()[:2], 1 << 30)      # no full collection by itself
+
+
+def host_ram_gb() -> float:
+    """This process's memory on the host now, in GB: with the parts of the mapped mix cache it has read, without its data workers. Where
+    there is no /proc (a Mac), the most it ever had."""
+    try:
+        with open("/proc/self/status") as f:
+            return next(int(x.split()[1]) for x in f if x.startswith("VmRSS:")) * 1024 / 1e9
+    except (OSError, StopIteration):
+        import resource
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024) / 1e9
 
 
 def take(it, n):
@@ -709,6 +721,59 @@ class NoContextText:
         if name == "src":            # not there yet while a worker unpickles it
             raise AttributeError(name)
         return getattr(self.src, name)
+
+
+class FieldLengths:
+    """A Prompter that notes when a reasoning field it turns into tokens is longer than v2.CAPS lets a sample write."""
+
+    def __init__(self, p):
+        import v2 as W
+        self.p, self.caps, self.over = p, W.CAPS, False
+
+    def ids(self, text):
+        got = self.p.ids(text)
+        if text.startswith("<") and len(got) > self.caps.get(text[1:text.find(">")], len(got)):
+            self.over = True
+        return got
+
+    def __getattr__(self, name):
+        if name == "p":            # not there yet while a worker unpickles it
+            raise AttributeError(name)
+        return getattr(self.p, name)
+
+
+class CountedSamples(torch.utils.data.Dataset):
+    """v2.V2Samples, the same samples from the same draws, and "reason_cut" on one that writes no reasoning because a field was
+    too long (v2.v2_example leaves the whole text out then). A sample whose draw is "no text" gives v2_example no field to
+    measure, and one that NoContextText emptied has none, so neither counts. A context field that is too long is cut and its sample
+    keeps its mode, so that does not count either. Here and not in v2.py for the same reason as NoContextText."""
+
+    def __init__(self, src, prompter, settings, seed=0):
+        import v2 as W
+        self.p = FieldLengths(prompter)
+        self.data = W.V2Samples(src, self.p, settings, seed=seed)
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, key):
+        self.p.over = False
+        ex = self.data[key]
+        if self.p.over and ex["reason_mode"] == "none":
+            ex["reason_cut"] = True
+        return ex
+
+
+CUTS = ("reason_cut", "reason_due")      # of a batch: the samples left without text by that rule, of all that were to write some
+
+
+def counted_collate(samples):
+    """v2.collate, and the two counts of CUTS as plain numbers, which the training loop takes out of the batch before the GPU sees it."""
+    import v2 as W
+    out = W.collate(samples)
+    cut = sum(bool(s.get("reason_cut")) for s in samples)
+    out.update(reason_cut=cut, reason_due=cut + int((out["reason_tgt"] >= 0).any(1).sum()))
+    return out
 
 
 # ---------- Validation ----------
@@ -2522,8 +2587,10 @@ def train(a, dist):
                 cost = W.DrawCosts(read, settings, a.seed, vla.n_image)
                 mine = RankBalance(sampler, a.batch, dist.rank, dist.world, cost)
                 print(check_balance(sampler, cost, a.batch, dist), flush=True)
-            return src, iter(DataLoader(W.V2Samples(read, prompter, settings, seed=a.seed), **per, **{"sampler" if per else "batch_sampler": mine},
-                                        collate_fn=W.collate, num_workers=workers, worker_init_fn=stay_through_a_stop,
+            data, join = ((CountedSamples(read, prompter, settings, a.seed), counted_collate) if settings.get("reasoning") else
+                          (W.V2Samples(read, prompter, settings, seed=a.seed), W.collate))
+            return src, iter(DataLoader(data, **per, **{"sampler" if per else "batch_sampler": mine},
+                                        collate_fn=join, num_workers=workers, worker_init_fn=stay_through_a_stop,
                                         pin_memory=device == "cuda",
                                         **({"persistent_workers": True, "prefetch_factor": 2} if workers > 0 else {})))
 
@@ -3030,12 +3097,11 @@ def train(a, dist):
 
     def on_the_way(bs, group=False):
         """The feed's part of a step's work: (the batches for the counts and the log, the same ones for the GPU)."""
-        lost = sum(b.pop("substituted", 0) for b in bs)
+        lost = {k: sum(b.pop(k, 0) for b in bs) for k in ("substituted", *CUTS)}
         if group:
             bs = regroup_by_length(bs, a.text_micro_batch, prompter.pad_id)
         gpu = [dict(b, **(V.host_parts(b, bool(a.sparse_last_lm)) if a.pack else {})) for b in bs]
-        if lost:
-            bs[0]["substituted"] = lost
+        bs[0].update({k: n for k, n in lost.items() if n})
         return bs, gpu
 
     encode_ahead = None
@@ -3069,6 +3135,7 @@ def train(a, dist):
         sums["n_plans"], plan = 0.0, plan_start(prompter)
     v2acc, by_source = {}, {}
     n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
+    cuts = [0, 0]                                    # CUTS since the last log line
     NBINS = 4
     vbins = np.zeros((2, NBINS))      # the video loss by action noise level: sums, token counts
     status = "done"
@@ -3078,6 +3145,7 @@ def train(a, dist):
               "or the final gate cannot compare", flush=True)
     dist.stepping = True
     settle_garbage()
+    began = step
     if resume:
         saved_at(step)      # an older checkpoint may have been put back by hand: the file still had the newer one's step
     try:
@@ -3127,6 +3195,7 @@ def train(a, dist):
                 if probe is not None:
                     probe.batch(rb)
                 replaced += sum(b.pop("substituted", 0) for b in rb)
+                cuts = [n + sum(b.pop(k, 0) for b in rb) for k, n in zip(CUTS, cuts)]
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_coded = count(rb, "n_codes", lambda t: t >= 0)      # the rows that have FAST codes at all
                 n_flow = count(rb, "action_mask", lambda t: t.float())
@@ -3374,8 +3443,8 @@ def train(a, dist):
                 agg["n"] += 1
             log_now = step % a.log_every == 0 or step == a.steps
             if log_now:
-                new = int(dist.sum([replaced])[0])
-                replaced, n_replaced = 0, n_replaced + new
+                new, n_cut, n_due = map(int, dist.sum([replaced, *cuts]))
+                replaced, n_replaced, cuts = 0, n_replaced + new, [0, 0]
                 if new:
                     print(f"WARNING {new} samples up to step {step} could not be read and were replaced ({n_replaced} since the "
                           "start; the lines above name them)", flush=True)
@@ -3425,6 +3494,8 @@ def train(a, dist):
                     # the written reasoning tokens and the full plans of this step's batch (all GPUs), and their means since the last line
                     extra.update(n_reason=int(n_reason), n_plans=int(n_plans), n_reason_mean=round(sums["reason_tok"] / agg["n"], 1),
                                  n_plans_mean=round(sums["n_plans"] / agg["n"], 2))
+                    if v2s.get("reasoning"):      # since the last line, all GPUs: samples left without text as a field was too long, of all that were to write
+                        extra.update(reason_trunc_drops=n_cut, reason_trunc_of=n_due)
                     if sums["reason_tok"]:
                         extra["reason_acc"] = round(sums["reason_ok"] / sums["reason_tok"], 4)
                     if sums["value_samples"]:
@@ -3460,6 +3531,7 @@ def train(a, dist):
                       f"{lrs['new']:.2e} | {extra['samples_per_s']:.1f} samples/s, {extra['step_s']:.2f} s a step, {extra['data_wait_s']:.2f} s of it waiting for data"
                       + (f" | FAST acc {extra['fast_acc']:.3f}, dropped {extra['fast_dropped']:.3f}" if "fast_acc" in extra else "")
                       + "".join(f" | {k.replace('_', ' ')} {extra[k]:.3f}" for k in ("value_direct", "value_bootstrapped") if k in extra)
+                      + (f" | reasoning too long, left out {n_cut} of {n_due}" if n_cut else "")
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
                          if "video_encode_s" in extra else "")
@@ -3478,8 +3550,13 @@ def train(a, dist):
                 validate(step)
                 t_log = time.time()
             listen()
-            if step % FULL_COLLECTION == 0:
+            if step % FULL_COLLECTION == 0 or step == began + FIRST_COLLECTION:
+                t_gc = time.time()
                 gc.collect()
+                ram, t_gc = dist.max([host_ram_gb(), time.time() - t_gc])
+                print(f"[host {step}] {ram:.2f} GB of host RAM after a full garbage collection of {t_gc:.2f} s (the highest of the GPUs' processes)",
+                      flush=True)
+                log.log(step, host_ram_gb=round(ram, 3), full_gc_s=round(t_gc, 3))
             due = time.time() - last_ckpt > a.ckpt_every_min * 60 or step == a.ckpt_at
             over = bool(a.max_hours and time.time() - t_start > a.max_hours * 3600)
             lost = [saver.failed()] if saver is not None else []

@@ -129,7 +129,7 @@ def recipe(*extra: str) -> list[str]:
     """The launch command's data and recipe flags (the README's launch checklist, step 7), random 4B weights."""
     return ["--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--micro-batch", "32", "--init", "none", "--data-root", Gt.ROOT,
             "--v2-data", "v2_frames:source", "--fast-dir", FAST, "--reasoning-parquet",
-            f"{Gt.ROOT}/derived/reason/label-off/reasoning.parquet", "--wrist", "1", "--val-every", "0", "--no-publish",
+            f"{Gt.ROOT}/derived/reason/label-off/reasoning.parquet", "--wrist", "1", "--allow-stitched-wrists", "--val-every", "0", "--no-publish",
             "--ckpt-every-min", "100000", *extra]
 
 

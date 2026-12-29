@@ -907,12 +907,136 @@ def test_launch_command():
                 assert (a.text_weight, a.text_every, a.flow_draws, a.tau_strata) == (0.4, 4, 4, 1), argv
                 assert (a.varlen_lm, a.two_backward, a.no_expert_checkpointing, a.pack) == (1, 1, True, 1), argv
                 assert (a.async_save, a.fuse_vision) == (1, 1) and a.ckpt_every_min == 60
+                assert (a.allow_stitched_wrists, a.hide_stitched_wrists, a.wrist) == (True, False, 1), argv
+                # the recipe's own values, which no flag of the launch says: checks B and C of 28 December left the last two as they were
+                assert (a.decay_to, a.eval_ema, a.reason_weight, a.turn_boost) == (0.02, 0.9998, 0.8, 1), argv
+                assert not {"--decay-to", "--eval-ema", "--reason-weight", "--turn-boost"} & set(argv), argv
                 assert T.auto_lm_skip(79.18, 36, bool(a.two_backward), bool(a.sort_buckets), a.no_expert_checkpointing, rows=a.micro_batch, encoder_gib=0.4 * a.video_encode_chunk) == 4      # as on the rehearsal's cards
         assert (a.steps, a.balance_ranks, a.log_every) == (200, 1, 5)
         with mock.patch.dict(os.environ, exports):                                    # --extra comes later, so it wins; one GPU has nobody to share with
             a = T.parse_args(L.train_cmd("drill", "none", 200, 8, 0.25, "--wan-prefetch 0 --lm-checkpoint-skip 0 --val-at-start 1 --async-save 1 --ckpt-every-min 3")[2:])
             assert (a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.async_save, a.ckpt_every_min) == (0, 0, 1, 1, 3)
         assert "--parallel-val" not in L.train_cmd("one", "none", 200, 1, 0.25)
+
+
+def _here(L, root=None):
+    """The launcher's paths on this machine: this Python, the checkout `root`, the made-up stores."""
+    import test_v2 as T2
+    root = Path(root or T2.V.REPO)
+    env = {**T2.ENV, **T2.NO_FILTERS, "OPI_V2_LABELS": "off", "OPI_DATA": str(T2.DATA),
+           "PYTHONPATH": os.pathsep.join(str(root / "stages" / d) for d in ("06-v2-data", "02-base-vla"))}
+    L.Gt.VENV, L.Gt.ROOT, L.REPO, L.Gt.view = sys.executable, str(T2.DATA), str(root), lambda: dict(env)
+    return env
+
+
+def test_mix_cache_name_kept():
+    """The launch's mix cache stays valid: the names of its two files are those that the code of before works out for its own launch command, on the
+    same stores, and --allow-stitched-wrists is no part of them, while the settings that are change them. "Before" is $OPI_MIX_REF, or the newest
+    of the two commits below that this repository has (the loader's code is the same in both). A change to the loader on purpose needs a new
+    cache and a new commit here."""
+    import test_v2 as T2
+    T2.smoke_data.make_v2_root(T2.DATA)
+    refs = [os.environ["OPI_MIX_REF"]] if os.environ.get("OPI_MIX_REF") else ["1755a4e", "b9c165c"]
+    with folder() as tmp, launcher() as (L, _):
+        for ref in refs:
+            tar = subprocess.run(["git", "archive", ref, "stages", "tools"], cwd=T2.V.REPO, capture_output=True)
+            if tar.returncode == 0:
+                break
+        else:
+            raise AssertionError(f"none of {refs} is in this repository: name a commit with the launch's loader in OPI_MIX_REF")
+        subprocess.run(["tar", "-x", "-C", str(tmp)], input=tar.stdout, check=True)
+        sys.path.insert(0, str(T2.smoke_data.V2_DATA))
+        import mix_cache as MC
+        code = lambda at: {str(p.relative_to(at)): p.read_bytes() for pat in MC.CODE for p in (at / "stages").glob(pat)}
+        assert code(tmp) == code(T2.V.REPO) and len(code(tmp)) > 50, "a file of mix_cache.CODE changed: the launch cache is not valid any more"
+        _here(L)
+        cmd = L.train_cmd(L.RUN_ID, "v2-train/s2a-qwen3-4b-1/final.pt", L.STEPS, L.GPUS, 22.5, "")
+        now = L.mix_names(cmd)
+        assert [re.fullmatch(r"(train|val)-[0-9a-f]{24}\.mix", n)[1] for n in now] == ["train", "val"], now
+        assert L.STITCHED in cmd and L.mix_names([w for w in cmd if w != L.STITCHED]) == now
+        assert "allow_stitched_wrists" not in MC.ARGS and "hide_stitched_wrists" in MC.ARGS
+        assert L.mix_names([*cmd, "--steps", "400", "--log-every", "5"]) == now                    # a drill reads the same files
+        for x in (["--seed", "1"], ["--hide-stitched-wrists"], ["--value-step", "0.4"]):
+            assert not set(L.mix_names([*cmd, *x])) & set(now), x
+        _here(L, tmp)                                                                                 # its train.py, its mix_cache.py, its command
+        was = L.mix_names([w for w in cmd if w != L.STITCHED])
+        assert was == now, (was, now)
+    return dict(names=now, before=ref)
+
+
+def test_mix_names():
+    """mix_names gives the very files that train.py makes and reads for the same command. The keeper starts nothing while they are missing, whatever
+    other caches lie there, and says which it expected and found; with them it goes on. After a change to a store the old ones are stale. A
+    command that train.py does not take, and one without the v2 loader; an attempt under way is not judged."""
+    import test_v2 as T2
+    T2._fresh("mix-names")
+    T2.smoke_data.make_root(T2.DATA)
+    T2.smoke_data.make_v2_root(T2.DATA)
+    with folder() as tmp, launcher() as (L, m):
+        env, cache = _here(L), tmp / "cache"
+        seen = []
+        flags = ["--steps", "1", "--val-every", "0", "--wrist", "1", L.STITCHED, "--data-root", str(T2.DATA)]
+        with mock.patch.object(T2.subprocess, "run", lambda cmd, **kw: seen.append((cmd, kw["env"])) or types.SimpleNamespace(returncode=0, stdout="")):
+            T2._v2_loader_run(flags, "mix-names", OPI_V2_MIX_CACHE=str(cache))                    # the command alone
+        cmd, env = seen[0][0], dict(seen[0][1])
+        L.Gt.view = lambda: {**{k: v for k, v in env.items() if k != "OPI_V2_MIX_CACHE"}, "PYTHONPATH": os.pathsep.join([str(T2.smoke_data.V2_DATA), str(HERE)])}
+        want = L.mix_names(cmd)
+        T2._v2_loader_run(flags, "mix-names", OPI_V2_MIX_CACHE=str(cache))
+        made = sorted(p.name for p in cache.glob("*.mix"))
+        assert sorted(want) == made and len(made) == 2, (want, made)
+        assert L.mix_names([*cmd, "--v2-data", "bridge"]) == []
+        try:
+            L.mix_names([*cmd, "--nonsense", "1"])
+            raise AssertionError("a flag that train.py does not know")
+        except ValueError as e:
+            assert "does not take the command" in str(e) and "--nonsense" in str(e), e
+        with mock.patch.object(L, "MIX_NAMES", "raise OSError('the volume is away')"):
+            try:
+                L.mix_names(cmd)
+                raise AssertionError("no names")
+            except RuntimeError as e:
+                assert "the volume is away" in str(e), e
+
+        # the keeper, with the launch's own command on the same stores
+        L.HOME, L.Pf.RUNS, L.Pf.LAUNCH_CACHE = str(tmp / "runs" / "v2-train"), str(tmp / "runs"), str(cache)
+        names = L.mix_names(L.train_cmd("r", "none", 5, 8, 23.0))
+        assert not set(names) & set(made)                                                            # another recipe: 4B, other flags
+        args, started = ("r", "none", 5, "H100!", 8, 23.0, "local", "", 60), []
+        keeper = L.app.functions["keeper"]
+
+        def keep(*a):
+            said = io.StringIO()
+            started.clear()
+            with contextlib.redirect_stdout(said), mock.patch.object(L.K, "respawn", lambda *x, **k: started.append(1) or dict(done=True, hand_over=False)):
+                return keeper(*a), said.getvalue()
+        r, said = keep(*args)                                                                         # the old check took these: a train-*.mix is there
+        assert not r["done"] and not started and L.table.get("r args") is None, r
+        for part in ("no mix cache for this launch", f"expected {names[0]}, {names[1]}", f"missing {names[0]}, {names[1]}", f"found {made[0]}, {made[1]}", "::cache"):
+            assert part in r["why"] and part in said, (part, r["why"], said)
+        assert L.table.get("r keeper#1")["done"]                                                     # the lock is free again
+        (cache / names[0]).write_text("")
+        r, _ = keep(*args)
+        assert not started and f"missing {names[1]}; found" in r["why"], r
+        (cache / names[1]).write_text("")
+        r, said = keep(*args)
+        assert r["done"] and started and "refused" not in said, (r, said)
+        info = T2.DATA / "datasets" / "v2" / "droid" / "meta" / "info.json"                          # the data changes: the same files are stale
+        was = info.stat()
+        try:
+            os.utime(info, (was.st_atime, was.st_mtime + 10))
+            r, _ = keep(*args)
+            assert not started and "no mix cache for this launch" in r["why"] and names[0] in r["why"].split("found ")[1], r
+            L.table.put("r call", "fc-9")                                                             # an attempt under way: it has its own copy
+            L.ended = lambda call: False
+            assert keep(*args)[0]["done"] and started
+            L.ended = lambda call: call == "fc-9"                                                     # it is over, so the next one would build the mix
+            assert not keep(*args)[0]["done"] and not started
+        finally:
+            os.utime(info, (was.st_atime, was.st_mtime))
+        assert keep(*args)[0]["done"] and started
+        r, said = keep(*args[:7], "--nonsense 1", 60)
+        assert not started and "does not take the command" in r["why"] and "refused: train.py does not take" in said, r
+    return dict(train=want[0], val=want[1])
 
 
 def _parsed(T, argv):
@@ -1089,7 +1213,7 @@ def test_keeper():
     takes only the arguments the run has, unless --change is there; halt and status do what they say."""
     with launcher() as (L, m), folder() as tmp:
         L.HOME, L.Pf.RUNS, L.Pf.LAUNCH_CACHE = str(tmp / "runs" / "v2-train"), str(tmp / "runs"), str(tmp / "cache")
-        ended = L.ended
+        ended, L.mix_names = L.ended, lambda cmd: ["train-1.mix", "val-1.mix"]                    # test_mix_names has the real one
         out, F = tmp / "runs" / "v2-train" / "r", L.app.functions
         args = ("r", "a/final.pt", 5, "H100!", 8, 23.0, "local", "", 60)
         keeper = F["keeper"]
@@ -1097,7 +1221,8 @@ def test_keeper():
             r = keeper(*args)
             assert not r["done"] and "no a/final.pt in opi-runs" in r["why"] and "no mix cache" in r["why"], r
         (tmp / "cache").mkdir()
-        (tmp / "cache" / "train-1.mix").write_text("")
+        for name in ("train-1.mix", "val-1.mix"):
+            (tmp / "cache" / name).write_text("")
         (tmp / "runs" / "a").mkdir(parents=True)
         (tmp / "runs" / "a" / "final.pt").write_text("")
         spawned, plan = [], []
@@ -1297,7 +1422,7 @@ def test_most_attempts():
         L.HOME, seen = str(tmp), []
         (tmp / "r").mkdir()
         L.Pf.LAUNCH_CACHE = str(tmp)
-        (tmp / "train-1.mix").write_text("")
+        L.mix_names = lambda cmd: []
         with quiet(), mock.patch.object(L.K, "respawn", lambda *a, most, **k: seen.append(most) or dict(hand_over=False)):
             for x in ((), (7,)):
                 L.app.functions["keeper"]("r", "none", 750_000, "H100", 8, 4.0, "local", "", *x)
@@ -1475,9 +1600,10 @@ def test_failure_after_the_last_step():
         assert not got["done"] and got["attempts"] == 1 and "steps=4, not 6" in got["why"] and results["fc-5"]["exit"] == 78, (got, results["fc-5"])
 
 
+# The tests that import test_v2 come last: it sets a loader option for the made-up stores, with which launch refuses to start.
 TESTS = [test_lock, test_lock_two_writers, test_lock_lost_answer, test_lock_stale, test_lock_same_call, test_lock_ended_call, test_signals_forwarded, test_run, test_saved,
          test_respawn, test_respawn_rollback, test_respawn_network, test_respawn_takes_over, test_dead_holder, test_copy_local, test_copy_pack, test_plant_times, test_read_packs, test_launcher_settings,
-         test_launch_command, test_extra_clashes, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_failure_after_the_last_step, test_launch_flags_stop_and_resume, test_whole_run]
+         test_launch_command, test_extra_clashes, test_attempt, test_keeper, test_most_attempts, test_shell_options, test_mix_cache_name_kept, test_mix_names, test_failure_after_the_last_step, test_launch_flags_stop_and_resume, test_whole_run]
 
 
 def main():

@@ -15,7 +15,8 @@ How it works:
   before its own 24 hours are over. It goes by final.pt and never by an exit code: a stop at --max-hours exits with 0 too. So that an error that
   comes back does not burn GPU hours for ever, three attempts in a row that bring the checkpoint to no higher step end it, and so do 60 in all (a
   run needs about 26; a shorter --max-hours allows more, and --max-attempts sets the number). It ends at once when train.py refuses the command. A
-  new launch counts from nothing again. While Modal cannot be reached, it asks again.
+  new launch counts from nothing again. While Modal cannot be reached, it asks again. Before its first attempt it works out the names of the two
+  mix caches that this very command will look for (mix_names), and starts nothing when one is not there: 8 GPUs would build it.
 - *An attempt* takes the run's lock (keep_running.Lock; one writer for <out>, and a dead one's lock falls after 45 seconds once Modal
   says that its call has ended, as after `modal app stop`, and after three minutes in any case), copies the
   stores to the local disk, and starts train.py with --max-hours 23, less what the copying took: it saves, commits and ends before Modal
@@ -41,6 +42,7 @@ import os
 import math
 import re
 import shutil
+import subprocess
 import sys
 import time
 import traceback
@@ -70,6 +72,9 @@ AHEAD = ("--wan-prefetch", "1")                  # only beside --device-prefetch
 KEEP_EXPERT = "--no-expert-checkpointing"        # only beside --two-backward 1: with one backward pass it does not fit beside kept LM layers on 80 GB
 # The image-text batches (--text-every cannot change once the run has begun) and the four noise draws of an action chunk, as decided on 28 December
 LEARN = ("--text-weight", "0.4", "--text-every", "4", "--flow-draws", "4", "--tau-strata", "1")
+# Decided on 28 December: four older two-arm stores (21.3% of the draws) keep the wrist pictures that hold both views (V2.md, section 5e). Without
+# this train.py refuses to start. It is no part of the mix cache's name (mix_cache.ARGS).
+STITCHED = "--allow-stitched-wrists"
 QUALITY_START = 750_001                          # train.py's own with --recipe v2: the quality token comes on at this step
 OURS = ("--steps", "--gpus", "--init", "--run-id", "--out", "--page-out", "--max-hours")      # train.py flags that the launcher sets and goes by
 DAY = 24 * 3600                                  # Modal's limit for one call
@@ -92,7 +97,7 @@ def train_cmd(run_id: str, init: str, steps: int, gpus: int, max_hours: float, e
     out, flags = f"{HOME}/{run_id}", given(extra)
     return [Gt.VENV, Gt.TRAIN, "--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--gpus", str(gpus), "--batch", "256", "--micro-batch", "32",
             "--steps", str(steps), "--run-id", run_id, "--init", init if init == "none" else f"{Pf.RUNS}/{init}", "--data-root", Gt.ROOT,
-            "--v2-data", "v2_frames:source", "--wrist", "1", "--fast-dir", Pf.FAST,
+            "--v2-data", "v2_frames:source", "--wrist", "1", STITCHED, "--fast-dir", Pf.FAST,
             "--reasoning-parquet", f"{Gt.ROOT}/derived/reason/label-off/reasoning.parquet",
             "--eval-ema-device", "model", "--val-every", "5000", "--ckpt-every-min", "60", "--keep-ckpts", "2", "--source-losses", "50",
             *LEARN, *FASTER, *(AHEAD if ahead(flags) else ()), *(("--parallel-val", "1") if gpus > 1 else ()),      # train.py refuses that one on a single GPU
@@ -194,13 +199,40 @@ def data_links(root: Path) -> list[Path]:
     return sorted(p for p in links if p.is_symlink())
 
 
-def problems(out: Path, init: str, cache: Path) -> list[str]:
-    """What would stop an attempt on its first minutes, found on the keeper's CPU."""
+# For the training's own Python, whose versions of numpy and pyarrow are part of the names. The arguments go through train.py's parser and the
+# rest is what mix_cache.cached does with them, so the names are those that the attempt will look for.
+MIX_NAMES = """
+import json, sys
+import train, mix_cache, v2_frames
+a = train.parse_args(sys.argv[1:])
+splits = ("train", "val") if a.v2_data == "v2_frames:source" else ()
+print("MIXES", json.dumps([mix_cache.fingerprint(s, a, v2_frames.store_root(a), [a.reasoning_parquet]) + ".mix" for s in splits]))
+"""
+
+
+def mix_names(cmd: list[str]) -> list[str]:
+    """The file names of the training and the validation mix cache that this train.py command reads in an attempt; none for a command without the
+    v2 loader. It looks at the stores' files but builds nothing."""
+    p = subprocess.run([Gt.VENV, "-c", MIX_NAMES, *cmd[2:]], cwd=REPO, env=Gt.view(), capture_output=True, text=True)
+    if p.returncode == 2:                          # the parser's own exit code
+        raise ValueError("train.py does not take the command: " + p.stderr.strip().splitlines()[-1])
+    got = [x for x in p.stdout.splitlines() if x.startswith("MIXES ")]
+    if p.returncode or not got:                    # an error, so that Modal starts the keeper again
+        raise RuntimeError(f"the names of the mix caches could not be worked out (exit {p.returncode}): {(p.stderr or p.stdout)[-1500:]}")
+    return json.loads(got[-1].split(" ", 1)[1])
+
+
+def problems(out: Path, init: str, cache: Path, mixes: list[str]) -> list[str]:
+    """What would stop an attempt on its first minutes, or let its GPUs wait, found on the keeper's CPU. mixes: the caches it needs (mix_names)."""
     bad = []
     if K.saved(out) < 0 and init != "none" and not (Path(Pf.RUNS) / init).is_file():
         bad.append(f"no checkpoint yet, and no {init} in opi-runs to start from (--init: a 4B stage 2a's final.pt)")
-    if not any(cache.glob("train-*.mix")):
-        bad.append(f"no mix cache in {cache}: v2_preflight.py::cache makes it on a CPU in 6 minutes, the GPUs would wait for it")
+    gone = [n for n in mixes if not (cache / n).is_file()]
+    if gone:
+        bad.append(f"no mix cache for this launch in {cache}: expected {', '.join(mixes)}; missing {', '.join(gone)}; found "
+                   f"{', '.join(sorted(p.name for p in cache.glob('*.mix'))) or 'none'}. The names hold the loader's code, its settings and the data's "
+                   "files, so one of those changed since the cache was made. v2_preflight.py::cache makes it on a CPU in about 25 minutes; here the "
+                   "GPUs would wait for it")
     return bad
 
 
@@ -350,8 +382,16 @@ def keeper(run_id: str, init: str, steps: int, gpu: str, gpus: int, max_hours: f
             return f(out, *x)
         return g
     try:
-        bad = [] if ask(fresh(K.finished, steps)) else ask(problems, out, init, Path(Pf.LAUNCH_CACHE))
+        bad, call = [], ask(table.get, key("call"))
+        if not ask(fresh(K.finished, steps)):
+            # with an attempt under way (this keeper took over from another) the caches were checked before it began
+            try:
+                mixes = [] if call and not ended(call) else mix_names(train_cmd(run_id, init, steps, gpus, max_hours, extra))
+                bad = ask(problems, out, init, Path(Pf.LAUNCH_CACHE), mixes)
+            except ValueError as x:
+                bad = [str(x)]
         if bad:
+            K.say("refused: " + "; ".join(bad))
             return dict(done=False, why="; ".join(bad))
         ask(table.put, key("args"), dict(zip(ARGS, args[1:])))      # launch wrote them; once a day here, so that Modal does not drop them
         f = (train_b200 if gpu.startswith("B200") else train_remote).with_options(gpu=f"{gpu}:{gpus}")

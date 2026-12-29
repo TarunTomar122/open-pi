@@ -53,6 +53,8 @@ Tests:
                  ones is that of --flow-draws 1 at every step; stopped and resumed, and taken up at a resume
   value clip     the value expert's own clip (--value-clip) over shards on 2 processes: the norms and
                  clipped gradients of the one-process clip_with_value, in split and joint modes
+  value parts    the value loss by where its target comes from (value_direct_*, value_boot_*): the sums over 2 processes are those of all
+                 rows on 1, for v2.value_loss itself and in the log of train.py
   launcher       the launcher waits 600 s for the save after a SIGTERM
   stop           a SIGTERM to the launcher, data workers running: the run saves, and a resume gives the same steps
   bf16           weights in bf16 with validation on, as on the GPUs
@@ -1308,6 +1310,68 @@ def test_value_clip():
     return r
 
 
+def value_rows(lo, hi):
+    """Rows lo to hi - 1 of a made-up step of 8 for v2.value_loss: (batch, V's, Q's and the slow copy's logits, weights, negatives). Rows 0, 2
+    and 4 have their partner next to them, so their target is the slow copy's; the others' is their return, and row 5 has no value data. Rows 1
+    and 6 bring a negative."""
+    import v2 as W
+    g = torch.Generator().manual_seed(0)
+    v, q, ev, qn = (torch.randn(8, W.N_BINS, generator=g) for _ in range(4))
+    nxt, neg = torch.tensor([1, -1, 3, -1, 5, -1, -1, -1]), [i for i in (1, 6) if lo <= i < hi]
+    b = dict(v_has=torch.tensor([1, 1, 1, 1, 1, 0, 1, 1], dtype=torch.bool), v_return=-torch.linspace(0.1, 0.8, 8), v_next=torch.where(nxt < 0, nxt, nxt - lo),
+             v_reward=torch.full((8,), -0.016), v_fail_return=torch.full((8,), -1.0))
+    return ({k: x[lo:hi] for k, x in b.items()}, v[lo:hi], q[lo:hi], ev[lo:hi], torch.tensor([0.5, 2.0, 1.0, 1.0, 1.5, 1.0, 0.25, 3.0])[lo:hi],
+            dict(idx=torch.tensor(neg) - lo, q=qn[neg]))
+
+
+def worker_value_parts():
+    """Run under torch.distributed.run with 2 processes (test_value_parts starts it)."""
+    import multigpu as MG
+    import train as T
+    import v2 as W
+    dist = MG.Dist().start("cpu", 3)
+    keys = ("value_sum", "value_n", *T.VALUE_PARTS)
+    def sums(lo, hi):
+        o = W.value_loss(*value_rows(lo, hi))
+        return [float(o[k]) for k in keys]
+    mine = sums(4 * dist.rank, 4 * dist.rank + 4)
+    got, every = dist.sum(mine), dist.gather(mine)
+    if dist.main:
+        print(json.dumps(dict(got=dict(zip(keys, got)), want=dict(zip(keys, sums(0, 8))), each=every)), flush=True)
+    dist.close()
+
+
+def test_value_parts():
+    """value_direct_sum, value_direct_n, value_boot_sum and value_boot_n, added up over 2 processes with other shares of each kind, are those of
+    all rows on 1, and so is the log's line. train.py on 1 and 2 processes logs the same three numbers at every step."""
+    import train as T
+    cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", "--nproc_per_node=2", str(Path(__file__)),
+           "--worker", "value_parts"]
+    p = subprocess.run(cmd, cwd=V.REPO, env=ENV, capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+    r = json.loads([line for line in p.stdout.splitlines() if line.startswith("{")][-1])
+    got, want = r["got"], r["want"]
+    for k in ("value_direct_n", "value_boot_n"):
+        assert got[k] == want[k] > 0, (k, r)
+    assert r["each"][0][2:] != r["each"][1][2:] and got["value_direct_n"] + got["value_boot_n"] == got["value_n"], r
+    for k in ("value_direct_sum", "value_boot_sum", "value_sum"):
+        assert abs(got[k] - want[k]) < 1e-4 * want[k] and want[k] > 0, (k, r)
+    a, b = T.value_parts(got), T.value_parts(want)
+    assert a.keys() == b.keys() == {"value_direct", "value_bootstrapped", "value_bootstrapped_share"}, (a, b)
+    assert all(abs(a[k] - b[k]) <= 2e-4 for k in a), (a, b)
+    ids = ("mg-parts-one", "mg-parts-two")
+    fresh(*ids)
+    base = ["--smoke", "--stage", "2b", "--recipe", "v2", "--lm", LM, "--steps", "3", "--quality-start", "2", "--val-every", "0", "--batch", "16"]
+    logged = []
+    for rid, more in zip(ids, ([], ["--gpus", "2"])):
+        run(base + ["--run-id", rid, *more])
+        logged.append([{k: x.get(k) for k in a} for x in map(json.loads, open(PAGE / "runs" / rid / "metrics.jsonl")) if "value_direct" in x])
+    one, two = logged
+    assert len(one) == len(two) == 3 and None not in one[0].values(), logged
+    assert all(abs(x[k] - y[k]) <= 2e-4 for x, y in zip(one, two) for k in a) and one[0] != one[2], logged          # and they move
+    return dict(sums=got, one=one, two=two)
+
+
 def balance_batches(steps, n=8):
     """Made-up steps of n micro-batches of 32: 3% of the real samples have failed (about the launch mix), some samples have no value data and
     some are wrong-instruction negatives (success False, but their own episode succeeded)."""
@@ -2018,7 +2082,7 @@ def test_overfit():
 
 
 TESTS = [test_rank_slice, test_rank_balance, test_sort_buckets, test_sorted_gradients, test_fused_adamw, test_prefetch, test_all_speed_flags, test_flow_draws,
-         test_stop_with_device_prefetch, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_outcome_balance, test_wrist_fsdp, test_lopsided_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
+         test_stop_with_device_prefetch, test_balanced_run, test_uniform_video, test_gradients, test_value_clip, test_value_parts, test_outcome_balance, test_wrist_fsdp, test_lopsided_fsdp, test_launcher_waits_for_the_save, test_stop_from_outside, test_bf16_validation,
          test_bad_gradient_and_older_checkpoints, test_run_and_resume, test_speed_paths, test_video_all,
          test_wrist_run, test_two_wrist_run, test_latent_fsdp, test_past_fsdp, test_c1_gradients, test_two_backward_run, test_parallel_val, test_val_at_start, test_background_save, test_async_save_run,
          test_overfit]
@@ -2037,7 +2101,7 @@ def main():
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         return {"gradients": worker_gradients, "value_clip": worker_value_clip, "balance": worker_balance, "wrist": worker_wrist,
                 "latent": worker_latent, "past": worker_past, "sorted": worker_sorted, "fused": worker_fused, "prefetch": worker_prefetch,
-                "lopsided": worker_lopsided}[args.worker]()
+                "lopsided": worker_lopsided, "value_parts": worker_value_parts}[args.worker]()
     smoke_data.make_root(DATA)
     tests = [t for t in TESTS if args.k is None or args.k in t.__name__]
     report, ok = {}, True

@@ -59,7 +59,8 @@ import vla as V  # noqa: E402
 
 DATA, LM = T2.DATA, T2.LM
 fixture, parametrize = pytest.fixture, pytest.mark.parametrize
-NEW = {"n_reason", "n_plans", "n_reason_mean", "n_plans_mean", "grad_norm_backbone_text", "grad_norm_backbone_notext"}
+NEW = {"n_reason", "n_plans", "n_reason_mean", "n_plans_mean", "grad_norm_backbone_text", "grad_norm_backbone_notext",
+       "reason_trunc_drops", "reason_trunc_of"}          # the last two came later (test_v2_polish.py)
 CLOCK = {"time", "step_s", "data_wait_s", "samples_per_s", "video_encode_s"}          # and every "..._seconds"
 SMALL = ["--steps", "6", "--val-every", "3", "--text-ratio", "0.25", "--batch", "8"]          # an image-text batch on step 4
 ONE = [*SMALL, "--stop-at", "1", "--freeze-steps", "0", "--val-every", "0", "--grad-diag-every", "0",
@@ -107,6 +108,11 @@ def runs(tmp_path_factory, head):
     return go
 
 
+def same_line(was, now):
+    """A log line of the code of before and one of this code: equal, except for the keys of NEW that the code of before had not yet."""
+    return without(was, CLOCK) == without(now, CLOCK | (NEW - was.keys()))
+
+
 def without(x, keys):
     """A log line without these keys and the clock's; its NaNs as text, which equals itself."""
     if isinstance(x, dict):
@@ -134,7 +140,7 @@ def test_defaults_change_nothing(runs):
     _, now, new = runs("now", *SMALL)
     assert was.keys() == now.keys() and len([s for s in now if "loss" in now[s]]) == 6
     for s in was:
-        assert without(was[s], CLOCK) == without(now[s], CLOCK | NEW), s
+        assert same_line(was[s], now[s]), s
         assert not NEW & was[s].keys() or os.environ.get("OPI_R2_REF") is None
     assert {"gen", "vgen", "torch_rng", "model", "opt"} <= old.keys()
     assert differs(old, new) == []
@@ -332,7 +338,7 @@ def test_resume_old_checkpoint(runs):
     out, rows, ck = runs("old-on", *SMALL, copy="old-half")
     _, rows0, ck0 = runs("old-old", *SMALL, copy="old-half", old=True)
     assert "resumed from step 3" in out and differs(ck, ck0) == [] and differs(ck["model"], runs("now", *SMALL)[2]["model"]) == []
-    assert all(without(rows0[s], CLOCK) == without(rows[s], CLOCK | NEW) for s in range(4, 7))
+    assert all(same_line(rows0[s], rows[s]) for s in range(4, 7))
 
 
 # ---------- the mix cache ----------
@@ -372,7 +378,7 @@ def test_mix_cache_file(runs, tmp_path):
         assert "): built in" not in out and out.count(" loaded in ") == 2
         assert sorted(f.name for f in (tmp_path / "c").glob("*.mix")) == files
         if not more:
-            assert differs(x, y) == [] and all(without(a[s], CLOCK) == without(b[s], CLOCK | NEW) for s in a)
+            assert differs(x, y) == [] and all(same_line(a[s], b[s]) for s in a)
 
 
 # ---------- M2: --resize ----------
