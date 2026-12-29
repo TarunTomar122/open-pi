@@ -1,4 +1,4 @@
-/* The pilot run page (run.html). Loaded after site.css and pi-look.css.
+/* The live run page (run.html). Loaded after site.css and pi-look.css.
    dataset.html also loads this file for the first block. */
 .runpage main .wrap, .runpage main .wide { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
 .runpage main p, .runpage .lede, .runpage dl.meta { max-width: 780px; }
@@ -43,7 +43,20 @@
 .btasks .dbar { flex: 0 0 100%; height: 8px; margin-top: 6px; border-radius: 4px; }
 .btasks .dbar i { border-radius: 0 4px 4px 0; }
 
-/* the V-JEPA 2 run: on run.html (what trains now) and jepa.html */
+/* the V-JEPA 2 run, at the top of run.html */
+.diagram { margin: 40px 0 0; }
+.diagram img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
+.diagram figcaption { font-family: inherit; font-size: 17px; line-height: 1.5; color: #3a3a3a; margin-top: 16px; max-width: 780px; }
+.diagram .credit { display: block; font-size: 15px; color: #5f5a52; margin-top: 8px; }
+#inside > p { margin-top: 14px; }
+.diagram.inside { margin-top: 24px; }
+.diagram.inside > a { display: block; overflow-x: auto; border-radius: 12px; }
+.diagram.inside img { aspect-ratio: 1600 / 2510; }
+@media (max-width: 759px) { .diagram.inside img { width: 760px; max-width: none; } }
+.live .tech { margin-top: 48px; border-top: 1px solid #dcd9cf; border-bottom: 1px solid #dcd9cf; padding: 16px 0; }
+.live .tech summary { cursor: pointer; font-family: var(--display); font-size: 25px; }
+.live .tech li { font-size: 16.5px; }
+.live .tech code { font-size: 14px; overflow-wrap: anywhere; }
 .where { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 20px; }
 .where b { font-family: var(--display); font-weight: 400; font-size: 30px; line-height: 1.2; }
 .where span { font-size: 16px; color: #3a3a3a; }
@@ -72,7 +85,6 @@
 .three img { display: block; width: 100%; height: auto; aspect-ratio: 1; border-radius: 12px; background: #e4e0d4; }
 .three b { display: block; font-family: var(--display); font-weight: 400; font-size: 25px; line-height: 1.25; margin-top: 14px; }
 .three span { display: block; font-size: 17px; line-height: 1.45; color: #3a3a3a; margin-top: 4px; }
-.more { margin-top: 26px; }
 @media (max-width: 760px) {
   .three { grid-template-columns: minmax(0, 1fr); gap: 22px; }
   .three li { display: grid; grid-template: auto 1fr / 112px minmax(0, 1fr); gap: 0 16px; align-items: start; }

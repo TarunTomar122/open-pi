@@ -5,15 +5,36 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1 · Live Run</title>
 <meta name="description" content="See the small, open robot model we are training now, our best result so far, and what comes next.">
+<meta property="og:title" content="Does a robot act better if it first predicts what will change?">
+<meta property="og:description" content="We are training a small, open robot model to find out. See how it works, live charts, and what comes next.">
+<meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=3">
+<meta property="og:url" content="https://taruntomar122.github.io/open-pi/run.html">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=7">
+<link rel="stylesheet" href="assets/css/run.css?v=8">
 </head>
 <body class="runpage live">
+<div class="page">
+<aside class="side">
+  <nav class="toc" aria-label="On this page"><ul>
+    <li><a href="#now">Training now</a></li>
+    <li class="s"><a href="#where">Where it is</a></li>
+    <li class="s"><a href="#charts">Is it learning?</a></li>
+    <li class="s"><a href="#inside">Inside the model</a></li>
+    <li class="s"><a href="#tech">Technical details</a></li>
+    <li><a href="#pilot">The pilot</a></li>
+    <li class="s"><a href="#progress">How it improved</a></li>
+    <li class="s"><a href="#lessons">What it taught us</a></li>
+    <li><a href="#next">What's next</a></li>
+  </ul></nav>
+</aside>
+
 <main>
 <div class="wrap">
   <nav class="top">
@@ -38,6 +59,7 @@
     </ol>
     <p class="fine">The pictures show one real demo from BridgeData V2: the change that really happened, and the path the arm really took, which we drew by hand. They are not the model's own output.</p>
 
+    <div id="where">
     <p id="nodata" class="fine">This part needs JavaScript. The numbers are also in <a href="jepa-metrics.json">jepa-metrics.json</a>.</p>
     <div id="nowbox" class="chartbox" hidden>
       <div class="where"><b id="step"></b><span id="when"></span></div>
@@ -46,7 +68,9 @@
     <ol class="miles" id="state" hidden>
       <li><b id="move-h"></b><span id="move"></span></li>
       <li><b id="pred-h"></b><span id="pred"></span></li>
+      <li><b>What we fixed</b><span>The prediction has 64 parts, one for each piece of the picture. They all started out almost identical, so every piece got the same guess. Now each part starts from what the model sees in its own piece. On 29 December, at step 6,244, we restarted only the prediction, and the rest carried on. About 300 steps later, it beat guessing that nothing changes on about 55% of frames.</span></li>
     </ol>
+    </div>
     <div id="charts" hidden>
       <div class="pair">
       <h3>Is it learning to move?</h3>
@@ -58,7 +82,42 @@
       </div>
       <div class="key"></div>
     </div>
-    <p class="more"><a href="jepa.html">See the full diagram and the details of this run →</a></p>
+  </section>
+
+  <section id="inside" class="part">
+    <h2>Inside the model</h2>
+    <p>In training, V-JEPA 2, a video model from Meta, looks at what really happened next, so we can check the prediction. The diagram shows the model in full, for readers who know transformers. It follows one real moment from a robot demo, with its real words, arm position and moves. Dashed parts are used only in training.</p>
+    <figure class="diagram inside">
+      <a href="assets/jepa/technical.png?v=2" aria-label="Open the detailed diagram at full size"><img src="assets/jepa/technical-1600.webp?v=2" srcset="assets/jepa/technical-1600.webp?v=2 1600w, assets/jepa/technical-3200.webp?v=2 3200w" sizes="(max-width: 928px) 880px, 880px" width="1600" height="2510" alt="Detailed diagram in six parts. 1: two past camera frames, the current frame, the instruction and the arm state become one row of tokens. 2: each of Qwen's 28 layers passes its keys and values, behind a stop-gradient, to the same layer of the action expert, which holds 8 noisy actions and 64 learned queries. Each query starts from its own cell of the current picture, taken from Qwen's first layer. The queries predict the future change after layer 21; the actions come out after layer 28. 3: the actions read the queries, but the queries never read the actions. 4: the 8 moves of the demo. 5: a frozen V-JEPA 2 turns the real later frames into the true change, which the loss compares with the prediction. 6: which part of the model each loss trains."></a>
+      <figcaption><span class="credit">The blue maps in part 5 are real V-JEPA 2 output for this clip, not the model's prediction. Not drawn: the wrist camera, the quality token, and a small value model that trains alongside. Photos and moves: <a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a>. Tap the diagram to enlarge it, or swipe it sideways on a phone.</span></figcaption>
+    </figure>
+    <details class="tech" id="tech">
+      <summary>Technical details</summary>
+      <ul class="dots">
+        <li><b>Model:</b> Qwen3-1.7B, a text-only language model, with a SigLIP 2 vision encoder and an action expert of about 0.64B parameters.</li>
+        <li><b>Robot data:</b> about 60% SO-100 and SO-101 demos and 40% BridgeData V2 (a WidowX arm).</li>
+        <li><b>Target:</b> a frozen V-JEPA 2 ViT-L encodes the current frame and the frames 0.8 and 1.6 seconds later. The model predicts the difference. V-JEPA 2 is not needed on the robot.</li>
+        <li><b>Prediction score:</b> the fraction of variance unexplained (FVU), which is the squared error divided by the squared size of the change.</li>
+        <li><b>Action error:</b> the flow matching loss.</li>
+        <li><b>Lines and dots:</b> each point on a line is the average of 100 training steps. The dots use validation demos, which we keep out of training.</li>
+      </ul>
+      <p style="margin-top:18px">The main settings:</p>
+      <ul class="dots">
+        <li><code>--jepa-future 1</code>: predict the change that V-JEPA 2 sees.</li>
+        <li><code>--jepa-look 1</code>: start each future token from what the model sees in its own part of the current camera picture. We added this at step 6,244 (code <code>731a415</code>).</li>
+        <li><code>--jepa-tokens 64</code>: use 64 future tokens, an 8 × 8 grid over the picture.</li>
+        <li><code>--jepa-weight 0.1</code>: the prediction loss counts a tenth as much as its raw value in the total loss.</li>
+        <li><code>--no-video</code>: leave out the pilot's video prediction.</li>
+        <li><code>--wrist 1</code>: also use the wrist camera.</li>
+        <li><code>--reasoning 0</code>: do not write out thoughts before moving.</li>
+      </ul>
+      <p style="margin-top:18px">One version of the pilot also learned to predict video, and it made no difference we could tell from luck. This is how often each version finished its task in a simulator, after 20,000 steps, over 96 tries each:</p>
+      <div class="chartbox"><div class="nums"><table>
+        <thead><tr><th scope="col">How the robot moves</th><th scope="col" class="n">No video</th><th scope="col" class="n">With video</th></tr></thead>
+        <tbody><tr><td>Follows its newest plan</td><td class="n">34%</td><td class="n">31%</td></tr><tr><td>Blends its last few plans</td><td class="n">32%</td><td class="n">38%</td></tr></tbody>
+      </table></div></div>
+      <p style="margin-top:18px">We think the prediction did not help because the part that plans the moves could not read it. This is our guess, not something we have proven, and the new run tests it.</p>
+    </details>
   </section>
 
   <section id="pilot" class="part">
@@ -111,7 +170,20 @@
   <footer><a href="https://github.com/TarunTomar122/open-pi">Full logs, tests and code on GitHub →</a></footer>
 </div>
 </main>
+</div>
 
+<script>
+  (function () {      // mark the label of the part on screen, as on index.html
+    var links = [].slice.call(document.querySelectorAll("nav.toc a"));
+    function on() {
+      var cur = links[0], end = innerHeight + scrollY >= document.documentElement.scrollHeight - 4;
+      links.forEach(function (a) { var t = document.querySelector(a.getAttribute("href")); if (t && t.offsetParent && t.getBoundingClientRect().top <= 60) cur = a; });
+      if (end) cur = links[links.length - 1];
+      links.forEach(function (a) { a.classList.toggle("on", a === cur); });
+    }
+    addEventListener("scroll", on, { passive: true }); new ResizeObserver(on).observe(document.body); on();
+  })();
+</script>
 <script src="assets/js/jepa.js?v=6"></script>
 <script src="assets/js/run.js?v=13"></script>
 </body>
