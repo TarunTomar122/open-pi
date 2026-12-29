@@ -630,6 +630,8 @@ class Policy:
         self.latent, self.latent_stats = False, None
         route = self.vla.video is not None and self.vla.video.action_latent
         self.vla.skip_clean_latent = route and mode == "skip"
+        if self.vla.jepa is not None:        # its rows run beside the actions, as in training: no V-JEPA 2 and no Wan encoder here
+            self.info["v2"]["jepa_future"] = self.vla.jepa.tokens
         self.info["v2"]["clean_latent"] = "none" if not route else ("skipped" if mode == "skip" else "read")
         if not self.vla.clean_route():
             return

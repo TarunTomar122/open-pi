@@ -183,11 +183,13 @@ import fast_tokens as FT  # noqa: E402
 import gate as G  # noqa: E402
 import fast_codes as FC  # noqa: E402
 import multigpu as MG  # noqa: E402
-from batches import (DeviceFeed, ImageAug, Numbered, RankBalance, RankSlice, ResumableWeighted, RobotSamples, Share, SortBuckets, TextSamples, collate,  # noqa: E402
+from batches import (DeviceFeed, Numbered, RankBalance, RankSlice, ResumableWeighted, RobotSamples, Share, SortBuckets, TextSamples, collate,  # noqa: E402
                      make_prompter, regroup_by_length, require_text_table, robot_example, to_device)
 from common import Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights, pool_sets  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
+import jepa_future as JF  # noqa: E402
+import so100_aug as SA  # noqa: E402
 
 sys.path.insert(0, str(V.REPO / "tools"))
 from run_logger import RunLogger  # noqa: E402
@@ -354,7 +356,7 @@ def groups_of(vla):
     """Optimiser groups. The word table is in none of them; the 4B's markers' own rows (a fresh start) are in "new"."""
     parts = vla.parts()
     new = (parts["projector"] + parts.get("markers", []) + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
-           + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []))
+           + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []) + parts.get("jepa", []))
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
 
 
@@ -374,7 +376,7 @@ def decay_ids(vla):
 # The second clip's parameters (--clip-mode split): the action expert, the video parts and (run v2)
 # the value expert, which reads the LM behind a stop-gradient as the action expert does. v2's quality
 # input feeds the LM's input like the state token, so it stays with the backbone.
-EXPERT_PARTS = ("expert", "video", "value")
+EXPERT_PARTS = ("expert", "video", "value", "jepa")
 
 
 def expert_ids(vla):
@@ -1289,6 +1291,9 @@ def parse_args(argv=None):
     wg.add_argument("--drop-context-text", type=int, default=0, choices=[0, 1],
                     help="1: a training sample between two reasoning labels, which writes nothing, trains without the older label's text "
                          "(NoContextText), as the robot acts with reasoning off; 0 (default): it reads that text")
+    wg.add_argument("--so100-state-jitter", type=float, default=0.0,
+                    help="move and stretch the arm joints of an SO-100/101 training sample's state by so many times the spread between public arms "
+                         "(so100_aug.py; 1 is the measured size); the targets stay exact. 0 (default): as recorded")
     wg.add_argument("--reason-split", type=float, nargs=3, default=None, metavar=("FULL", "SUBTASK", "NONE"),
                     help="how a labelled robot sample trains: shares with the full text, the subtask only and no text (default 0.5 0.25 0.25; 0.65 0.30 0.05 with --recipe v2 at stage 2b)")
     wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
@@ -1398,6 +1403,7 @@ def parse_args(argv=None):
     ug.add_argument("--hide-stitched-wrists", action="store_true",
                     help="with --wrist 1: train those stores without a wrist view until they have their wrist pairs, instead of on the "
                          "stretched halves of that picture (or OPI_V2_HIDE_STITCHED_WRISTS=1; load_options.py). Rows with a pair keep both views")
+    JF.add_arguments(ap)
     pg = ap.add_argument_group("practice in the simulator (stage 5; stage5.py, V2.md section 5m)")
     pg.add_argument("--init-weights", default=None,
                     help="2b: start a new run (step 0, a fresh optimiser) from every weight of this stage-2b final.pt, weights/step<N>.pt or "
@@ -1568,9 +1574,10 @@ def parse_args(argv=None):
         a.quality_start = 1000
     if a.recipe == "v2" and a.stage == "2b" and not a.no_video:
         a.video = True
+    JF.settle_arguments(a, ap.error)
     # The clean current-frame latent as an input of the actions (V2.md, section 5g): it needs the video
     # parts' clean tokens, and a latent for every robot, as the policy server gives it one.
-    coupled = bool(a.video and a.video_all) and a.v2_data != "bridge"
+    coupled = bool((a.video or a.jepa_future) and a.video_all) and a.v2_data != "bridge"
     if a.no_video_data and not (a.video and a.init_weights):
         ap.error("--no-video-data needs --video and --init-weights")
     if a.video_augment and not coupled and not a.no_video_data:
@@ -1590,6 +1597,7 @@ def parse_args(argv=None):
     for k in ("video_clean_actions", "video_blind_text"):
         if getattr(a, k) is None:
             setattr(a, k, 0.5 if a.action_latent else 0.0)
+    SA.settle_arguments(a, ap.error)
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
         ap.error("the v2 flags belong to stage 2b")
     if a.pack is None:
@@ -1623,7 +1631,7 @@ def parse_args(argv=None):
     # Crop and colour jitter on the robot training frames: 2b only, and not in the overfitting check.
     a.image_aug = a.stage == "2b" and not a.no_image_aug and not a.overfit
     a.text_micro_batch = a.text_micro_batch or a.micro_batch
-    a.run_id = a.run_id or (f"s{a.stage}{'-v2' if a.recipe == 'v2' else ''}{'-video' if a.video else ''}-{a.lm}-"
+    a.run_id = a.run_id or (f"s{a.stage}{'-v2' if a.recipe == 'v2' else ''}{'-video' if a.video else '-jepa' if a.jepa_future else ''}-{a.lm}-"
                             f"{'smoke' if a.smoke else 'test'}")
     a.world = MG.world_size(a.gpus)
     if a.overfit:      # on several GPUs each takes its share of the fixed examples
@@ -1688,7 +1696,7 @@ def build_model(a, device):
                 f"the pretrained {LM_NAMES[a.lm]} and SigLIP 2; a new projector")
         return V.build(a.lm, "2a", weights=stage_weights, tiny=a.tiny, seed=a.seed, projector=a.projector), what
     vla = V.build(a.lm, "2b", weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a), v2=v2_settings(a),
-                  projector=a.projector, expert=V.expert_settings(a))
+                  projector=a.projector, expert=V.expert_settings(a), jepa=V.jepa_settings(a))
     if a.video_debug_from:
         ck = torch.load(a.video_debug_from, map_location="cpu", weights_only=False, mmap=True)
         if ck["args"]["lm"] != a.lm or ck["args"]["tiny"] != a.tiny or ck["args"]["stage"] != "2b":
@@ -1755,6 +1763,8 @@ def main(argv=None):
         a = parse_args(argv)
     if a.fetch:
         V.fetch(a.lm)
+        if a.jepa_future:
+            JF.fetch(a.jepa_model)
         FT.fast_class()
         print(f"fetched the pinned files for {a.lm}", flush=True)
         return
@@ -2125,6 +2135,12 @@ def practice_frames(a, norm, chunk_len, future, was_args):
 
 def check_resume_args(a, was_args):
     check_practice_args(a, was_args)
+    fixed, free = JF.check_resume(a, was_args)
+    if fixed:
+        sys.exit(f"the checkpoint was made with {'; '.join(fixed)}; use a new --run-id")
+    free += SA.check_resume(a, was_args)
+    if free:
+        refuse_change(a, "; ".join(free))
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
@@ -2252,11 +2268,11 @@ def train(a, dist):
         starts_from = dist.broadcast(starts_from)
         vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
                       v2=v2_settings(a) if a.stage == "2b" else None, projector=a.projector, empty=True,
-                      expert=V.expert_settings(a))
+                      expert=V.expert_settings(a), jepa=V.jepa_settings(a))
     elif resume:
         vla = V.build(a.lm, a.stage, weights="random", tiny=a.tiny, seed=a.seed, video=video_settings(a),
                       v2=v2_settings(a) if a.stage == "2b" else None, projector=a.projector,
-                      expert=V.expert_settings(a))
+                      expert=V.expert_settings(a), jepa=V.jepa_settings(a))
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
@@ -2339,6 +2355,10 @@ def train(a, dist):
                                paths=paths, dtype=a.video_encoder_dtype, chunk=a.video_encode_chunk,
                                fuse=bool(a.fuse_encoder))
         vla.latent_encoder = venc      # validation's action passes need the clean latent too (v2.clean_ready)
+    jenc = None
+    if a.jepa_future:              # outside the model as well
+        jenc = JF.JepaEncoder(a.jepa_model, a.jepa_tokens, device, tiny=a.tiny)
+        vla.expert.checkpoint = not a.no_expert_checkpointing      # as with the video part
     step, ema_state, was_args = 0, None, None
     if resume and dist.on:
         meta, ck, first = MG.load(shard_dir, dist)
@@ -2487,7 +2507,7 @@ def train(a, dist):
     fixed_loaders = {}
     if v2t is not None:       # run v2: the robot samples come from the v2 source (V2.md)
         import v2 as W
-        aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
+        aug = SA.make_aug(a.seed, a.crop_scale, a.crop_ratio) if a.image_aug else None
         tf_ = BridgeFrames("train", root=a.data_root, state_clip=a.state_clip, action_clip=a.action_clip, action_scale=a.action_scale)
         train_codes = FC.load_checked(codes_dir, tf_, fast, "train", seed=a.seed) if codes_dir and a.v2_data == "bridge" else None
         # The ViT head's instruction (--vit-head-text): every sample gets the cached SigLIP 2 text embedding
@@ -2499,10 +2519,14 @@ def train(a, dist):
         if a.no_video_data:
             import stage5 as S5
             lat = S5.NoLatents()
+        if a.jepa_future:             # no latent cache: the loader brings the future frames themselves
+            lat = JF.FrameTargets()
         src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, lat, text=text_table)
         vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, lat, text=text_table)
         if a.no_video_data:
             src, vsrc = (S5.NowOnly(s_, a.action_latent, a.video_augment) for s_ in (src, vsrc))
+        if a.jepa_future:
+            src, vsrc = JF.as_frames(src), JF.as_frames(vsrc)
         if a.vit_head_text:
             print(vit_text_report(src, vsrc, smoke=a.smoke) + f"; text dropout {a.vit_text_dropout:g} in training", flush=True)
         if hasattr(src, "quality_problems"):
@@ -2573,6 +2597,7 @@ def train(a, dist):
                           "run is private (sim_data)", flush=True)
             mine = RankSlice(sampler, a.batch, dist.rank, dist.world)
             read = NoContextText(src) if a.drop_context_text else src          # what the samples and their costs are read from
+            read = SA.StateJitter(read, a.so100_state_jitter, a.seed, a.state_clip) if a.so100_state_jitter else read
             per = dict(batch_size=a.micro_batch, drop_last=True)
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
                 mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(read, settings, a.seed, vla.n_image), src.partner,
@@ -2627,7 +2652,7 @@ def train(a, dist):
             val_idx, fixed_idx = dist.broadcast((val_idx, fixed_idx))
         fixed_loaders = {k: val_batches(v.tolist()) for k, v in fixed_idx.items() if len(v)}
         val_loader = val_batches(val_idx)
-        if with_video:      # the video checks per source (v2.source_checks)
+        if with_video or a.jepa_future:      # the video checks per source (v2.source_checks), or those of the predicted future
             v2_source_loader = DataLoader(W.V2Samples(vsrc, prompter, v2s, train=False), collate_fn=W.collate, num_workers=workers,
                                           batch_sampler=share.mine(W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4)),
                                           worker_init_fn=stay_through_a_stop)
@@ -2688,7 +2713,7 @@ def train(a, dist):
         if a.overfit and a.video:     # the overfitting check with video: fixed frames of cached episodes
             have = np.flatnonzero(np.isin(train_frames.ep, cache.episodes("train")))
             pool = have[np.array(fixed_subset(len(have), a.overfit, a.seed))]
-        aug = ImageAug(seed=a.seed, scale=a.crop_scale, ratio=a.crop_ratio) if a.image_aug else None
+        aug = SA.make_aug(a.seed, a.crop_scale, a.crop_ratio) if a.image_aug else None
         text_table = require_text_table(train_frames, a.smoke) if a.vit_head_text else None
         if a.vit_head_text:
             require_text_table(val_frames, a.smoke)
@@ -2790,6 +2815,8 @@ def train(a, dist):
                 losses.append({"key": "selfflow", "label": "Self-flow, 1 - cosine (action expert)"})
             title = f"Stage 2b with video: {lm_name} learns to act and to predict the next 2 seconds"
             highlight = highlight + ["video"]
+        if a.jepa_future:
+            losses.append({"key": "jepa", "label": "What changes in the next 2 frames, as V-JEPA 2 sees it (1: no better than a copy of now)"})
         vit = (f" A small head on the vision encoder also predicts the action chunk (an l1 loss at weight "
                f"{a.vit_action_loss_weight:g}), as in π1, so the vision encoder learns from actions directly."
                if a.vit_action_loss_weight > 0 else "")
@@ -2929,7 +2956,7 @@ def train(a, dist):
             import v2 as W
             spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
-                             view_raws=v2_view_raws, source_loader=v2_source_loader, one_lm_pass=bool(a.pack), share=share,
+                             view_raws=v2_view_raws, source_loader=None if a.jepa_future else v2_source_loader, one_lm_pass=bool(a.pack), share=share,
                              turns=getattr(vsrc, "chunk_turns", None))
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
@@ -2941,6 +2968,12 @@ def train(a, dist):
                 print(f"[val {at}] v2 {name}: " + " | ".join(f"{k} {v}" for k, v in ps.items() if v is not None), flush=True)
             for line in W.value_lines(res):
                 print(f"[val {at}] {line}", flush=True)
+            if jenc is not None:
+                detail["jepa"] = JF.validate(vla, v2_source_loader, jenc, device, amp, share, steps=a.sample_steps)
+                if "jepa_fvu" in detail["jepa"]:
+                    row["val"]["jepa"] = detail["jepa"]["jepa_fvu"]
+                for name, ps in [("all", {k: v for k, v in detail["jepa"].items() if k != "per_source"}), *detail["jepa"].get("per_source", {}).items()]:
+                    print(f"[val {at}] predicted future, {name}: " + " | ".join(f"{k} {v}" for k, v in ps.items()), flush=True)
             if fixed_loaders and (at == a.steps or not a.val_every or (at % a.val_every == 0 and at // a.val_every % a.val_fixed_every == 0)):
                 import fixed_val as FV
                 t2 = time.time()
@@ -3082,6 +3115,11 @@ def train(a, dist):
               f"{'yes' if a.action_latent else 'no'}, expert recomputed {'yes' if vla.expert.checkpoint else 'no'}",
               flush=True)
 
+    if jenc is not None:
+        print(f"future: {a.jepa_tokens} rows in the action expert predict the change of {JF.N_FUTURE} frames after its layer {vla.jepa.layer} of {len(vla.expert.layers)}, against {jenc.describe()}, "
+              f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_action_warm_steps}; no Wan encoder, "
+              f"expert recomputed {'yes' if vla.expert.checkpoint else 'no'}", flush=True)
+
     import step_profile as SP
     prof = SP.Off()
     if a.profile_from > 0:
@@ -3133,6 +3171,8 @@ def train(a, dist):
         sums.update({k: 0.0 for k in ("reason", "value", "reason_tok", "reason_ok", "adv", "adv_sq", "value_samples", "q",
                                       "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped", *VALUE_PARTS)})
         sums["n_plans"], plan = 0.0, plan_start(prompter)
+    if jenc is not None:
+        sums.update({k: 0.0 for k in ("jepa", "n_jepa_steps", *JF.KEYS)})
     v2acc, by_source = {}, {}
     n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
     cuts = [0, 0]                                    # CUTS since the last log line
@@ -3219,6 +3259,8 @@ def train(a, dist):
                     v2t.balance_step(rb)      # the outcome weights: mean 1 over the whole step, on every GPU
                     if a.sort_buckets:
                         rb = [v2t.ready(b) for b in rb]
+                if jenc is not None:
+                    n_jepa, jacc = dist.sum([JF.count(rb)])[0], dict.fromkeys(JF.KEYS, 0.0)
                 for k_b, b in enumerate(rb):
                     n_fast_dropped = int(b["fast_dropped"].sum())
                     back = {}
@@ -3239,6 +3281,8 @@ def train(a, dist):
                         venc.count(b.pop("encoder_work"))
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
+                    if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
+                        b = dict(JF.with_targets(b, jenc), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed))
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
                     with amp:
@@ -3259,6 +3303,8 @@ def train(a, dist):
                         if "video_sum" in o:
                             vterm = o["video_sum"] + (a.self_flow_weight * o["selfflow_sum"] if "selfflow_sum" in o else 0)
                             loss = loss + a.video_weight * vterm / max(n_vid, 1)
+                        if "jepa_sum" in o:
+                            loss = loss + a.jepa_weight * o["jepa_sum"] / max(n_jepa, 1)
                     with prof.span("backward, rest"):
                         loss.backward()
                     o.update({f"rows_{k}": v for k, v in b.get("rows", {}).items()})
@@ -3275,6 +3321,8 @@ def train(a, dist):
                         sf_sum += o.get("selfflow_sum", 0.0)
                         vbins[0] += o["video_bin_sum"]
                         vbins[1] += o["video_bin_n"]
+                    if jenc is not None:
+                        jacc = {k: v + o[k] for k, v in jacc.items()}
                     f_sum += o["fast_sum"]
                     fl_sum += o["flow_sum"]
                     v_sum += o["vit_sum"]
@@ -3290,6 +3338,13 @@ def train(a, dist):
                     vbins[:] = vb0 + np.array(got[7:7 + vbins.size]).reshape(vbins.shape)
                     v2acc.update(zip(v2k, got[7 + vbins.size:]))
                 losses_now.update(fast=f_sum / max(n_fast, 1), flow=fl_sum / max(n_flow, 1))
+                if jenc is not None:
+                    jacc = dict(zip(JF.KEYS, dist.sum([jacc[k] for k in JF.KEYS])))
+                    for k, v in jacc.items():
+                        sums[k] += v
+                    if n_jepa:
+                        losses_now["jepa"] = jacc["jepa_sum"] / n_jepa
+                        sums["n_jepa_steps"] += 1
                 if v2t is not None:
                     if n_reason:
                         losses_now["reason"] = v2acc.pop("reason_sum", 0.0) / n_reason
@@ -3470,6 +3525,8 @@ def train(a, dist):
                         loss_row["video"] = round(float(vbins[0].sum() / vbins[1].sum()), 5)
                         if teacher is not None:
                             loss_row["selfflow"] = round(sums["selfflow"] / agg["n"], 5)
+                    if jenc is not None and sums["n_jepa_steps"]:
+                        loss_row["jepa"] = round(sums["jepa"] / sums["n_jepa_steps"], 5)
                 if sums["n_text_steps"]:
                     loss_row["text"] = round(sums["text"] / sums["n_text_steps"], 5)
                 lrs = {g["name"]: g["lr"] for g in opt.param_groups}
@@ -3514,6 +3571,8 @@ def train(a, dist):
                     # the video loss by the action noise level tau_a, in bins 0-0.25, ..., 0.75-1 (None: no sample)
                     extra["video_by_action_noise"] = [round(float(s_ / n_), 5) if n_ else None for s_, n_ in zip(*vbins)]
                     vbins[:] = 0
+                if jenc is not None:     # 1 is what a copy of the current frame scores
+                    extra.update(JF.shares(sums), jepa_open=round(JF.open_share(step - 1, a.jepa_action_warm_steps), 4))
                 if venc is not None:     # the encoder's share of the step (it runs before each forward pass)
                     extra.update(video_encode_s=round(venc.seconds / agg["n"], 4),
                                  video_encoded_frames=round(venc.frames / agg["n"], 1), video_fallbacks=venc.fallbacks)
@@ -3533,6 +3592,8 @@ def train(a, dist):
                       + "".join(f" | {k.replace('_', ' ')} {extra[k]:.3f}" for k in ("value_direct", "value_bootstrapped") if k in extra)
                       + (f" | reasoning too long, left out {n_cut} of {n_due}" if n_cut else "")
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
+                      + (f" | future: {extra['jepa_fvu']:.4f} of the change unexplained (a copy: 1), {extra['jepa_fvu_moving']:.4f} where it moves; better than a copy on "
+                         f"{extra['jepa_beat_copy']:.3f} of the frames; read by {extra['jepa_open']:.3f}" if "jepa_fvu" in extra else "")
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
                          if "video_encode_s" in extra else "")
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)

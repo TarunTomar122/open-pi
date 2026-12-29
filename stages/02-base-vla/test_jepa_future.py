@@ -1,0 +1,622 @@
+# /// script
+# requires-python = ">=3.12,<3.13"
+# dependencies = [
+#   "torch==2.14.1",
+#   "torchvision==0.29.1",
+#   "transformers==4.57.6",
+#   "numpy==2.5.5",
+#   "pyarrow==26.0.1",
+#   "pillow==13.0.0",
+#   "scipy==1.18.1",
+#   "pytest",
+# ]
+#
+# [[tool.uv.index]]
+# name = "pytorch-cu126"
+# url = "https://download.pytorch.org/whl/cu126"
+# explicit = true
+#
+# [tool.uv.sources]
+# torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# torchvision = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+# ///
+"""Tests of --jepa-future (jepa_future.py; V2.md, section 5n): the rows that predict what changes next as a frozen V-JEPA 2 sees it, and the
+action tokens that read them. Small random models and made-up data on the CPU; no weights of V-JEPA 2 or Wan are read.
+
+  uv run stages/02-base-vla/test_jepa_future.py
+
+"Before" is the code of $OPI_JEPA_REF (default REF), the last one without the flag.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import jepa_future as J  # noqa: E402
+import test_v2 as T2  # noqa: E402
+import smoke_data  # noqa: E402
+import v2 as W  # noqa: E402
+import vla as V  # noqa: E402
+from common import normalise_instruction  # noqa: E402
+
+fixture, parametrize = pytest.fixture, pytest.mark.parametrize
+REF = os.environ.get("OPI_JEPA_REF", "207608b")
+CLOCK = {"time", "step_s", "data_wait_s", "samples_per_s", "video_encode_s", "host_ram_gb"}          # and every "..._seconds"
+S = T2.S_WRIST
+gen = lambda s=3: torch.Generator().manual_seed(s)
+
+
+# ---------- models and batches ----------
+def build(on=True, seed=0, awake=False):
+    """The tiny model; awake: the prediction's last layer has left its zeros."""
+    torch.manual_seed(seed)
+    m = V.build(T2.LM, "2b", weights="random", tiny=True, seed=seed, v2=S, jepa=dict(tokens=64, dim=J.TINY_DIM) if on else None).eval()
+    if awake:
+        with torch.no_grad():
+            m.jepa.head[2].weight.copy_(torch.randn(m.jepa.head[2].weight.shape, generator=gen()) * 0.1)
+    return m
+
+
+@fixture(scope="module")
+def enc():
+    return J.JepaEncoder(J.DEFAULT_MODEL, 64, "cpu", tiny=True)
+
+
+@fixture(scope="module")
+def raws():
+    """Four samples of the v2 loader (Bridge, Fractal, DROID, SO-100) with their future frames, one of them past its episode's end."""
+    smoke_data.make_root(T2.DATA)                   # a fresh checkout has no smoke data yet: make it here, not only in a later fixture
+    smoke_data.make_v2_root(T2.DATA)
+    mix = T2._v2_loader_mix()
+    out = [mix.get(T2._first_rows(mix, n, lambda r: r["has_video"] and r["video_valid"].all())[0]) for n in ("bridge", "fractal", "droid")]
+    out.append(mix.get(T2._first_rows(mix, "so100_v1", lambda r: r["has_video"] and r["video_valid"].tolist() == [True, False])[0]))
+    return [T2.with_wrist(r, i) for i, r in enumerate(out)]
+
+
+def collate(raws, rng=None):
+    return W.collate([W.v2_example(T2.prompter(), r, S, rng) for r in raws])
+
+
+def forward(m, b, enc=None, seed=3):
+    """A training step's policy side: its terms, the prediction and the action tokens' velocities."""
+    kept = {}
+    hooks = [m.expert.register_forward_hook(lambda _, i, o: kept.update(v=(o[0] if isinstance(o, tuple) else o).detach()))]
+    if m.jepa is not None:
+        hooks.append(m.jepa.head.register_forward_hook(lambda _, i, o: kept.update(pred=o.detach())))
+    try:
+        b = J.with_targets(b, enc) if enc is not None else b
+        feats, img = W.image_tokens(m, b, False)
+        emb = W.lm_inputs(m, b, img, torch.zeros(len(b["ids"])))
+        return W.policy_terms(m, b, emb, feats, gen(seed)), kept.get("pred"), kept["v"]
+    finally:
+        for h in hooks:
+            h.remove()
+
+
+def prefix(m, b):
+    _, img = W.image_tokens(m, b, False)
+    _, kv = m.lm(W.lm_inputs(m, b, img, torch.zeros(len(b["ids"]))), b["attn"], b["pos"], capture=True)
+    return m.expert.context(kv, b["pos"], b["read_mask"], m.lm.rope)
+
+
+LAYERS = lambda m: tuple(range(1, len(m.expert.layers) + 1))
+
+
+def grads(m, loss):
+    m.zero_grad(set_to_none=True)
+    loss.backward()
+    return {n: p.grad.clone() for n, p in m.named_parameters() if p.grad is not None and p.grad.abs().sum() > 0}
+
+
+# ---------- 1. nothing of the future reaches an action ----------
+def test_no_leak(raws, enc):
+    """Other future frames: another loss and other gradients of the predictor, and the prediction and the velocities to the last bit."""
+    m, b = build(awake=True), collate(raws)
+    other = dict(b, video_frames=b["video_frames"].clone())
+    other["video_frames"][:, 1:] = torch.randint(0, 256, other["video_frames"][:, 1:].shape, dtype=torch.uint8, generator=gen())
+    assert torch.equal(b["video_frames"][:, 0], other["video_frames"][:, 0])
+    (o1, p1, v1), (o2, p2, v2) = forward(m, b, enc), forward(m, other, enc)
+    assert float((p1 - p2).abs().max()) == 0.0 and float((v1 - v2).abs().max()) == 0.0 and torch.equal(o1["flow_sum"], o2["flow_sum"])
+    assert float(o1["jepa_sum"].detach()) != float(o2["jepa_sum"].detach()) and float(o1["jepa_den0"]) != float(o2["jepa_den0"])
+    g1, g2 = grads(m, o1["jepa_sum"]), grads(m, o2["jepa_sum"])
+    assert g1.keys() == g2.keys() and any(not torch.equal(g1[k], g2[k]) for k in g1)
+    g1, g2 = (grads(m, forward(m, x, enc)[0]["flow_sum"]) for x in (b, other))
+    assert g1.keys() == g2.keys() and all(torch.equal(g1[k], g2[k]) for k in g1)
+
+
+def test_rows_never_read_actions(raws):
+    """Other noisy actions and times: the rows' states after every layer to the last bit, with one noise draw and with four; and no draw's
+    velocity changes with another draw's actions, which the rows would carry over if they read one."""
+    m, b = build(awake=True), collate(raws)
+    B, A, D = b["actions"].shape
+    with torch.no_grad():
+        ctx = prefix(m, b)
+        for K in (1, 4):
+            x, y = (torch.randn(B, K * A, D, generator=gen(k)) for k in (1, 2))
+            t, u = (torch.rand(*((B, K) if K > 1 else (B,)), generator=gen(k)) for k in (3, 4))
+            (v, f), (w, g) = (m.jepa_pass(ctx, *z, b, keep=LAYERS(m)) for z in ((x, t), (y, u)))
+            assert set(f) == set(LAYERS(m)) and all(torch.equal(f[k], g[k]) for k in f) and not torch.equal(v, w)
+        x[:, :A], t[:, 0] = b["actions"], 0.0                      # the first draw is nearly the answer
+        z, _ = m.jepa_pass(ctx, x, t, b)
+        assert torch.equal(z[:, A:], v[:, A:]) and not torch.equal(z[:, :A], v[:, :A])
+
+
+def test_actions_read_the_rows(raws):
+    """The velocity changes with the states of the rows, given from another sample as validation does, where the route is open and nowhere else;
+    the states given back are the pass itself."""
+    m, b = build(awake=True), collate(raws)
+    x, t = torch.randn(b["actions"].shape, generator=gen()), torch.full((4,), 0.7)
+    with torch.no_grad():
+        ctx = prefix(m, b)
+        v, f = m.jepa_pass(ctx, x, t, b, keep=LAYERS(m))
+        same, _ = m.jepa_pass(ctx, x, t, dict(b, jepa_given=f))
+        half = dict(b, jepa_open=torch.tensor([True, False, True, False]))
+        o, _ = m.jepa_pass(ctx, x, t, half)
+        w, _ = m.jepa_pass(ctx, x, t, dict(half, jepa_given={k: z.flip(0) for k, z in f.items()}))
+    assert torch.equal(v, same) and torch.equal(o[::2], v[::2]) and not torch.equal(o[1::2], v[1::2])
+    moved = (w - o).abs().amax((1, 2))
+    assert moved[0] > 1e-5 and moved[2] > 1e-5 and moved[1] == moved[3] == 0
+
+
+# ---------- 2. training and the server ----------
+def test_serving_is_training(raws, tmp_path, monkeypatch):
+    """sim_server.py on a --jepa-future --wrist SO-100 checkpoint: the training forward's prediction and velocity to the last bit, and its chunk is the
+    same Euler steps of the training forward. Neither V-JEPA 2 nor the Wan encoder is made."""
+    import sim_server as SS
+    import video_encoder as VE
+
+    def never(*a, **k):
+        raise AssertionError("the policy server made a frozen video encoder")
+    monkeypatch.setattr(J.JepaEncoder, "__init__", never)
+    monkeypatch.setattr(VE.VideoEncoder, "__init__", never)
+    monkeypatch.setattr(J.JepaRows, "terms", never)
+    m = T2.wake(build(awake=True))
+    arm = dict(state=[[-100.0] * 5, [100.0] * 5], gripper_state=[0.0, 100.0], gripper_action=[0.0, 100.0])
+    args = dict(lm=T2.LM, stage="2b", tiny=True, **SS.RANDOM_V2, wrist=1, wrist_dropout=0.15, wrist_layout=W.WRIST_LAYOUT, jepa_future=1, jepa_tokens=64,
+                jepa_model=J.DEFAULT_MODEL, video=False, no_video=True, video_all=1, so100_relative=True, so100_scale=[58, 98.2, 94.1, 67.9, 61.5],
+                so100_degrees=[1.1, 1.0, 0.968, 0.95, 1.6], so100_arm=dict(old=arm, new=arm), fast_settings=None)
+    torch.save(dict(model=m.state_dict(), args=args, step=7), tmp_path / "final.pt")
+    ps = T2._policy(tmp_path / "final.pt", robot="so101", so100_arm="degrees")
+    assert ps.info["v2"]["jepa_future"] == 64 and ps.vla.video is None and ps.vla.jepa is not None
+    assert all(torch.equal(x, y) for x, y in zip(m.state_dict().values(), ps.vla.state_dict().values()))
+    x, wrist = raws[3], T2.wrist_view(9)
+    noise = np.random.default_rng(0).standard_normal((V.CHUNK, V.ACT_DIM)).astype(np.float32)
+    seen = {}
+
+    def watch(which, model):
+        """Keeps every velocity and the state of the rows after the last layer."""
+        seen[which] = dict(rows=[], v=[])
+        return [model.expert.norm.register_forward_hook(lambda _, i, o: seen[which]["rows"].append(o[:, V.CHUNK:].detach().clone())),
+                model.expert.register_forward_hook(lambda _, i, o: seen[which]["v"].append(o[0].detach().clone()))]
+    hs = watch("server", ps.vla)
+    st = np.array([3, 40, 60, 50, -20, 0, 10], np.float32)
+    out = ps.act_v2(x["image"], st, x["instruction"], noise, x["past_images"], x["past_valid"], "e", 0, wrist)
+    [h.remove() for h in hs]
+    # the same moment as a training sample, through the training code: collate, one LM pass, ActionExpert.context, the flow
+    row = dict(x, instruction=normalise_instruction(x["instruction"]), embodiment="so101", state=out["state_norm"], has_wrist=True, wrist_image=wrist, reason=None, value=None, codes=None,
+               action_mask=np.ones(V.CHUNK, bool), has_video=False)
+    for k in ("video_frames", "latents"):
+        row.pop(k, None)
+    row.update(state_dim_mask=np.asarray(ps.info["v2"]["dim_mask"], bool), action_dim_mask=np.asarray(ps.info["v2"]["dim_mask"], bool))
+    b = W.collate([W.v2_example(ps.p, row, dict(ps.vla.v2.s), None, mode="none")])
+    hs = watch("training", m)
+    ctx = prefix(m, b)
+    chunk = V.mask_dims(V.S1.sample_actions(V._Velocity(m, b), ctx, ps.noises(noise)[:1], steps=4), b)[0].detach()
+    [h.remove() for h in hs]
+    assert len(seen["server"]["v"]) == len(seen["training"]["v"]) == 4 and seen["server"]["rows"][0].shape[1] == 64
+    assert all(torch.equal(r, seen["server"]["rows"][0]) for r in seen["server"]["rows"])          # one prediction, whatever the Euler step
+    worst = max(float((a - c).abs().max()) for k in ("rows", "v") for a, c in zip(seen["server"][k], seen["training"][k], strict=True))
+    assert worst == 0.0 and float(np.abs(out["chunk_norm"] - chunk[:, :V.ACT_DIM].numpy()).max()) == 0.0
+    # and the training step's own pass, every sample's route open: the first Euler step's velocity
+    hs = watch("step", m)
+    m.flow_terms(ctx, dict(b, jepa_open=torch.ones(1, dtype=torch.bool), actions=torch.zeros_like(b["actions"])), None, noise=ps.noises(noise)[:1], tau=torch.ones(1))
+    [h.remove() for h in hs]
+    assert float((seen["step"]["v"][0] - seen["server"]["v"][0]).abs().max()) == 0.0
+    # best of three, and guidance: every candidate has its own rows, and the first is the single chunk
+    raw = ps.raw_v2(x["image"], st, x["instruction"], x["past_images"], x["past_valid"], wrist, None, None)[0]
+    three = torch.cat([ps.noises(noise)[:1], torch.randn(2, V.CHUNK, ps.D, generator=gen())])
+    many = W.act_plan(ps.vla, ps.p, raw, ps.s, noise=three, steps=4)["chunks"]
+    assert many.shape[0] == 3 and np.allclose(many[0, :, :V.ACT_DIM].numpy(), out["chunk_norm"], atol=1e-5)
+    assert torch.isfinite(W.act_plan(ps.vla, ps.p, raw, ps.s, noise=three[:1], steps=4, cfg=1.5)["actions"]).all()
+    ps.vla.jepa.query.data.add_(torch.randn(ps.vla.jepa.query.shape, generator=gen()))          # and the served actions do read the rows
+    again = ps.act_v2(x["image"], st, x["instruction"], noise, x["past_images"], x["past_valid"], "e", 0, wrist)
+    assert np.abs(again["chunk_norm"] - out["chunk_norm"]).max() > 1e-4
+
+
+# ---------- 3. off by default ----------
+@fixture(scope="module")
+def before(tmp_path_factory):
+    d = tmp_path_factory.mktemp("before")
+    tar = subprocess.run(["git", "archive", REF, "stages", "tools"], cwd=V.REPO, capture_output=True)
+    if tar.returncode:
+        pytest.fail(f"{REF} is not in this repository: name the commit before --jepa-future in OPI_JEPA_REF")
+    subprocess.run(["tar", "-x", "-C", str(d)], input=tar.stdout, check=True)
+    return d / "stages" / "02-base-vla"
+
+
+@fixture(scope="module")
+def runs(tmp_path_factory, before):
+    """go(name, *flags): train.py --smoke, as (its output, its log lines, its last checkpoint). old: with the code before; copy: from that run's checkpoint;
+    fail: it must stop, and the output is all that comes back."""
+    smoke_data.make_root(T2.DATA)
+    d = tmp_path_factory.mktemp("runs")
+
+    def go(name, *flags, old=False, copy=None, fail=False, procs=1, data="bridge"):
+        root = before if old else HERE
+        if copy:
+            subprocess.run(["cp", "-R", str(d / copy), str(d / name)], check=True)
+            (d / "page" / "runs").mkdir(parents=True, exist_ok=True)
+            subprocess.run(["cp", "-R", str(d / "page" / "runs" / copy), str(d / "page" / "runs" / name)], check=True)
+        env = {**T2.ENV, "PYTHONPATH": str(root.parent / "06-v2-data")}
+        if data != "bridge":
+            smoke_data.make_v2_root(T2.DATA)
+            env.update(OPI_V2_ALLOW_NO_FAST="1", OPI_V2_LABELS="off", OPI_V2_RESEARCH_UNFILTERED="1", **T2.NO_FILTERS)
+            flags = ("--v2-data", data, "--allow-mix-drift", *flags)
+        cmd = [sys.executable, *(["-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", f"--nproc_per_node={procs}"] if procs > 1 else []),
+               str(root / "train.py"), "--smoke", "--stage", "2b", "--recipe", "v2", "--lm", T2.LM, "--run-id", name, "--gpus", str(procs), "--out", str(d / name),
+               "--page-out", str(d / "page"), "--data-root", str(T2.DATA), *map(str, flags)]
+        p = subprocess.run(cmd, cwd=root.parents[1], env=env, capture_output=True, text=True)
+        if fail:
+            assert p.returncode != 0, p.stdout[-3000:]
+            return p.stdout + p.stderr
+        assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-5000:]
+        return (p.stdout, [json.loads(x) for x in open(d / "page" / "runs" / name / "metrics.jsonl")],
+                torch.load(d / name / ("ckpt/latest.pt" if procs == 1 else "final.pt"), map_location="cpu", weights_only=False))          # several GPUs: a folder of shards
+    return go
+
+
+def without(x, keys=CLOCK):
+    if isinstance(x, dict):
+        return {k: without(v, keys) for k, v in x.items() if k not in keys and not k.endswith("seconds")}
+    return "nan" if x != x else x
+
+
+def differs(x, y, at=""):
+    """Where two checkpoints are not the same bit for bit."""
+    if isinstance(x, dict) and isinstance(y, dict):
+        assert x.keys() == y.keys(), (at, x.keys() ^ y.keys())
+        return [p for k in x if k not in ("args", "saved") for p in differs(x[k], y[k], f"{at}/{k}")]
+    if isinstance(x, (list, tuple)):
+        assert len(x) == len(y), at
+        return [p for i, (a, b) in enumerate(zip(x, y)) for p in differs(a, b, f"{at}/{i}")]
+    same = torch.equal(x, y) if torch.is_tensor(x) else np.array_equal(x, y) if isinstance(x, np.ndarray) else x == y or x != x and y != y
+    return [] if same else [at]
+
+
+SMALL = ("--steps", "4", "--val-every", "2", "--quality-start", "2", "--text-ratio", "0.25")
+
+
+@parametrize("video", [True, False])
+def test_off_is_before(runs, video):
+    """Without the flag: every log line, weight, optimiser state, average and random stream of the code before, with the Wan video part and without."""
+    more = () if video else ("--no-video",)
+    _, was, old = runs(f"off-before-{video}", *SMALL, *more, old=True)
+    _, now, new = runs(f"off-now-{video}", *SMALL, *more)
+    assert [without(r) for r in was] == [without(r) for r in now] and not any("jepa" in k for k in new["model"])
+    assert {"gen", "torch_rng", "model", "opt"} <= old.keys() and differs(old, new) == []
+    assert {k: v for k, v in new["args"].items() if k in J.OFF} == J.OFF and not set(J.OFF) & set(old["args"])
+
+
+def test_old_checkpoint(runs):
+    """A checkpoint of the code before goes on here to the same weights, and is refused with the flag on; it builds the same model."""
+    _, _, half = runs("old-half", *SMALL, "--no-video", "--stop-at", "2", old=True)
+    _, _, a = runs("old-on-old", *SMALL, "--no-video", old=True, copy="old-half")
+    out, _, b = runs("old-on-new", *SMALL, "--no-video", copy="old-half")
+    assert half["step"] == 2 and "resumed from step 2" in out and differs(a, b) == []
+    said = runs("old-refused", *SMALL, "--no-video", "--jepa-future", "1", copy="old-half", fail=True)
+    assert "jepa_future=0, not 1" in said and "use a new --run-id" in said
+    assert V.jepa_settings(half["args"]) is None and V.build_from_args(half["args"], weights=None).jepa is None
+
+
+NAME = """
+import json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+import train as T, mix_cache as MC, v2_frames as VF
+a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--data-root", sys.argv[3], *sys.argv[4:]])
+print(json.dumps([MC.fingerprint(s, a, VF.store_root(a), [a.reasoning_parquet]) for s in ("train", "val")]))
+"""
+
+
+def test_mix_cache_name(before):
+    """The cache file's name from the code before and from this one, with the flag off; and a run with the flag reads the Wan run's cache."""
+    smoke_data.make_root(T2.DATA)
+    smoke_data.make_v2_root(T2.DATA)
+
+    def name(root, *flags):
+        p = subprocess.run([sys.executable, "-c", NAME, str(root), str(root.parent / "06-v2-data"), str(T2.DATA), *flags], env=T2.ENV, capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr[-3000:]
+        return json.loads(p.stdout.splitlines()[-1])
+    v2 = ("--v2-data", "v2_frames:source", "--wrist", "1")
+    was = name(before, *v2)
+    assert was == name(HERE, *v2) == name(HERE, *v2, "--no-video", "--jepa-future", "1") and was[0] != was[1]
+    assert name(before, "--no-video") == name(HERE, "--no-video")
+
+
+# ---------- 4. masks, the warm-up and the start ----------
+def test_masks(raws, enc):
+    """Only real future frames of samples that train the policy count: not one past the episode's end, a failure or a wrong instruction."""
+    fail = dict(raws[1], value=dict(raws[1].get("value") or {}, success=False)) if raws[1].get("value") else dict(raws[1], has_video=False)
+    rows = [raws[0], fail, W.wrong_instruction(raws[2], "put the cup in the sink"), raws[3]]
+    b = collate(rows)
+    if raws[1].get("value"):
+        b = W.collate([W.v2_example(T2.prompter(), r, dict(S, fail_policy="none"), None) for r in rows])
+    t = J.with_targets(b, enc)
+    assert t["jepa_ok"].tolist() == [[True, True], [False, False], [False, False], [True, False]] and J.count([b]) == 2 and J.count([b, b]) == 4
+    assert not {"video_frames", "video_rows", "latents"} & set(t) and not t["jepa_delta"].requires_grad and t["jepa_delta"].shape == (4, 2, 64, J.TINY_DIM)
+    m = build(awake=True)
+    pred = torch.randn(4, 2, 64, J.TINY_DIM, requires_grad=True, generator=gen())
+    o = m.jepa.terms(pred, t)
+    o["jepa_sum"].backward()
+    assert (pred.grad.abs().sum((2, 3)) > 0).tolist() == t["jepa_ok"].tolist() and float(o["jepa_frames"]) == 3
+    # the loss as written in V2.md: squared error over squared change, for each of the two frames
+    d, w, pred = t["jepa_delta"], t["jepa_ok"][:, :, None, None], pred.detach()
+    want = [float((((pred - d) ** 2) * w)[:, f].sum() / ((d ** 2) * w)[:, f].sum()) if ((d ** 2) * w)[:, f].sum() > 0.1 else None for f in (0, 1)]
+    assert abs(float(o["jepa_num0"] / o["jepa_den0"]) / want[0] - 1) < 1e-5
+    # a batch in which nothing counts: zeros, and no gradient
+    none = W.collate([W.v2_example(T2.prompter(), W.wrong_instruction(r, "put the cup in the sink"), S, None) for r in raws[:2]])
+    o, _, _ = forward(m, none, enc)
+    assert J.count([none]) == 0 and all(float(o[k]) == 0.0 for k in J.KEYS if "flow" not in k and "_n_" not in k) and not grads(m, o["jepa_sum"])
+
+
+@parametrize("jitter", [None, "0.3,0.4,0.4,0.05,5"])
+def test_same_view_as_now(enc, monkeypatch, jitter):
+    """The future frames get the current picture's own crop, colours (and turn), on every source: with the same frame now and later the change is
+    exactly 0, in a training draw and without one. The flag turns this on by itself, although it goes with --no-video, and the run refuses to do
+    without."""
+    import so100_aug as SA
+    import train as T
+    a = T.parse_args(["--stage", "2b", "--recipe", "v2", "--no-video", "--jepa-future", "1", "--v2-data", "v2_frames:source"])
+    assert (a.video, a.video_all, a.video_augment, a.image_aug, a.action_latent) == (False, 1, 1, True, 0)
+    if jitter:
+        monkeypatch.setenv(SA.JITTER, jitter)
+    mix, aug = T2._v2_loader_mix(video_augment=a.video_augment), SA.make_aug(0, a.crop_scale, a.crop_ratio)
+    for name, src in zip(mix.names, mix.sets):
+        src.augment = aug
+        i = T2._first_rows(mix, name, lambda r: r["video_valid"].all())[0]
+        f, row = src.f, mix.locate(i)[1] if name == "bridge" else src.row(mix.locate(i)[1])
+        real = mix.get(i, draw=11)["video_frames"]
+        still = (src if name == "bridge" else f).image(row)
+        with monkeypatch.context() as m:
+            if name == "bridge":
+                m.setattr(src, "image", lambda j: still)
+            else:
+                m.setattr(f, "future_images", lambda j: np.stack([still] * 2))
+            for draw in (11, 12, None):
+                r = mix.get(i, draw=draw)
+                assert np.array_equal(r["video_frames"][0], r["image"]) and all(np.array_equal(x, r["image"]) for x in r["video_frames"][1:]), (name, draw)
+                assert draw is None or not np.array_equal(r["image"], still)
+                t = J.with_targets(collate([r]), enc)
+                assert t["jepa_ok"].all() and float(t["jepa_delta"].abs().max()) == 0.0, (name, draw)
+        assert np.array_equal(mix.get(i, draw=11)["video_frames"], real)
+    # another crop and jitter for the future alone would be a change where nothing moved
+    now = torch.from_numpy(np.stack([aug(still, 11), aug(still, 12)]))
+    z = enc(now)
+    assert float((z[1] - z[0]).pow(2).mean()) > 1e-3
+    b = J.as_frames(T2.source())          # --v2-data bridge
+    assert b.video == "frames"
+
+
+def test_wrong_text_has_no_target(enc):
+    """Every sample that the loader gives another instruction, by --wrong-instruction or --demo-wrong-text-rate, has no future to predict: nothing
+    is encoded for it and no loss counts, while the same draw under its own instruction has one."""
+    from unittest import mock
+    mix, p = T2._v2_loader_mix(), T2.prompter()
+    rows = [T2._first_rows(mix, n, lambda r: r["video_valid"].all() and r.get("value"))[0] for n in ("bridge", "fractal", "droid", "so100_v1")]
+    keys = [(i, 300 + k) for k, i in enumerate(rows)]
+    more = dict(S, reasoning=False, instruction_dropout=0.0)
+    with mock.patch.object(type(mix), "other_instruction", lambda self, i, draw=0: "put the lid on the pot"):
+        for swapped in (dict(wrong_instruction=1.0, demo_wrong_text_rate=-1.0), dict(wrong_instruction=1.0, demo_wrong_text_rate=0.999)):
+            bad = W.collate([W.V2Samples(mix, p, dict(more, **swapped))[k] for k in keys])
+            good = W.collate([W.V2Samples(mix, p, dict(more, wrong_instruction=0.0, demo_wrong_text_rate=-1.0))[k] for k in keys])
+            assert bad["v_neg"].all() and not good["v_neg"].any() and "video_frames" not in bad and good["video_frames"].shape[0] == 4
+            t = J.with_targets(bad, enc)
+            assert J.count([bad]) == 0 and not t["jepa_ok"].any() and float(t["jepa_delta"].abs().max()) == 0.0 and J.count([good]) == 2
+    half = W.collate([W.v2_example(p, W.wrong_instruction(mix.get(rows[0], 5), "put the lid on the pot"), S, None),
+                      W.v2_example(p, mix.get(rows[2], 5), S, None)])
+    assert J.with_targets(half, enc)["jepa_ok"].tolist() == [[False, False], [True, True]]
+
+
+def test_loss_against_a_copy(enc):
+    """A prediction of 0, which is a copy of the current frame, scores exactly 1, the change itself 0, half of it a quarter; frames that stand
+    still have nothing to beat. The gradient at 0 is in proportion to the change."""
+    m = build()
+    f = torch.randint(0, 256, (3, 256, 256, 3), dtype=torch.uint8, generator=gen())
+    f[1:, 128:] = f[0, 128:]          # only the upper half moves
+    b = dict(ids=torch.zeros(2, 1), video_frames=torch.stack([f[:1].expand(3, -1, -1, -1), f]), video_rows=torch.arange(2), has_video=torch.ones(2, dtype=torch.bool),
+             video_valid=torch.ones(2, 2, dtype=torch.bool))
+    t = J.with_targets(b, enc)
+    d = t["jepa_delta"]
+    z = enc(f)
+    assert torch.allclose(d[1], z[1:] - z[:1], atol=1e-5) and float(d[0].abs().max()) < 1e-5 and J.count([b]) == 2
+    for share, want in ((0.0, 1.0), (0.5, 0.25), (1.0, 0.0)):
+        o = {k: float(v) for k, v in m.jepa.terms(share * d, t).items()}
+        log = J.shares(o)
+        assert abs(o["jepa_sum"] / 2 - want) < 1e-6 and abs(log["jepa_fvu"] - want) < 1e-5 and abs(log["jepa_fvu_moving"] - want) < 1e-5
+        assert (o["jepa_frames"], o["jepa_beat"]) == (4, o["jepa_beat"]) and (o["jepa_beat"] == 0 if not share else o["jepa_beat"] >= 2)
+    p = torch.zeros_like(d, requires_grad=True)
+    m.jepa.terms(p, t)["jepa_sum"].backward()
+    for k in (0, 1):
+        assert torch.allclose(p.grad[1, k] * (d[:, k] ** 2).sum(), -2 * d[1, k], atol=1e-4)
+    still = dict(b, video_frames=b["video_frames"][:1].expand(2, -1, -1, -1, -1))
+    o = m.jepa.terms(torch.zeros_like(d), J.with_targets(still, enc))
+    assert float(o["jepa_sum"]) < 1e-6 and float(o["jepa_beat"]) == 0
+
+
+def test_starts_as_no_route(raws, enc):
+    """At step 0 every route is closed: the shared weights, the velocities, the losses and their gradients are those of the model without the
+    flag up to rounding, and the prediction is 0, which scores 1."""
+    on, off, b = build(), build(on=False), collate(raws)
+    a, c = on.state_dict(), off.state_dict()
+    assert {k for k in a if k not in c} == {k for k in a if k.startswith("jepa.")} and all(torch.equal(a[k], c[k]) for k in c)
+    route = J.open_rows(b, 0, 1000, 0)
+    assert not route.any()
+    o, pred, v = forward(on, dict(b, jepa_open=route), enc)
+    assert float(pred.abs().max()) == 0.0 and float(o["jepa_num0"]) == float(o["jepa_den0"]) > 0 and float(o["jepa_num1"]) == float(o["jepa_den1"])
+    plain = {k: x for k, x in b.items() if k not in ("video_frames", "video_rows", "latents")}
+    p, _, w = forward(off, plain)
+    assert float((v - w).abs().max()) < 1e-6 and abs(float(o["flow_sum"] / p["flow_sum"]) - 1) < 1e-6          # rounding: the attention has 64 more keys, of weight 0
+    assert all(torch.equal(o[k], p[k]) for k in ("fast_sum", "vit_sum", "reason_sum"))
+    total = lambda t: t["flow_sum"] + t["fast_sum"] + t["vit_sum"] + t["reason_sum"]
+    g, h = grads(on, total(o)), grads(off, total(p))
+    assert g.keys() == h.keys() and max(float((g[k] - h[k]).abs().max() / h[k].abs().max()) for k in h) < 1e-5
+
+
+def test_route(raws, enc):
+    """The share of open routes grows to 85% and stays; a sample's draw depends on its number and the step alone. An open route lets the action
+    loss train the rows, a closed one does not; the rows' own loss reaches the expert and never the LM or the vision encoder."""
+    assert [J.open_share(k, 1000) for k in (0, 500, 1000, 9000)] == [0.0, 0.425, 0.85, 0.85] and J.open_share(0, 0) == 0.85
+    many = dict(ids=torch.zeros(4000, 1), index=torch.arange(4000))
+    for step, want in ((0, 0.0), (500, 0.425), (5000, 0.85)):
+        got = J.open_rows(many, step, 1000, 0)
+        assert abs(float(got.float().mean()) - want) < 0.03
+        part = J.open_rows(dict(ids=many["ids"][:50], host=dict(index=many["index"][100:150])), step, 1000, 0)
+        assert torch.equal(part, got[100:150])
+    assert not torch.equal(J.open_rows(many, 5000, 1000, 0), J.open_rows(many, 5001, 1000, 0))
+    m, b = build(awake=True), collate(raws)
+    for is_open in (True, False):
+        r = dict(b, jepa_open=torch.full((4,), is_open))
+        o = forward(m, r, enc)[0]
+        assert (float(o["jepa_n_open"]), float(o["jepa_n_closed"])) == ((o["flow_n"], 0) if is_open else (0, o["flow_n"]))
+        ks = set(grads(m, o["flow_sum"]))
+        assert ({"jepa.query", "jepa.place"} <= ks) == is_open and not any(k.startswith("jepa.head") for k in ks)
+        ks = set(grads(m, forward(m, r, enc)[0]["jepa_sum"]))
+        assert {"jepa.query", "jepa.place", "jepa.head.2.weight"} <= ks and any(k.startswith("expert.layers.0") for k in ks)
+        assert all(k.startswith(("jepa.", "expert.layers.")) for k in ks) and not any(k.startswith(f"expert.layers.{m.jepa.layer}.") for k in ks)
+
+
+def test_fast_path(raws):
+    """--fast-experts: the attention without a mask tensor gives the masked one's velocities, with open and closed routes and four draws."""
+    m, b = build(awake=True), dict(collate(raws), jepa_open=torch.tensor([True, False, True, False]))
+    x, t = torch.randn(4, 4 * V.CHUNK, b["actions"].shape[2], generator=gen()), torch.rand(4, 4, generator=gen(1))
+    with torch.no_grad():
+        ctx = prefix(m, b)
+        v, f = m.jepa_pass(ctx, x, t, b, keep=LAYERS(m))
+        m.expert.fast = True
+        w, g = m.jepa_pass(ctx, x, t, b, keep=LAYERS(m))
+    assert torch.allclose(v, w, atol=1e-5) and all(torch.allclose(f[k], g[k], atol=1e-5) for k in f)
+
+
+def test_validate(raws, enc):
+    """The checks of a batch: at the start FVU 1 and no pair gap; a closed route is the hidden pass; the weights and the training mode stay."""
+    import contextlib
+    from batches import Share
+    m, b = build(), collate([raws[0], raws[0], raws[2], raws[2]])
+    b["source"], b["embodiment"] = ["x"] * 4, ["franka"] * 4
+    was = {k: v.clone() for k, v in m.state_dict().items()}
+    out = J.validate(m, [b], enc, "cpu", contextlib.nullcontext(), Share(), steps=2)
+    assert out["jepa_fvu"] == out["jepa_fvu_moving"] == 1.0 and out["jepa_pair_gap"] == 0.0 and set(out["per_source"]) == {"x"}
+    assert out["jepa_mae_hidden"] != out["jepa_mae_real"] != out["jepa_mae_swapped"]
+    assert abs(out["jepa_use_hide"] - (out["jepa_mae_hidden"] / out["jepa_mae_real"] - 1)) < 1e-3
+    assert all(torch.equal(was[k], v) for k, v in m.state_dict().items())
+
+
+JEPA = ("--no-video", "--jepa-future", "1", "--jepa-action-warm-steps", "2")
+V2 = dict(data="v2_frames:source")
+
+
+def test_run(runs):
+    """train.py with the flag on the v2 loader: its log and validation, no Wan encoder, a stop and a resume, and what a resume refuses."""
+    flags = ("--steps", "4", "--val-every", "2", "--wrist", "1", "--quality-start", "9", *JEPA)
+    out, rows, ck = runs("on", *flags, **V2)
+    assert "no Wan encoder" in out and "frozen Wan" not in out and "predicted future, droid" in out
+    steps = [r for r in rows if "jepa_fvu" in r]
+    assert len(steps) == 4 and all({"jepa_fvu", "jepa_fvu_moving", "jepa_beat_copy", "jepa_copy_mse", "jepa_open"} <= r.keys() and "jepa" in r["loss"] for r in steps)
+    assert steps[0]["jepa_fvu"] == 1.0 and [r["jepa_open"] for r in steps] == [0.0, 0.425, 0.85, 0.85] and "flow_jepa_open" not in steps[0]
+    val = [r["val"]["jepa"] for r in rows if "jepa" in r.get("val", {})]
+    assert len(val) == 3 and val[0] == 1.0 and all(k in out for k in ("jepa_fvu_moving", "jepa_pair_gap", "jepa_use_hide", "jepa_use_swap"))
+    a = ck["args"]
+    assert (a["jepa_future"], a["jepa_tokens"], a["video_all"], a["video"]) == (1, 64, 1, False)
+    assert {k for k in ck["model"] if k.startswith("jepa.")} == {f"jepa.{k}" for k in ("query", "place", "norm.weight", "head.0.weight", "head.0.bias", "head.2.weight", "head.2.bias")}
+    assert ck["model"]["jepa.head.2.weight"].abs().sum() > 0
+    runs("half", *flags, "--stop-at", "3", **V2)
+    for name, change, why in (("off", ("--jepa-future", "0"), "jepa_future=1, not 0"), ("tokens", ("--jepa-tokens", "16"), "jepa_tokens=64, not 16"),
+                              ("weight", ("--jepa-weight", "0.2"), "jepa_weight=0.1, not 0.2")):
+        assert why in runs(f"half-{name}", *flags, *change, copy="half", fail=True, **V2)
+    out, _, back = runs("half-on", *flags, copy="half", **V2)
+    assert "resumed from step 3" in out and differs(back["model"], ck["model"]) == [] and differs(back["opt"], ck["opt"]) == []
+
+
+def test_two_backward_and_draws(runs):
+    """--two-backward 1: the same run up to rounding; --flow-draws 1 for the launch's 4 also runs; two processes give one's losses."""
+    flags = ("--steps", "3", "--val-every", "0", "--quality-start", "99", *JEPA)
+    _, one, a = runs("one-back", *flags, **V2)
+    _, two, b = runs("two-back", *flags, "--two-backward", "1", **V2)
+    runs("one-draw", *flags, "--flow-draws", "1", "--tau-strata", "0", **V2)
+    _, dist, c = runs("two-ranks", *flags, procs=2, **V2)
+    log = lambda rows: [(r["loss"], r["jepa_fvu"], r["jepa_copy_mse"]) for r in rows if "jepa_fvu" in r]
+    for other in (two, dist):          # each GPU draws its own flow noise, with the flag or without
+        assert len(log(one)) == len(log(other)) == 3
+        for x, y in zip(log(one), log(other)):
+            assert all(abs(x[0][k] - y[0][k]) < 1e-3 * max(1, abs(x[0][k])) for k in x[0] if k != "flow" or other is two), (x, y)
+            assert abs(x[1] - y[1]) < 1e-4 and abs(x[2] - y[2]) < 1e-4
+    assert max(float((a["model"][k].float() - b["model"][k].float()).abs().max()) for k in a["model"]) < 1e-5
+    assert c["model"].keys() == a["model"].keys() and c["model"]["jepa.head.2.weight"].abs().sum() > 0
+
+
+@parametrize("flags,why", [((), "add --no-video"), (("--no-video", "--jepa-tokens", "10"), "a square grid"), (("--no-video", "--jepa-model", "x/y"), "checked and pinned"),
+                           (("--no-video", "--stage", "2a"), "stage 2b"), (("--no-video", "--v2-data", "v2_frames:source", "--video-augment", "0"), "future frames"),
+                           (("--no-video", "--jepa-weight", "-1"), "0 or more")])
+def test_refused(flags, why, capsys):
+    import train as T
+    with pytest.raises(SystemExit):
+        T.parse_args(["--stage", "2b", "--recipe", "v2", "--jepa-future", "1", *flags])
+    assert why in capsys.readouterr().err
+
+
+# ---------- 5. V-JEPA 2 itself ----------
+def test_vjepa2(enc):
+    """The pinned model and its real configuration, on the meta device: 1,024 numbers a patch, 303.9M encoder weights of 326.0M; a tiny one of the same
+    class takes one frame a target, twice in a clip, and gives what it gives for the picture on its own."""
+    from transformers import VJEPA2Config, VJEPA2Model
+    pin = J.MODELS[J.DEFAULT_MODEL]
+    assert J.DEFAULT_MODEL == "facebook/vjepa2-vitl-fpc64-256" and pin["licence"] == "mit" and len(pin["revision"]) == 40
+    c = VJEPA2Config(hidden_size=1024, num_hidden_layers=24, num_attention_heads=16, mlp_ratio=4, crop_size=256, patch_size=16, tubelet_size=2, frames_per_clip=64)
+    with torch.device("meta"):
+        net = VJEPA2Model(c)
+    assert c.hidden_size == pin["dim"] and sum(p.numel() for p in net.encoder.parameters()) == 303_885_312 and sum(p.numel() for p in net.parameters()) == 325_971_328
+    f = torch.randint(0, 256, (3, 256, 256, 3), dtype=torch.uint8, generator=gen())
+    z = enc.features(f)
+    assert z.shape == (3, 256, J.TINY_DIM) and not z.requires_grad and not any(p.requires_grad for p in enc.net.parameters())
+    x = ((f.permute(0, 3, 1, 2).float() / 255 - torch.tensor(J.MEAN)[:, None, None]) / torch.tensor(J.STD)[:, None, None])[:, None]
+    tiny = enc.net
+    assert torch.equal(z, tiny(pixel_values_videos=x.repeat(1, 2, 1, 1, 1)).last_hidden_state) and torch.allclose(z, tiny(pixel_values_videos=x).last_hidden_state)
+    t = enc(f)
+    assert t.shape == (3, 64, J.TINY_DIM) and t.dtype == torch.float32
+    cell = torch.nn.functional.layer_norm(z, z.shape[-1:]).view(3, 16, 16, -1)[1, 2:4, 10:12].mean((0, 1))          # the token of row 1, column 5
+    assert torch.allclose(t[1, 13], cell, atol=1e-5)
+    assert torch.equal(torch.cat([enc(f[:1]), enc(f[1:])]), t) or torch.allclose(torch.cat([enc(f[:1]), enc(f[1:])]), t, atol=1e-5)
+    with pytest.raises(ValueError):
+        enc(f[:, :128])
+
+
+def test_weights_from_a_file(tmp_path, monkeypatch):
+    """The way the real weights come in (from_pretrained, then the encoder alone): the same features as the model that was saved, and an error
+    when the file does not hold every weight."""
+    from safetensors.torch import load_file, save_file
+    from transformers import VJEPA2Model
+    torch.manual_seed(5)
+    net = VJEPA2Model._from_config(J.tiny_config(), attn_implementation="sdpa").eval()
+    net.save_pretrained(tmp_path / "v")
+    monkeypatch.setitem(J.MODELS, str(tmp_path / "v"), dict(revision="main", dim=J.TINY_DIM, licence="mit"))
+    enc = J.JepaEncoder(str(tmp_path / "v"), 64, "cpu")
+    f = torch.randint(0, 256, (2, 256, 256, 3), dtype=torch.uint8, generator=gen())
+    x = ((f.permute(0, 3, 1, 2).float() / 255 - torch.tensor(J.MEAN)[:, None, None]) / torch.tensor(J.STD)[:, None, None])[:, None].repeat(1, 2, 1, 1, 1)
+    with torch.no_grad():
+        assert torch.equal(enc.features(f), net(pixel_values_videos=x, skip_predictor=True).last_hidden_state)
+    assert enc.params == sum(p.numel() for p in net.encoder.parameters()) and "@ main" in enc.describe()
+    w = load_file(tmp_path / "v" / "model.safetensors")
+    w.pop(next(k for k in w if k.startswith("encoder.layer.1")))
+    save_file(w, tmp_path / "v" / "model.safetensors", metadata=dict(format="pt"))
+    with pytest.raises(RuntimeError, match="missing_keys"):
+        J.JepaEncoder(str(tmp_path / "v"), 64, "cpu")
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q", *sys.argv[1:]]))

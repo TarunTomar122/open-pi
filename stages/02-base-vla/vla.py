@@ -36,6 +36,8 @@ Parts and how they connect:
                   latents of frames t+5 and t+10 in the same pass, with adaptive RMSNorm from one
                   shared time projection and a self-flow loss. Video tokens see the action tokens,
                   never the other way round. See VideoParts below and docs/architecture.md, section 7.
+  future rows     --jepa-future 1 (run v2, in the place of the video parts): learned rows in the action expert that predict what
+                  changes in the next frames as V-JEPA 2 sees it, and that the action tokens read (jepa_future.py).
 
 Knowledge insulation. The LM's keys and values are taken from inside its attention by forward
 hooks and detached before the action expert reads them, so the flow loss never reaches the LM,
@@ -454,7 +456,8 @@ class ActionExpert(nn.Module):
         their adaptive-RMSNorm conditioning. They go after the action tokens and look at the prefix,
         the action tokens and each other. Action tokens never look at a noisy (future) token.
         video["n_clean"] = 0: nor at the clean current-frame tokens, so the action velocity does not
-        depend on any video token. video["n_clean"] = 64 (--action-latent, V2.md section 5g): the
+        depend on any video token. video["given"] (jepa_future.validate): {layer: states} that take the place of the video rows'
+        own after that layer. video["n_clean"] = 64 (--action-latent, V2.md section 5g; --jepa-future's rows sit there too): the
         first 64 video rows are the clean current frame, and the action tokens read them, except in
         samples whose video["clean_ok"] [B] is False (no latent). The clean rows then read only the
         prefix and each other: if they read the noisy rows, the future would reach the actions
@@ -516,6 +519,7 @@ class ActionExpert(nn.Module):
             mask = FL.unmask(mask, [n for n in (*[A] * K, V0 - P, C, T - V0 - C) if n])
         keep, feats = (video or {}).get("keep", ()), {}
         stop = (video or {}).get("stop_after", len(self.layers))
+        given = (video or {}).get("given") or {}
         for i, (layer, (k, v)) in enumerate(zip(self.layers, ctx["kv"])):
             if i == stop:
                 break
@@ -528,13 +532,16 @@ class ActionExpert(nn.Module):
                 x = torch.utils.checkpoint.checkpoint(layer, x, k, v, cos, sin, mask, mod, lr, use_reentrant=False)
             else:
                 x = layer(x, k, v, cos, sin, mask, mod, lr)
+            if i + 1 in given:
+                x = torch.cat([x[:, :V0], given[i + 1].to(x.dtype)], 1)
             if i + 1 in keep:
                 feats[i + 1] = x[:, V0:]
         if video is None:
             return self.action_out(self.norm(x))
         if stop < len(self.layers):
             return None, dict(feats=feats)
-        h = video["mod"](len(self.layers), P - A)(self.norm(x), 0)
+        h, mod = self.norm(x), video["mod"](len(self.layers), P - A)
+        h = h if mod is None else mod(h, 0)            # None: --jepa-future, whose rows have no noise time
         return self.action_out(h[:, :P]), dict(video_h=h[:, V0:], feats=feats)
 
 
@@ -769,7 +776,7 @@ class VLA(nn.Module):
     reasoning, value expert, quality input, padded multi-robot action and state); see V2.md."""
 
     def __init__(self, vision, projector, lm, expert_mlp=None, expert_width=EXPERT_WIDTH,
-                 expert_heads=EXPERT_HEADS, action_parts=False, video=None, v2=None):
+                 expert_heads=EXPERT_HEADS, action_parts=False, video=None, v2=None, jepa=None):
         super().__init__()
         self.vision, self.projector, self.lm = vision, projector, lm
         self.n_image = projector.n_tokens          # image tokens of the current frame (N_IMAGE or N_IMAGE_MERGE)
@@ -790,6 +797,7 @@ class VLA(nn.Module):
         self.skip_clean_latent = False
         self.video = None
         self.v2 = None
+        self.jepa = None
         # v2 pads actions and state to a shared size; v1 keeps Bridge's 7 (the same shapes, so the
         # same random draws as before).
         act_dim = (v2 or {}).get("act_dim", ACT_DIM)
@@ -814,6 +822,13 @@ class VLA(nn.Module):
                 with torch.random.fork_rng(devices=[]):
                     torch.manual_seed(4321)
                     self.v2 = V2Parts(lm, v2, act_dim)
+            if jepa is not None:
+                if video is not None:
+                    raise ValueError("the rows that predict V-JEPA 2's features take the place of the video parts: not both")
+                from jepa_future import JepaRows       # here, not at the top: only a run with the flag needs it
+                with torch.random.fork_rng(devices=[]):
+                    torch.manual_seed(2468)
+                    self.jepa = JepaRows(expert_width, lm.n_layers, **jepa)
 
     # -- parameter groups
     def parts(self) -> dict:
@@ -833,6 +848,8 @@ class VLA(nn.Module):
                      vit_head=list(self.vit_head.parameters()))
         if self.video is not None:
             d["video"] = list(self.video.parameters())
+        if self.jepa is not None:
+            d["jepa"] = list(self.jepa.parameters())
         if self.v2 is not None:
             d.update(self.v2.groups())
         n_all = sum(1 for _ in self.parameters())
@@ -1000,10 +1017,13 @@ class VLA(nn.Module):
             out.update(vl)
             return out
         if video_gen is None or not bool(has.any()):
-            v = self.action_velocity(ctx, x_tau, tau, b)
+            v, feats = self.jepa_pass(ctx, x_tau, tau, b) if self.jepa is not None else (self.action_velocity(ctx, x_tau, tau, b), None)
             err = error(v)
             keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
-            return dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+            out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+            if "jepa_delta" in b:            # the one place where a future frame meets the model: the loss of the finished prediction
+                out.update(self.jepa.terms(self.jepa.predict(feats), b, (err.detach() * mask).sum(1), mask.sum(1)))
+            return out
         iv = None
         if bool(has.all()):
             v, vl = self.video_pass(ctx, x_tau, tau, b, video_gen, teacher, kv)
@@ -1025,6 +1045,8 @@ class VLA(nn.Module):
         norms alone with --action-adarms), or with --action-latent the clean current-frame tokens
         alone: never a noisy token, so nothing of the future is needed or denoised. A v2 batch zeroes
         the padded action numbers of the input, so they never reach the robot's own numbers."""
+        if self.jepa is not None:
+            return self.jepa_pass(ctx, x_tau, tau, b)[0]
         x_tau = mask_dims(x_tau, b)
         if self.clean_route():               # with K draws tau is [B, K]; the clean rows have a time of their own, 0
             vid = self.clean_inputs(tau if tau.dim() == 1 else tau[:, 0], b)
@@ -1034,6 +1056,14 @@ class VLA(nn.Module):
             return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, video=self.action_mods(tau, b),
                                act_keys=b.get("action_valid"))[0]
         return self.expert(ctx, x_tau, tau, b["state"], b["act_pos"], self.lm.rope, act_keys=b.get("action_valid"))
+
+    def jepa_pass(self, ctx, x_tau, tau, b, keep=None):
+        """--jepa-future: the actions' velocity beside the rows that predict the future, in training, validation and serving alike,
+        and the rows' states after the layers of keep (default: the one the prediction is read from). b["jepa_open"] [B]: the
+        samples whose actions read the rows (without it: all). Nothing here looks at a target."""
+        rows = self.jepa.rows(b["act_pos"], b.get("jepa_open"), keep=keep, given=b.get("jepa_given"))
+        v, extra = self.expert(ctx, mask_dims(x_tau, b), tau, b["state"], b["act_pos"], self.lm.rope, video=rows, act_keys=b.get("action_valid"))
+        return v, extra["feats"]
 
     def video_pass(self, ctx, x_tau, tau, b, video_gen, teacher=None, kv=None):
         """One expert pass over the action and video tokens of samples that all have latents.
@@ -1535,14 +1565,15 @@ def params_on_meta():
 
 
 def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=None, v2=None, projector=None,
-          empty=False, expert=None):
+          empty=False, expert=None, jepa=None):
     """weights: "hub" (pretrained LM and vision encoder, strictly checked), or "random".
     meta=True builds shapes only (to count parameters without memory or downloads); empty=True
     builds the parameters on the meta device and the buffers on the CPU (train.py's FSDP path).
     video: None, or the VideoParts settings (stage 2b only; stage 3 of the plan).
     v2: None (v1), or the v2.V2Parts settings (stage 2b only; v2.settings_from_args).
     projector: "patch" (256 image tokens) or "merge" (64); default the LM's own (LMS).
-    expert: None (the default layout), or expert_settings(): the action expert's width and MLP."""
+    expert: None (the default layout), or expert_settings(): the action expert's width and MLP.
+    jepa: None, or jepa_future.settings(): the rows that predict the future, which the actions read (stage 2b only)."""
     from transformers import AutoModelForCausalLM, SiglipVisionModel
     if lm_key not in LMS:
         raise ValueError(f"unknown --lm {lm_key}; choose from {', '.join(LMS)}")
@@ -1577,7 +1608,7 @@ def build(lm_key, stage, weights="hub", tiny=False, meta=False, seed=0, video=No
             v2 = dict(v2, tiny=True)
         vla = VLA(vision, proj, lm, expert_mlp=es["mlp"], expert_width=es["width"], expert_heads=es["heads"],
                   action_parts=stage == "2b", video=video if stage == "2b" else None,
-                  v2=v2 if stage == "2b" else None)
+                  v2=v2 if stage == "2b" else None, jepa=jepa if stage == "2b" else None)
     if meta or empty:
         return vla
     if tiny:
@@ -1718,6 +1749,14 @@ def video_settings(a):
                 action_latent=bool(a.get("action_latent")))      # missing (before 24 Dec): the actions read no latent
 
 
+def jepa_settings(a):
+    """The future rows' settings of build() (jepa_future.settings), or None for a run without --jepa-future."""
+    if not (a if isinstance(a, dict) else vars(a)).get("jepa_future"):
+        return None
+    import jepa_future
+    return jepa_future.settings(a)
+
+
 def projector_of(a) -> str:
     """The projector a run used (train.py's arguments or a checkpoint's "args"). A checkpoint from
     before the 256-token projector records none: it used the 2 x 2 merge."""
@@ -1737,6 +1776,7 @@ def build_from_args(a, stage=None, tiny=None, **kw):
         v2 = W.settings_from_args(a)
     kw.setdefault("weights", "random")
     kw.setdefault("expert", expert_settings(a))
+    kw.setdefault("jepa", jepa_settings(a))
     return build(a["lm"], stage, tiny=a.get("tiny", False) if tiny is None else tiny,
                  video=video_settings(a) if stage == "2b" else None, v2=v2, projector=projector_of(a), **kw)
 
