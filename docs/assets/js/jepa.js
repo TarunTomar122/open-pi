@@ -2,7 +2,7 @@
 // { updated_utc, step, total_steps, status, attempts: [{ attempt, code, started_utc, train: [[step, flow, fvu]], val: [[step, flow, fvu, fvu_moving]] }] }
 (function () {
   "use strict";
-  var COLORS = ["#2f6690", "#3f7d3a", "#b4561f", "#7a5aa6"];
+  var LINE = "#2f6690", DOTS = "#b4561f";
   function $(id) { return document.getElementById(id); }
   function num(v) { return Math.round(v).toLocaleString("en-US"); }
   function day(t, time) {
@@ -24,8 +24,7 @@
   function chart(box, d, col, guess, label) {
     box.textContent = "";
     var W = Math.max(240, box.clientWidth), H = W < 520 ? 260 : 300, m = { l: 36, r: 14, t: 26, b: 44 };
-    var all = [], xs = [];
-    d.attempts.forEach(function (a) { a.train.concat(a.val).forEach(function (r) { xs.push(r[0]); all.push(r[col]); }); });
+    var rows = d.train.concat(d.val), xs = rows.map(function (r) { return r[0]; }), all = rows.map(function (r) { return r[col]; });
     var xt = nice(Math.max.apply(null, xs), W < 420 ? 3 : 4), xMax = Math.min(d.total_steps, Math.ceil(Math.max.apply(null, xs) / xt) * xt);
     var yMax = Math.max(1.2, Math.ceil(Math.max.apply(null, all) / 0.2) * 0.2); if (guess) yMax = 1.2;
     function X(v) { return m.l + (W - m.l - m.r) * v / xMax; }
@@ -37,24 +36,40 @@
     }
     for (var x = 0; x <= xMax + 1e-9; x += xt) svg("text", { x: Math.min(X(x), W - m.r), y: H - m.b + 20, "text-anchor": x === 0 ? "start" : X(x) > W - m.r - 20 ? "end" : "middle" }, s, num(x));
     svg("text", { x: (m.l + W - m.r) / 2, y: H - 4, "text-anchor": "middle" }, s, "Training steps");
-    d.attempts.forEach(function (a, i) {
-      var c = COLORS[i % COLORS.length], first = a.train[0];
-      if (i && first) {
-        var rx = X(first[0]), end = rx > W * 0.6;
-        svg("line", { x1: rx, x2: rx, y1: m.t, y2: H - m.b, stroke: c, "stroke-width": 2, "stroke-dasharray": "3 4" }, s);
-        svg("text", { x: rx + (end ? -6 : 6), y: 14 , "text-anchor": end ? "end" : "start" }, s, "Restart, " + day(a.started_utc)).style.fill = c;
-      }
-      if (a.train.length) svg("path", { d: a.train.map(function (r, j) { return (j ? "L" : "M") + X(r[0]).toFixed(1) + " " + Y(r[col]).toFixed(1); }).join(""), fill: "none", stroke: c, "stroke-width": 2.5, "stroke-linejoin": "round", "stroke-linecap": "round" }, s);
-    });
+    if (d.train.length) svg("path", { d: d.train.map(function (r, j) { return (j ? "L" : "M") + X(r[0]).toFixed(1) + " " + Y(r[col]).toFixed(1); }).join(""), fill: "none", stroke: LINE, "stroke-width": 2.5, "stroke-linejoin": "round", "stroke-linecap": "round" }, s);
     if (guess) {
       svg("line", { x1: m.l, x2: W - m.r, y1: Y(1), y2: Y(1), stroke: "#9a4a1f", "stroke-width": 1.5, "stroke-dasharray": "7 5" }, s);
       svg("text", { x: m.l + 6, y: Y(1) - 10, "class": "guess" }, s, "1.0 = guessing nothing changes");
       svg("text", { x: m.l + 6, y: Y(0) - 8 }, s, "0 = a perfect prediction");
     }
-    d.attempts.forEach(function (a, i) {
-      a.val.forEach(function (r) { svg("circle", { cx: X(r[0]), cy: Y(r[col]), r: 6, fill: "#fff", stroke: COLORS[i % COLORS.length], "stroke-width": 3 }, s); });
-    });
+    d.val.forEach(function (r) { svg("circle", { cx: X(r[0]), cy: Y(r[col]), r: 6, fill: "#fff", stroke: DOTS, "stroke-width": 3 }, s); });
+    for (var i = 1; i < d.train.length; i++) {
+      var p = d.train[i - 1], q = d.train[i];
+      if (p[0] <= FIX.step && q[0] > FIX.step) { mark(box, X(FIX.step), Y(p[col] + (q[col] - p[col]) * (FIX.step - p[0]) / (q[0] - p[0])), W, H); break; }
+    }
   }
+  // The one event we mark on the curves: a small dot. Its words show on hover, tap or keyboard focus.
+  var FIX = { step: 6244, text: "Step 6,244 (29 Dec): we fixed the prediction rows so each one looks at its own part of the picture (--jepa-look 1) and resumed the run; no training of the moves was lost." };
+  function mark(box, x, y, W, H) {
+    var b = document.createElement("button"), tip = document.createElement("div");
+    b.type = "button"; b.className = "fixmark"; b.style.left = x + "px"; b.style.top = y + "px"; b.setAttribute("aria-label", FIX.text);
+    tip.className = "tip"; tip.textContent = FIX.text.replace("--jepa-look 1", "\u2011\u2011jepa\u2011look\u00a01"); tip.hidden = true; tip.setAttribute("aria-hidden", "true");
+    box.appendChild(b); box.appendChild(tip);
+    function show() {
+      tip.hidden = false;
+      tip.style.left = Math.max(0, Math.min(x - tip.offsetWidth / 2, W - tip.offsetWidth)) + "px";
+      tip.style.top = (y < H / 2 ? y + 14 : y - 14 - tip.offsetHeight) + "px";
+    }
+    function hide() { tip.hidden = true; }
+    b.addEventListener("pointerenter", function (e) { if (e.pointerType === "mouse") show(); });
+    b.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") hide(); });
+    b.addEventListener("click", show); b.addEventListener("focus", show); b.addEventListener("blur", hide);
+    b.addEventListener("keydown", function (e) { if (e.key === "Escape") hide(); });
+    b.hideTip = hide;
+  }
+  document.addEventListener("pointerdown", function (e) {      // a tap anywhere else closes it
+    [].forEach.call(document.querySelectorAll(".fixmark"), function (b) { if (!b.contains(e.target)) b.hideTip(); });
+  });
   function keys(d) {
     [].forEach.call(document.querySelectorAll("#charts .key"), function (k) {
       k.textContent = "";
@@ -62,13 +77,22 @@
         var e = document.createElement("span"); e.textContent = text; e.style.setProperty("--c", c);
         if (ring) e.className = "ring"; k.appendChild(e);
       }
-      var many = d.attempts.length > 1;
-      d.attempts.forEach(function (a, i) { item((many ? "Attempt " + a.attempt + ", d" : "D") + "emos it trains on", COLORS[i % COLORS.length]); });
-      if (d.attempts.some(function (a) { return a.val.length; })) item("Demos it has never seen", many ? "#5f5a52" : COLORS[0], true);
+      item("Demos it trains on", LINE);
+      if (d.val.length) item("Demos it has never seen", DOTS, true);
     });
   }
+  // The run was resumed with a fix, so the file may hold several attempts. Join them into one curve: each attempt counts up to the first step of the next.
+  function join(d) {
+    d.train = []; d.val = [];
+    d.attempts.forEach(function (a, i) {
+      var later = d.attempts.slice(i + 1).filter(function (n) { return n.train.length; }).map(function (n) { return n.train[0][0]; });
+      var end = Math.min.apply(null, later.concat(Infinity));
+      ["train", "val"].forEach(function (k) { d[k] = d[k].concat(a[k].filter(function (r) { return r[0] < end; })); });
+    });
+    ["train", "val"].forEach(function (k) { d[k].sort(function (a, b) { return a[0] - b[0]; }); });
+  }
   function draw(d) {
-    var a = d.attempts[d.attempts.length - 1], t = a.train, l = t[t.length - 1], f = d.attempts[0].train[0];
+    var t = d.train, l = t[t.length - 1], f = t[0];
     $("nodata").hidden = true; $("nowbox").hidden = $("charts").hidden = false; $("state").hidden = !l;
     $("step").textContent = "Step " + num(d.step) + " of " + num(d.total_steps) + " (" + (100 * d.step / d.total_steps).toFixed(1) + "%)";
     $("when").textContent = "Last updated: " + day(d.updated_utc, true);
@@ -90,7 +114,7 @@
     if (!r.ok) throw new Error(r.status + " jepa-metrics.json");
     return r.json();
   }).then(function (d) {
-    draw(d);
+    join(d); draw(d);
     var w = innerWidth, timer;
     addEventListener("resize", function () { clearTimeout(timer); timer = setTimeout(function () { if (innerWidth !== w) { w = innerWidth; draw(d); } }, 150); });
   }).catch(function () { $("nodata").textContent = "The numbers did not load. Please reload the page."; });

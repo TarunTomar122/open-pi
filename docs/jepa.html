@@ -37,6 +37,12 @@
   #charts .key { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 14px; font-size: 15px; line-height: 1.4; color: #3a3a3a; }
   #charts .key span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; background: var(--c); }
   #charts .key span.ring::before { background: #fff; box-shadow: inset 0 0 0 3px var(--c); }
+  /* The small dot that marks the fix: 7 px to see, 40 px to tap. */
+  #charts .fixmark { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  #charts .fixmark::before { content: ""; position: absolute; left: 16.5px; top: 16.5px; width: 7px; height: 7px; border-radius: 50%; background: #1d3f5a; box-shadow: 0 0 0 1px #fff; }
+  #charts .fixmark:hover::before, #charts .fixmark:focus::before { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #2f6690; }
+  #charts .fixmark:focus { outline: none; }
+  #charts .tip { width: 250px; max-width: 100%; box-sizing: border-box; }
   /* Side by side: headings, texts and charts each share a row, so both charts start at the same height. */
   @media (min-width: 760px) {
     .pair { display: grid; grid-template: auto auto auto / repeat(2, minmax(0, 1fr)); grid-auto-flow: column; column-gap: 24px; }
@@ -143,6 +149,6 @@
   <footer><a href="index.html">About the open-π1 project →</a></footer>
 </div>
 </main>
-<script src="assets/js/jepa.js?v=4"></script>
+<script src="assets/js/jepa.js?v=5"></script>
 </body>
 </html>
