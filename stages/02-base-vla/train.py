@@ -102,6 +102,12 @@ two-arm robot; --wrist-dropout 0.15 under the recipe; V2.md, section 5e);
 it stays 0 by default, also under --recipe v2, until the wrist sidecars are packed.
   uv run stages/02-base-vla/train.py --stage 2b --recipe v2 --lm qwen3 --run-id v2-qwen3-1 \\
       --init outputs/stage2/s2a-qwen3-1/final.pt --v2-data <module>:<function>
+Stage 5 (practice in the simulator; stage5.py, V2.md section 5m; off unless asked for). --init-weights <file> starts a new run
+from every weight of another stage-2b run, at step 0 with a fresh optimiser; --practice-root mixes packed practice steps into
+the robot draws, beside Bridge or the whole v2 loader; --no-video-data trains no video (only what turns the current
+frame's latent into an input of the actions goes on training); --turn-share sets
+Bridge's share of episodes with a large wrist turn. tools/sim_practice/stage5_driver.py has the settings of a round. Such a run is
+marked sim_data and never published.
 Both: AdamW (0.9, 0.95), weight decay 0 (0.01 on the weight matrices in run v2's 2b), gradient clipping at 1.0, float32 weights with bfloat16
 autocast, activations recomputed in the LM and the vision encoder. Losses are averaged over the
 answer tokens, FAST tokens and valid chunk steps of the whole batch, so splitting a batch into
@@ -158,6 +164,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import signal
 import sys
 import time
@@ -1277,6 +1284,26 @@ def parse_args(argv=None):
     ug.add_argument("--hide-stitched-wrists", action="store_true",
                     help="with --wrist 1: train those stores without a wrist view until they have their wrist pairs, instead of on the "
                          "stretched halves of that picture (or OPI_V2_HIDE_STITCHED_WRISTS=1; load_options.py). Rows with a pair keep both views")
+    pg = ap.add_argument_group("practice in the simulator (stage 5; stage5.py, V2.md section 5m)")
+    pg.add_argument("--init-weights", default=None,
+                    help="2b: start a new run (step 0, a fresh optimiser) from every weight of this stage-2b final.pt, weights/step<N>.pt or "
+                         "ckpt/latest.pt: its evaluation EMA if it has one. The settings that shape the model must be the same")
+    pg.add_argument("--init-raw", action="store_true", help="with --init-weights: its raw weights, not its evaluation EMA")
+    pg.add_argument("--practice-root", default=None, help="packed practice data (stage5.py pack); the run is then marked sim_data and not published")
+    pg.add_argument("--practice-share", type=float, default=0.5, help="share of the robot draws that are practice steps")
+    pg.add_argument("--practice-demo-share", type=float, default=0.4,
+                    help="share of those that are scripted demonstrations (all of them, as long as there is nothing else, and none without any)")
+    pg.add_argument("--practice-rounds", type=int, default=2, help="how many of the latest rounds to train on")
+    pg.add_argument("--no-video-data", action="store_true",
+                    help="with --video and --init-weights: keep the video parts, but no latent cache, no teacher and no video loss. Actions that "
+                         "read the clean current frame (--action-latent) still get it, from the frozen encoder, and its input parts still train")
+    pg.add_argument("--turn-share", type=float, default=0.0,
+                    help="this share of Bridge's draws comes from episodes whose wrist turns by more than 45 degrees before the grasp (0: as the "
+                         "data has them). Bridge alone or Bridge in the v2 loader; not with --turn-boost")
+    pg.add_argument("--merged-final", action="store_true",
+                    help="final.pt holds the evaluation EMA as the weights too, and the last full checkpoint goes: a short run's files take a quarter of the disk")
+    pg.add_argument("--keep-free-gb", type=float, default=0,
+                    help="with --merged-final on one GPU: a full checkpoint that would leave less than this free on the disk is not written (0: always)")
     ap.add_argument("--smoke", action="store_true",
                     help="laptop test: small random models of the same classes, a made-up data root, a few short steps")
     ap.add_argument("--no-publish", action="store_true")
@@ -1316,6 +1343,21 @@ def parse_args(argv=None):
     a.projector = a.projector or V.LMS[a.lm]["projector"]
     if a.text_max_len is None:      # the same room for text whatever the image takes
         a.text_max_len = 2 + V.PROJECTOR_TOKENS[a.projector] + (94 if a.smoke else 318)
+    if (a.init_weights or a.practice_root or a.turn_share) and a.stage != "2b":
+        ap.error("--init-weights, --practice-root and --turn-share belong to stage 2b")
+    if a.init_weights and (a.init or a.video_debug_from):
+        ap.error("--init-weights does not go with --init or --video-debug-from")
+    if a.init_raw and not a.init_weights:
+        ap.error("--init-raw belongs to --init-weights")
+    if a.practice_root and (a.overfit or a.frame_importance):
+        ap.error("--practice-root does not go with --overfit or --frame-importance")
+    if a.practice_root and not (0.01 <= a.practice_share <= 0.99 and 0 <= a.practice_demo_share <= 1 and a.practice_rounds >= 0):
+        ap.error("--practice-share lies between 0.01 and 0.99, --practice-demo-share between 0 and 1, --practice-rounds is 0 or more")
+    if a.turn_share and (not 0.01 <= a.turn_share <= 0.99 or a.overfit or a.frame_importance or a.turn_boost != 1):
+        ap.error("--turn-share is 0 (off) or between 0.01 and 0.99, without --overfit, --frame-importance or --turn-boost")
+    a.sim_data = bool(a.practice_root)      # also from the weights it starts from (stage5.load_weights) or its own checkpoint
+    if a.practice_root:
+        a.no_publish = True
     if (a.video or a.video_debug_from) and a.stage != "2b":
         ap.error("--video belongs to stage 2b")
     if a.video_debug_from:
@@ -1327,7 +1369,7 @@ def parse_args(argv=None):
         a.no_publish = True
         a.data_root = a.data_root or str(V.REPO / "outputs" / "smoke" / "data")
         a.page_out = a.page_out or str(V.REPO / "outputs" / "smoke" / "run-page")
-        if a.stage == "2b" and a.init is None:
+        if a.stage == "2b" and a.init is None and not a.init_weights:
             a.init = "none"
     if a.cooldown_frac is not None and a.decay_frac is None:
         a.decay_frac = a.cooldown_frac
@@ -1376,7 +1418,7 @@ def parse_args(argv=None):
     if a.state_clip < 1:
         ap.error("--state-clip must be at least 1")
     a.action_scale = "range"          # not a flag: how the arm's movements are scaled, $OPI_V2_ACTION_SCALE as the v2 loader reads it
-    if a.stage == "2b" and (a.recipe == "v2" or a.v2_data != "bridge"):          # a v1 run never reads it
+    if a.stage == "2b" and (a.recipe == "v2" or a.v2_data != "bridge" or a.init_weights and v2_settings(a) is not None):          # a v1 run never reads it
         sys.path.append(str(HERE.parent / "06-v2-data"))
         import load_options
         try:
@@ -1411,7 +1453,9 @@ def parse_args(argv=None):
     # The clean current-frame latent as an input of the actions (V2.md, section 5g): it needs the video
     # parts' clean tokens, and a latent for every robot, as the policy server gives it one.
     coupled = bool(a.video and a.video_all) and a.v2_data != "bridge"
-    if a.video_augment and not coupled:
+    if a.no_video_data and not (a.video and a.init_weights):
+        ap.error("--no-video-data needs --video and --init-weights")
+    if a.video_augment and not coupled and not a.no_video_data:
         ap.error("--video-augment 1 needs --video, --video-all 1 and a v2 loader")
     if a.video_augment is None:
         a.video_augment = int(a.recipe == "v2" and coupled)
@@ -1445,6 +1489,8 @@ def parse_args(argv=None):
         ap.error(f"--flow-draws {a.flow_draws} with --action-adarms is not built: add --flow-draws 1")
     if a.flow_draws > 5 and a.fast_experts:
         ap.error(f"--fast-experts tells 8 groups of tokens apart, and 3 are the video's: --flow-draws 5 at most, not {a.flow_draws}")
+    if a.merged_final and not a.eval_ema:
+        ap.error("--merged-final needs --eval-ema")
     if a.high_text_weight:
         a.text_weight = max(a.text_weight, 0.3)
     a.text_batch = a.text_batch or a.batch
@@ -1539,6 +1585,9 @@ def build_model(a, device):
         if V.MARKERS_KEY not in got:
             vla.lm.init_markers()        # from the loaded word table
         return vla, f"the stage-2b checkpoint {Path(a.video_debug_from).name} (step {ck['step']}); new video parts (a debug run)"
+    if a.init_weights:
+        import stage5 as S5
+        return vla, S5.load_weights(vla, a)
     if a.init in (None, ""):
         raise SystemExit("stage 2b needs --init <stage-2a final.pt> (or --init none for a test)")
     if a.init == "none":
@@ -1925,7 +1974,39 @@ def settle_text(a, recs, was_args=None):
         refuse_change(a, "other image-text records (" + ("; ".join(diff) or same) + ")")
 
 
+# Stage 5's settings and what a checkpoint without them had. The practice data itself is compared by its contents (practice_used).
+PRACTICE_OFF = dict(init_weights=None, practice_root=None, no_video_data=False, turn_share=0.0, merged_final=False)
+
+
+def check_practice_args(a, was_args):
+    """A resume that turns one of stage 5's settings on, off or over is refused; a file or folder may lie elsewhere."""
+    for k, off in PRACTICE_OFF.items():
+        was, now = was_args.get(k, off), getattr(a, k, off)
+        if k in ("init_weights", "practice_root"):
+            was, now = bool(was), bool(now)
+        if was != now:
+            sys.exit(f"the checkpoint was made with {k}={was}, not {now}; use a new --run-id")
+    if getattr(a, "practice_root", None):
+        for k in ("practice_share", "practice_demo_share"):
+            if was_args[k] != getattr(a, k):
+                sys.exit(f"the checkpoint was made with {k}={was_args[k]}, not {getattr(a, k)}; use a new --run-id")
+    if was_args.get("sim_data"):
+        a.sim_data = a.no_publish = True
+
+
+def practice_frames(a, norm, chunk_len, future, was_args):
+    """The packed practice steps of a stage-5 run (stage5.PracticeFrames), with their hash in the run's arguments; a resume on
+    other ones is refused."""
+    import stage5 as S5
+    f = S5.PracticeFrames(a.practice_root, norm, chunk_len, a.practice_rounds, future)
+    a.practice_used = f.contents()
+    if was_args is not None and was_args.get("practice_used") != a.practice_used:
+        refuse_change(a, f"other practice data ({was_args.get('practice_used')}, now {a.practice_used})")
+    return f
+
+
 def check_resume_args(a, was_args):
+    check_practice_args(a, was_args)
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
               "vit_head_text", "history", "reasoning", "value", "quality", "act_dim", "projector", "expert_width",
               "expert_mlp", "instruction_dropout", "action_negatives", "frame_importance", "action_latent",
@@ -2027,7 +2108,7 @@ def train(a, dist):
             MG.repair(shard_dir)
         dist.barrier()
     have_ckpt = (shard_dir / "meta.pt").exists() if dist.on else ckpt_path.exists()
-    if (out / "results.json").exists() and have_ckpt:
+    if (out / "results.json").exists() and (have_ckpt or a.merged_final and (out / "final.pt").exists()):
         last = json.loads((out / "results.json").read_text())["step"]
         if a.steps <= last:      # 0 = the default length, which the finished run reached
             print(f"run {a.run_id} finished at step {last}; pass a larger --steps (and --allow-more-steps) to continue it", flush=True)
@@ -2057,11 +2138,15 @@ def train(a, dist):
         starts_from = None
     else:
         vla, starts_from = build_model(a, device)
+    if a.init_weights and starts_from and dist.main:
+        print(f"starts from {starts_from}", flush=True)
     cache = None
+    with_video = a.video and not a.no_video_data      # --no-video-data: the video parts are there, but no video is trained
     if a.video:
-        from latents import LatentCache
-        cache = LatentCache(paths=paths)
-        if not resume and (full is not None or not dist.on):     # on a resume the statistics come back with the weights
+        if with_video:
+            from latents import LatentCache
+            cache = LatentCache(paths=paths)
+        if not resume and not a.init_weights and (full is not None or not dist.on):     # on a resume and from --init-weights the statistics come with the weights
             mean, std = latent_stats(cache, a.latent_stats_frames, a.seed)
             for m in (vla, full):
                 if m is not None:
@@ -2077,8 +2162,8 @@ def train(a, dist):
     rs = MG.SEED_STEP * dist.rank          # each GPU's own random streams; GPU 0's are the one-GPU ones
     shards = None
     if dist.on:
-        vla.uniform_video = bool(a.video)      # every rank runs the same layers (multigpu.py)
-        teacher = V.EmaTeacher(vla) if a.video and a.self_flow_weight > 0 else None
+        vla.uniform_video = bool(with_video)      # every rank runs the same layers (multigpu.py)
+        teacher = V.EmaTeacher(vla) if with_video and a.self_flow_weight > 0 else None
         v2t = None
         if v2s is not None:
             import v2 as W
@@ -2117,13 +2202,14 @@ def train(a, dist):
     gen = torch.Generator().manual_seed(a.seed + 1 + rs)          # flow noise and times (CPU, so resumes match)
     vgen = torch.Generator().manual_seed(a.seed + 7 + rs)         # video noise, times and self-flow tokens: their own stream
     if not dist.on:
-        teacher = V.EmaTeacher(vla).to(device) if a.video and a.self_flow_weight > 0 else None
+        teacher = V.EmaTeacher(vla).to(device) if with_video and a.self_flow_weight > 0 else None
         v2t = None
         if v2s is not None:        # run v2: the value expert's slow copy, the advantage buffer and the quality draws
             import v2 as W
             v2t = W.Trainer(vla, v2s, seed=a.seed, quality_start=a.quality_start, ema_decay=a.value_ema).to(device)
     venc = None
-    if a.video and v2s is not None and a.video_all and a.v2_data != "bridge":
+    if a.video and v2s is not None and (a.video_all and a.v2_data != "bridge"
+                                        or a.action_latent and (a.practice_root or a.no_video_data)):      # their current frames
         # every v2 loader source but Bridge brings its video targets as frames; a frozen encoder outside
         # the model makes their latents on this GPU (V2.md, section 5c)
         import video_encoder as VE
@@ -2173,6 +2259,10 @@ def train(a, dist):
         step, starts_from = ck["step"], ck["starts_from"]
         del ck
         print(f"resumed from step {step}", flush=True)
+    if a.sim_data and dist.main:
+        import stage5 as S5
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "PRIVATE").write_text(S5.PRIVATE_NOTE)
     ema = None
     if a.eval_ema > 0:
         ema = EvalEma(vla, a.eval_ema, a.eval_ema_every, "cpu" if a.eval_ema_device == "cpu" else device)
@@ -2283,8 +2373,14 @@ def train(a, dist):
         # A cache that is missing or lacks an instruction stops the run. Only a source without any instruction
         # gets the head's null vector (v2.collate).
         text_table = require_text_table(tf_, a.smoke) if a.vit_head_text and a.v2_data == "bridge" else None
-        src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, cache, text=text_table)
-        vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, cache, text=text_table)
+        lat = cache
+        if a.no_video_data:
+            import stage5 as S5
+            lat = S5.NoLatents()
+        src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, lat, text=text_table)
+        vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, lat, text=text_table)
+        if a.no_video_data:
+            src, vsrc = (S5.NowOnly(s_, a.action_latent, a.video_augment) for s_ in (src, vsrc))
         if a.vit_head_text:
             print(vit_text_report(src, vsrc, smoke=a.smoke) + f"; text dropout {a.vit_text_dropout:g} in training", flush=True)
         if hasattr(src, "quality_problems"):
@@ -2320,6 +2416,12 @@ def train(a, dist):
                 raise SystemExit("v2: FAST check failed: " + "; ".join(fast_problems) + ". Run fast_refit.py on every "
                                  "source and pass its folder with --fast-dir (V2.md, section 2)")
         mix = src
+        practice = None
+        if a.practice_root:
+            import stage5 as S5
+            future = S5.video_future(src)
+            pf = practice_frames(a, tf_.norm, tf_.chunk_len, future, was_args)
+            practice = S5.PracticeSource(pf, fast, aug, a.vit_head_text, len(future) if with_video else 0, a.action_latent, a.video_augment, with_video)
 
         def robot_stream(src, at, settings):
             """(the source the draws come from, a batch iterator over it from step `at` on)."""
@@ -2335,7 +2437,18 @@ def train(a, dist):
                 sampler = W.PairedImportance(pool, a.seed, src.partner, at * a.batch, a.batch, a.fi_warmup, a.fi_cycle, N=src.N)
             else:
                 turn = src.turn_draws(a.turn_boost, a.turn_deg, a.seed) if a.turn_boost > 1 else None
+                if a.turn_share or practice is not None:
+                    import stage5 as S5
+                if a.turn_share:
+                    turn = S5.TurnShare(src, a.turn_share, a.seed)
+                    print("turn share: " + "; ".join(turn.lines), flush=True)
                 sampler = W.PairedNumbered(pool, a.seed, src.partner, at * a.batch, turn=turn)
+                if practice is not None:
+                    partner, src = src.partner, S5.MixedSource(src, practice)
+                    sampler = S5.MixPairs(lambda start: W.PairedNumbered(pool, a.seed, partner, start, turn=turn), practice.f, src.first,
+                                          a.practice_share, a.practice_demo_share, a.seed, at * a.batch)
+                    print(f"practice: {practice.f.summary()}; {sampler.k}% of the robot draws, {sampler.demos:.0%} of those demonstrations; the "
+                          "run is private (sim_data)", flush=True)
             mine = RankSlice(sampler, a.batch, dist.rank, dist.world)
             per = dict(batch_size=a.micro_batch, drop_last=True)
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
@@ -2389,7 +2502,7 @@ def train(a, dist):
             val_idx, fixed_idx = dist.broadcast((val_idx, fixed_idx))
         fixed_loaders = {k: val_batches(v.tolist()) for k, v in fixed_idx.items() if len(v)}
         val_loader = val_batches(val_idx)
-        if a.video:      # the video checks per source (v2.source_checks)
+        if with_video:      # the video checks per source (v2.source_checks)
             v2_source_loader = DataLoader(W.V2Samples(vsrc, prompter, v2s, train=False), collate_fn=W.collate, num_workers=workers,
                                           batch_sampler=share.mine(W.source_batches(vsrc, a.val_video_samples, a.val_batch, a.seed + 4)),
                                           worker_init_fn=stay_through_a_stop)
@@ -2414,7 +2527,10 @@ def train(a, dist):
                 print("WARNING wrist camera: no held-out sample has a wrist view (no wrist sidecar under the v2 stores, "
                       "or --v2-data bridge): the run trains as without it", flush=True)
         train_frames = getattr(src, "f", tf_)
-        if venc is not None:
+        if venc is not None and a.v2_data == "bridge":
+            print(f"the clean current frame: encoded in each step by {venc.describe()}, outside the model, for the practice samples"
+                  + (" and Bridge's (--no-video-data)" if a.no_video_data else "; Bridge's latents from the cache"), flush=True)
+        elif venc is not None:
             on = [n for n, s_ in zip(getattr(src, "names", []), getattr(src, "sets", [])) if getattr(s_, "video", "") == "frames"]
             # Bridge as frames keeps the training statistics: they are of its own latents by the same encoder
             own = settle_latent_stats(a, src, vsrc, [n for n in on if n != "bridge"], VE.encoder_id(venc), was_args) if a.latent_stats == "per_source" else {}
@@ -2456,9 +2572,25 @@ def train(a, dist):
         train_codes = FC.load_checked(codes_dir, train_frames, fast, "train", seed=a.seed) if codes_dir else None
         # Numbered: each draw carries its number, which seeds its crop and colour jitter, so a resumed
         # run sees the same pictures.
-        robot_loader = loader(RobotSamples(train_frames, prompter, fast, latents=cache, codes=train_codes, augment=aug,
+        bridge_order = lambda start: ResumableOrder(pool, a.seed, start)
+        if a.turn_share:
+            import stage5 as S5
+            turned = S5.turned_rows(train_frames)
+            bridge_order = lambda start: S5.TurnOrder(ResumableOrder, turned, a.turn_share, a.seed, start)
+            print(f"turn share: {turned.mean():.1%} of Bridge's rows are in episodes with a wrist turn above 45 degrees; they get "
+                  f"{a.turn_share:.0%} of its draws", flush=True)
+        robot_frames, robot_codes, order = train_frames, train_codes, bridge_order(step * a.batch)
+        if a.practice_root:
+            import stage5 as S5
+            practice = practice_frames(a, norm, train_frames.chunk_len, train_frames.future, was_args)
+            robot_frames = S5.MixedFrames(train_frames, practice)
+            robot_codes = S5.MixedCodes(train_codes, practice, fast) if train_codes is not None else None
+            order = S5.MixOrder(bridge_order, practice, len(train_frames), a.practice_share, a.practice_demo_share, a.seed, step * a.batch)
+            print(f"practice: {practice.summary()}; {order.k}% of the robot draws, {order.demos:.0%} of those demonstrations; the "
+                  "run is private (sim_data)", flush=True)
+        robot_loader = loader(RobotSamples(robot_frames, prompter, fast, latents=cache, codes=robot_codes, augment=aug,
                                            text_dropout=a.vit_text_dropout, **text_kw),
-                              RankSlice(Numbered(ResumableOrder(pool, a.seed, step * a.batch), step * a.batch), a.batch,
+                              RankSlice(Numbered(order, step * a.batch), a.batch,
                                         dist.rank, dist.world), a.micro_batch, workers, device)
         print(f"robot frames: crop and colour jitter {'on' if aug else 'off'} in training, off in validation | FAST codes "
               f"{'precomputed' if train_codes is not None else 'encoded while loading'}", flush=True)
@@ -2474,7 +2606,7 @@ def train(a, dist):
             print(f"swap check: {swap.n} validation frames"
                   + (f"; no {' or '.join(swap.skipped)} swap (one value on more than half the frames)" if swap.skipped else ""),
                   flush=True)
-        if a.video:      # the video checks: held-out frames of the cached validation episodes
+        if with_video:      # the video checks: held-out frames of the cached validation episodes
             vval = BridgeFrames("val", root=a.data_root, latents=True, state_clip=a.state_clip, action_clip=a.action_clip, action_scale=a.action_scale)
             vidx = fixed_subset(len(vval), min(a.val_video_samples, len(vval)), a.seed + 4)
             vval_codes = FC.load_checked(codes_dir, vval, fast, "val", seed=a.seed) if codes_dir else None
@@ -2526,7 +2658,7 @@ def train(a, dist):
                 losses.append({"key": "reason", "label": "Reasoning text (language model)"})
             if a.value:
                 losses.append({"key": "value", "label": "Value, distributional TD (value expert)"})
-        if a.video:
+        if with_video:
             losses.append({"key": "video", "label": "Future video latents (action expert)"})
             if a.self_flow_weight > 0:
                 losses.append({"key": "selfflow", "label": "Self-flow, 1 - cosine (action expert)"})
@@ -2623,6 +2755,12 @@ def train(a, dist):
             extra["v2"] = v2t.state_dict()
         if ema is not None:
             extra["eval_ema"] = ema.state_dict()
+        if a.merged_final and a.keep_free_gb:      # the new file stands beside the old one until it is whole
+            size = 1.2 * sum(p.numel() for p in vla.parameters()) * 4 * 4       # weights, two moments, the evaluation EMA
+            free = shutil.disk_usage(out).free
+            if free - size < a.keep_free_gb * 1e9:
+                print(f"NOT saved at step {at}: {free / 1e9:.0f} GB free on the disk, {size / 1e9:.0f} needed and {a.keep_free_gb:.0f} to be left", flush=True)
+                return
         whole = dict(model=vla.state_dict(), opt=opt.state_dict(), gen=gen.get_state(),
                      torch_rng=torch.get_rng_state(), step=at, args=vars(a), params=counts,
                      starts_from=starts_from, saved=datetime.now(timezone.utc).isoformat(), **extra)
@@ -2807,7 +2945,10 @@ def train(a, dist):
               f"{a.crop_scale[0]:g}-{a.crop_scale[1]:g}, ratio {a.crop_ratio[0]:g}-{a.crop_ratio[1]:g} | vision gradient "
               f"check {'every ' + str(a.grad_diag_every) + ' steps' if a.grad_diag_every else 'off'}", flush=True)
     print("parameters: " + ", ".join(f"{k} {v:,}" for k, v in counts.items()), flush=True)
-    if a.video:
+    if a.no_video_data:
+        print("video: no target, no teacher, no video loss; " + ("only the input parts train, through which the actions read the clean current frame"
+              if a.action_latent else "its parts stay as they are"), flush=True)
+    elif a.video:
         print(f"video: weight {a.video_weight:g}, motion weight {a.video_motion_weight:g}, self-flow {a.self_flow_weight:g} (student layer {vla.video.student_layer}, "
               f"teacher layer {vla.video.teacher_layer}, EMA {a.ema_decay}), schedule shift {a.video_shift:g}, second-time "
               f"share {a.video_mask_ratio:g}, clean current frame {'on' if not a.no_video_context else 'off'}, adaptive norm "
@@ -2931,7 +3072,7 @@ def train(a, dist):
                 n_flow = count(rb, "action_mask", lambda t: t.float())
                 f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
                 use_vit = a.vit_action_loss_weight > 0
-                n_vid = float(sum(V.video_tokens(b) for b in rb)) if a.video else 0     # frames past the end do not count
+                n_vid = float(sum(V.video_tokens(b) for b in rb)) if with_video else 0     # frames past the end do not count
                 if v2t is not None:
                     n_reason = count(rb, "reason_tgt", lambda t: t >= 0)
                     n_value = count(rb, "v_has", lambda t: t.float())
@@ -2971,11 +3112,11 @@ def train(a, dist):
                     with amp:
                         if v2t is not None:
                             o = v2t.robot_loss(b, gen, step, train_vision=vision_on, vit=use_vit,
-                                               video_gen=vgen if a.video else None, teacher=teacher,
+                                               video_gen=vgen if with_video else None, teacher=teacher,
                                                vit_text=a.vit_head_text, **back)
                         else:
                             o = vla.robot_loss(b, gen, train_vision=vision_on, vit=use_vit,
-                                               video_gen=vgen if a.video else None, teacher=teacher,
+                                               video_gen=vgen if with_video else None, teacher=teacher,
                                                vit_text=a.vit_head_text)
                         loss = (o["fast_sum"] / max(n_fast, 1) + o["flow_sum"] / max(n_flow, 1)
                                 + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1))
@@ -3291,7 +3432,8 @@ def train(a, dist):
             if stop["why"]:
                 break
 
-        checkpoint(step)
+        if stop["why"] or not a.merged_final:
+            checkpoint(step)
         if saver is not None:
             saver.join()                  # the run ends with its last checkpoint on the disk
         if stop["why"]:
@@ -3307,11 +3449,13 @@ def train(a, dist):
         ema_extra = {}
         if ema is not None:
             ema_extra = dict(ema=shards.full_shadow(ema.shadow) if shards else ema.shadow, ema_info=ema.info())
+        if dist.main and a.merged_final:      # the same tensors twice in the dict, once in the file
+            model_sd = {k: ema_extra["ema"].get(k, v) for k, v in model_sd.items()}
         if dist.main:
             save_checkpoint(final, dict(model=model_sd, step=step, args=vars(a), params=counts, starts_from=starts_from,
                                         **ema_extra))
             named = out / f"final-step{step:06d}.pt"
-            if not named.exists():    # a hard link: no extra disk; save_checkpoint replaces final.pt, never writes into it
+            if not a.merged_final and not named.exists():    # a hard link: no extra disk; save_checkpoint replaces final.pt, never writes into it
                 try:
                     os.link(final, named)
                 except OSError as e:
@@ -3320,6 +3464,9 @@ def train(a, dist):
                            hours=round((time.time() - t_start) / 3600, 3))
             (out / "results.json").write_text(json.dumps(results, indent=1) + "\n")
             print(f"wrote {out / 'final.pt'} and results.json", flush=True)
+            if a.merged_final:
+                ckpt_path.unlink(missing_ok=True)
+                shutil.rmtree(shard_dir, ignore_errors=True)
         del model_sd, ema_extra
         dist.barrier()
     except BaseException:

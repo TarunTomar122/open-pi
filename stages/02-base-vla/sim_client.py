@@ -280,7 +280,7 @@ def check_suite(args):
         return
     if args.full:
         sys.exit("--full is the test suite's protocol; on the practice suite set --layouts and --seed")
-    args.tasks = args.tasks or list(P.PRACTICE_TASKS)
+    args.tasks = args.tasks or list(P.FIRST_TASKS)      # the 8 of 21 December; the stage-5 ones by name
     bad = [t for t in args.tasks if t not in P.RUNNABLE]
     if bad:
         sys.exit(f"{bad} are test tasks: the practice suite never runs them")
@@ -415,7 +415,7 @@ def main():
     if args.suite == "practice":
         summary["protocol"]["layouts"] = (f"practice layout ids {states[0]} to {states[-1]} "
                                           f"({P.split_of(states[0])} split), from practice_tasks.layout(task, id)")
-        summary["protocol"]["step_limit"] = f"{P.STEP_LIMIT} (every practice task)"
+        summary["protocol"]["step_limit"] = f"{P.STEP_LIMIT} ({P.RIG['step_limit']} with the sink scene's camera)"
         if not args.dry_run:
             summary["protocol"]["sim"] += "; open-π1 practice tasks (practice_envs.py), flat-table scene of the test tasks"
         summary["task_classes"] = {t: P.REGISTRY[t]["cls"] for t in args.tasks}

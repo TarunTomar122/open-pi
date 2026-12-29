@@ -671,16 +671,15 @@ class Policy:
         x[0, :, :noise.shape[1]] = torch.from_numpy(np.asarray(noise, np.float32))
         return x
 
-    @torch.no_grad()
-    def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0,
-               wrist_image=None, wrist_left_image=None, wrist_right_image=None) -> dict:
+    def raw_v2(self, image, state_raw, instruction, past_images, past_valid, wrist_image=None, wrist_left_image=None,
+               wrist_right_image=None) -> tuple[dict, np.ndarray, dict]:
+        """(the raw sample of v2.act_plan for one call, the state as it came, the wrist views)."""
         W = self.W
         if past_images.shape != (W.N_PAST, V.IMAGE_SIDE, V.IMAGE_SIDE, 3) or past_images.dtype != np.uint8:
             raise ValueError(f"past_images must be {W.N_PAST} x {V.IMAGE_SIDE} x {V.IMAGE_SIDE} x 3 uint8, got "
                              f"{past_images.shape} {past_images.dtype}")
         wrist = W.served_wrist(dict(wrist_image=wrist_image, wrist_left_image=wrist_left_image, wrist_right_image=wrist_right_image),
                                self.wrist, V.IMAGE_SIDE, two=self.two_wrists)
-        t0 = time.time()
         whole = image
         if self.crop < 1:            # the external view only: a wrist view is never cropped (nor in training)
             image = center_crop(image, self.crop)
@@ -702,6 +701,35 @@ class Policy:
             raw.update(video_frames=(image if same else whole)[None], has_video=False)
             if self.latent_stats is not None:
                 raw["video_stats"] = self.latent_stats
+        return raw, state_in, wrist
+
+    def chunk_v2(self, norm_chunk, state_in):
+        """A run-v2 chunk in the robot's units."""
+        return (self.norm.action_inverse(norm_chunk, state_in) if isinstance(self.norm, RobotNorm)
+                else self.norm.action_inverse(norm_chunk))
+
+    @torch.no_grad()
+    def chunks_v2(self, raws, noise) -> np.ndarray:
+        """[N, chunk, slots]: act_v2's normalised chunks for N samples of raw_v2 in one batch, for the plain policy (no written
+        reasoning, one chunk a sample, no guidance); noise [N, chunk, D] (noises()). For many simulators or recorded frames at once."""
+        W, vla = self.W, self.vla
+        b = W.collate([W.v2_example(self.p, dict(W._act_raw(r, self.D, vla), reason=None), self.s, None, mode="none") for r in raws])
+        q = torch.full((len(raws),), float(self.quality or 0.0)) if self.v2.quality is not None else None
+        with self.amp:
+            b = W.clean_ready(vla, to_device(b, self.device))
+            emb = W.lm_inputs(vla, b, W.image_tokens(vla, b, False)[1], q)
+            _, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
+            ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
+            x = V.mask_dims(V.S1.sample_actions(V._Velocity(vla, b), ctx, noise.to(self.device), steps=self.flow_steps), b)
+        return x[..., :len(self.dim_mask)].float().cpu().numpy()
+
+    @torch.no_grad()
+    def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0,
+               wrist_image=None, wrist_left_image=None, wrist_right_image=None) -> dict:
+        W, t0 = self.W, time.time()
+        raw, state_in, wrist = self.raw_v2(image, state_raw, instruction, past_images, past_valid, wrist_image, wrist_left_image,
+                                           wrist_right_image)
+        dm, state = self.dim_mask, raw["state"]
         rs, role = None, None
         if self.reasoning == "on":
             # one episode at a time: the last one's state goes. A new instruction halfway starts afresh too: the memory, the
@@ -723,9 +751,7 @@ class Policy:
             self.nonfinite_calls += 1
         self.calls += 1
         scores = out["scores"]
-        chunk_raw = (self.norm.action_inverse(norm_chunk, state_in) if isinstance(self.norm, RobotNorm)
-                     else self.norm.action_inverse(norm_chunk))
-        return dict(chunk_norm=norm_chunk, chunk_raw=chunk_raw, state_norm=state, wrist=np.bool_(bool(wrist)),
+        return dict(chunk_norm=norm_chunk, chunk_raw=self.chunk_v2(norm_chunk, state_in), state_norm=state, wrist=np.bool_(bool(wrist)),
                     seconds=np.float32(time.time() - t0), nonfinite=np.int32(bad), text=np.array(out["text"]),
                     role=np.array(role or ""), best=np.int32(out["best"]),
                     scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),

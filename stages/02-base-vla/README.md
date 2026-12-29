@@ -124,7 +124,7 @@ uv run stages/02-base-vla/test_practice.py
 $PY stages/02-base-vla/practice_check.py --sheet stages/02-base-vla/practice_sheet.jpg --expert 6
 ```
 
-Practice results go to `outputs/stage2/<run>/sim/step<N>-probe` (or `-practice`), into the box's `evals.jsonl` with kind `probe` or `practice`, and never onto the run page, which shows test scores only. The rollout collector for stage 5 is not written yet (`box/run.sh rollouts` still ends with a note).
+Practice results go to `outputs/stage2/<run>/sim/step<N>-probe` (or `-practice`), into the box's `evals.jsonl` with kind `probe` or `practice`, and never onto the run page, which shows test scores only. The rollout collector for stage 5 is `tools/sim_practice/rollout.py` (V2.md, section 5m); `box/run.sh rollouts` still ends with a note.
 
 ### The gate
 
