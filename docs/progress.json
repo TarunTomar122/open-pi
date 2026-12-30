@@ -489,7 +489,7 @@
           "name": "Train a 1.7B version of v2 for real SO-100 arms.",
           "weight": 1,
           "status": "doing",
-          "progress": 0.3736607142857143,
+          "progress": 0.3933035714285714,
           "note": "We stopped the WidowX-only run on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead. The new run started at 08:36 UTC that day, with 112,000 steps planned. Since 30 December it trains on a faster university GPU, about twice as fast, and should finish around 1 January. At step 25,908 it finishes 19.4% of the WidowX simulator tries and matches demos from the SO-100 sets it trains on much better, but on arms from owners it has never seen it is not yet better than holding still.",
           "link": "#main-small",
           "link_text": "steps"
