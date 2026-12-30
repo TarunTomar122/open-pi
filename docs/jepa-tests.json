@@ -1,22 +1,87 @@
 {
   "about": "Checkpoint tests of the two-robot real-arm run, shown on run.html (#tests and the second card). To add a save: set its real step in saves, delete its 'pending' text, write its 'card' and 'summary' sentences, and add its result to each test's results under the same key. A test's note shows only while its save is the newest one, so write a new one too. A missing result shows as an empty slot. Simulator results are wins out of 'tries'; match results run from 0 to 1, where 1 is a perfect match.",
   "saves": [
-    { "key": "10k", "step": 10055 },
     {
-      "key": "26k", "step": 25908,
+      "key": "10k",
+      "step": 10055
+    },
+    {
+      "key": "26k",
+      "step": 25908,
       "card": "It matches demos well on arms it trains on (0.80). On arms from owners it has never seen it is still flat (0.49).",
       "summary": "At 26k it is clearly better on arms it trains on. On arms it has never seen, it is not better yet."
     },
-    { "key": "50k", "step": 50000, "pending": "coming tonight" }
+    {
+      "key": "50k",
+      "step": 50888,
+      "card": "On arms it trains on it still matches demos well (0.80). On arms from unseen owners it stays flat (0.52), and the WidowX simulator did not improve (48 of 288).",
+      "summary": "At 50k nothing moved past the 26k numbers. It grasps more often in the WidowX simulator but finishes no more tries, and unseen arms are still not better than holding still."
+    }
   ],
   "tests": [
-    { "id": "widowx", "group": "sim", "name": "WidowX simulator", "about": "Share of 288 tries finished", "tries": 288,
-      "results": { "10k": 14, "26k": 56 }, "mark": { "at": 40, "text": "old pilot, about 40%" } },
-    { "id": "so101", "group": "sim", "name": "SO-101 simulator", "about": "Share of 120 tries finished", "tries": 120,
-      "results": { "10k": 0, "26k": 0 }, "notes": { "26k": "It grasps nothing yet. A scripted arm finishes 30 of 30, so the test itself works." } },
-    { "id": "trained", "group": "match", "kind": "trained", "tag": "Arms it trains on", "name": "Trained SO-100 sets", "about": "Match with demos we held out",
-      "results": { "10k": 0.65, "26k": 0.80 } },
-    { "id": "unseen", "group": "match", "kind": "unseen", "tag": "Arms it has never seen", "name": "30 unseen owners' sets", "about": "Match with their demos",
-      "results": { "10k": 0.51, "26k": 0.49 }, "notes": { "26k": "Not yet better than holding the arm still." } }
+    {
+      "id": "widowx",
+      "group": "sim",
+      "name": "WidowX simulator",
+      "about": "Share of 288 tries finished",
+      "tries": 288,
+      "results": {
+        "10k": 14,
+        "26k": 56,
+        "50k": 48
+      },
+      "mark": {
+        "at": 40,
+        "text": "old pilot, about 40%"
+      },
+      "notes": {
+        "50k": "It grasps more (137 tries against 90 at 26k) but finishes no more. Spoon went up (25 against 16), eggplant fell (9 against 34)."
+      }
+    },
+    {
+      "id": "so101",
+      "group": "sim",
+      "name": "SO-101 simulator",
+      "about": "Share of 120 tries finished",
+      "tries": 120,
+      "results": {
+        "10k": 0,
+        "26k": 0
+      },
+      "notes": {
+        "26k": "It grasps nothing yet. A scripted arm finishes 30 of 30, so the test itself works.",
+        "50k": "Not run at this save."
+      }
+    },
+    {
+      "id": "trained",
+      "group": "match",
+      "kind": "trained",
+      "tag": "Arms it trains on",
+      "name": "Trained SO-100 sets",
+      "about": "Match with demos we held out",
+      "results": {
+        "10k": 0.65,
+        "26k": 0.8,
+        "50k": 0.8
+      }
+    },
+    {
+      "id": "unseen",
+      "group": "match",
+      "kind": "unseen",
+      "tag": "Arms it has never seen",
+      "name": "30 unseen owners' sets",
+      "about": "Match with their demos",
+      "results": {
+        "10k": 0.51,
+        "26k": 0.49,
+        "50k": 0.52
+      },
+      "notes": {
+        "26k": "Not yet better than holding the arm still.",
+        "50k": "Still not better than holding the arm still."
+      }
+    }
   ]
 }
