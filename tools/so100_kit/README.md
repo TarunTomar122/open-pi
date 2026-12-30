@@ -57,7 +57,7 @@ uv run --with "lerobot[feetech]==0.7.1" tools/so100_kit/so100_client.py --port <
 
 ## 3. Cameras
 
-- **Front:** in front of the arm or to its side, looking down at about 45°, with the whole arm, the object and the target in view. Fix it firmly.
+- **Front:** in front of the arm or to its side, **facing the arm**, looking down at about 45°, with the whole arm, the object and the target in view. Fix it firmly. Never behind the arm, looking the way it looks: on recordings from such cameras the model turned the base much worse.
 - **Wrist:** on the gripper, with the tips of the jaws and what is below them in view. No wrist camera? Add `--no-wrist`.
 - Even light, a plain table, 640 x 480. `uvx --from "lerobot[feetech]==0.7.1" lerobot-find-cameras opencv` lists the camera numbers.
 
@@ -88,6 +88,53 @@ uv run tools/so100_kit/replay_check.py --server http://127.0.0.1:8000 --data <yo
 
 It sends recorded episodes through the server and compares the targets with what the person did. Look at the "correlation of the move" of the whole chunks first: it should be clearly above 0. An error below "standing still" is good too, but an error near it says little: it hardly grows when the model is given a wrong position. A joint far below 0 probably counts the other way. A packed store works too, such as `--data datasets/v2/so100_v3`, whose held-out episodes it takes.
 
+## 6. Teach it your arm with 10 demos (recommended)
+
+On an arm and a table it never saw, the model is far weaker than on those it trained with. Ten demos of **one task**, recorded on your own arm, give it what is missing: where things stand and how you reach for them. **This is new.** It was tested with made-up demos and a tiny model only, never on a GPU or a real arm. Ten demos are a first try, not a promise.
+
+You also need a leader arm.
+
+**Record.** 10 to 20 demos of about 15 seconds, at 30 frames a second. Keep the cameras exactly where they will be when the model runs. Move the object to a new place every time, and use the same sentence as later in `--task`:
+
+```bash
+uvx --from "lerobot[core_scripts,feetech]==0.7.1" lerobot-record \
+    --robot.type=so101_follower --robot.port=<port> --robot.id=my_arm --robot.use_degrees=true \
+    --robot.cameras="{front: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}, wrist: {type: opencv, index_or_path: 1, width: 640, height: 480, fps: 30}}" \
+    --teleop.type=so101_leader --teleop.port=<leader port> --teleop.id=my_leader --teleop.use_degrees=true \
+    --dataset.repo_id=me/my_demos --dataset.root=my_demos --dataset.push_to_hub=false \
+    --dataset.single_task="pick up the red cube" --dataset.num_episodes=10 --dataset.episode_time_s=15 --dataset.reset_time_s=10
+```
+
+**Fine-tune**, on the GPU computer. Copy the folder `my_demos` there first:
+
+```bash
+uv run tools/so100_kit/finetune.py --ckpt final.pt --ema --data my_demos --out my_arm
+```
+
+| Graphics card | Expected time for 500 steps (an estimate, not measured) |
+|---|---|
+| A100 | 6 to 8 minutes |
+| 24 GB (RTX 3090, 4090) | 7 to 12 minutes |
+| 16 GB | 15 minutes or more |
+| Free Colab (T4) | 45 to 60 minutes, and the memory is tight |
+
+Loading and the check add a few minutes. The tool prints a better estimate after 20 steps. Out of memory? It halves the micro-batch by itself; `--micro-batch 4` starts lower.
+
+**Read the verdict.** Two demos are kept out of the training. The tool says READY only if, on those two, the result beats standing still, the model before, and a simple table of your other demos. NOT READY? Record 25 demos, then 50. Do not run it on the arm before that.
+
+**Serve it** as the tool prints at the end, **without** `--ema`. Then go on with section 4, first the dry run and then the very first live run with a hand on the power switch, as if the model were new:
+
+```bash
+uv run stages/02-base-vla/sim_server.py --ckpt my_arm/policy.pt --robot so101 --so100-arm degrees --port 8000
+```
+
+- **`--so100-gripper`:** usually not needed any more. The jaws open as wide as in your demos. To set the range yourself, give it to `finetune.py`, not to the server.
+- **`--so100-calib`, `--robot-store`:** leave them out. They belong to the recorded sets we trained on. Your arm's own range is inside `policy.pt`.
+- **`--joint-signs`, `--joint-offsets`:** if `--check-calib` printed them for the client, give the same to `finetune.py`. It then turns your recording the same way.
+- Calibrated again, moved a camera, or another arm? Record and fine-tune again.
+- No wrist camera: `--no-wrist` here and for the client. An SO-100: `--arm so100` here and `--robot so100` for the server.
+- `policy.pt` has no value expert, so `--best-of` does not work with it. `--skip-unused-value` and `--compile-flow` do no harm.
+
 ## When something is wrong
 
 | What you see | What to do |
@@ -96,7 +143,8 @@ It sends recorded episodes through the server and compares the targets with what
 | "far outside where the training arms worked" | Usually the calibration. Otherwise start from a more ordinary pose |
 | `clamped` on many lines | The model wants to move faster than allowed. In the first seconds that is the slow start. Later, and only if the direction is right and the runs so far were calm, raise `--max-step-deg` in small steps (5 is the default, 18 the most) |
 | The arm hesitates, or "slow network" | Answers should take under 0.2 s, and past 1.6 s the arm holds. Add `--compress`, or `--blend-k 0 --exec-steps 4` for fewer requests |
-| The jaws do not open wide enough | Start the server with `--so100-gripper` (section 1) |
+| The jaws do not open wide enough | Start the server with `--so100-gripper` (section 1), or teach it your arm (section 6) |
+| It works on our recordings and not on your table | Teach it your arm (section 6) |
 | Sluggish or late at the grasp | `--blend-k 0` follows the newest chunk alone (see below) |
 | Shaky | `--blend-k 0.01` is smoother (see below). More light, a firmer camera |
 | "calibration looks wrong, so the arm does not move" | Calibrate again and move each joint to both ends. `--allow-odd-range` only if the range is right for your arm |
@@ -111,4 +159,4 @@ It sends recorded episodes through the server and compares the targets with what
 
 The gripper is never averaged. It follows the newest chunk, so that the jaws do not stop half shut.
 
-Developers: `uv run --python 3.12 tools/so100_kit/test_so100_kit.py` tests all of this without an arm.
+Developers: `uv run --python 3.12 tools/so100_kit/test_so100_kit.py` tests all of this without an arm, but for section 6: `uv run --python 3.12 tools/so100_kit/test_finetune.py`.

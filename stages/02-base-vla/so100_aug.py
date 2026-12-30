@@ -1,9 +1,11 @@
-"""Training only, both off by default (V2.md, section 5o): the state of an SO-100/101 arm that no store has (train.py --so100-state-jitter), and
-stronger picture changes with a small turn ($OPI_V2_IMAGE_JITTER). A file of its own, so that the mix cache's name (mix_cache.CODE) stays."""
+"""Training only, all off by default (V2.md, section 5o): the state of an SO-100/101 arm that no store has (train.py --so100-state-jitter),
+the same arm in a mirror (--so100-mirror), and stronger picture changes with a small turn ($OPI_V2_IMAGE_JITTER). A file of its own, so that the
+mix cache's name (mix_cache.CODE) stays."""
 from __future__ import annotations
 
 import math
 import os
+import re
 
 import numpy as np
 
@@ -13,6 +15,13 @@ from batches import ImageAug
 # deviations over 867 public SO-100/101 sets: the middle's shift, and the logarithm of the width's ratio. Pan, lift, elbow, flex, roll.
 SHIFT, SPAN = np.array([0.40, 0.15, 0.25, 0.60, 1.00]), np.array([0.40, 0.16, 0.27, 0.40, 0.75])
 JITTER = "OPI_V2_IMAGE_JITTER"
+# --so100-mirror. PICTURES: every picture a v2 sample can hold, [..., H, W, 3]. MIRROR: the slots that count the other way in a mirror, shoulder_pan
+# and wrist_roll. The other three turn in the arm's own upright plane, which a mirror keeps, and so does how far the jaw is open. SIDED: texts that a
+# mirror makes untrue. PLACED: what names a place in the picture or a side, and is not turned here.
+PICTURES = ("image", "past_images", "video_frames", "future_images", "wrist_image", "wrist_left_image", "wrist_right_image")
+MIRROR = [0, 4]
+SIDED = re.compile("left|right|clockwise|letter|word")
+PLACED = ("reason", "boxes", "box", "points", "masks")
 
 
 class StateJitter:
@@ -33,6 +42,46 @@ class StateJitter:
         g, state = np.random.default_rng((self.seed, 97, int(draw))), np.array(s["state"], np.float32)
         state[:5] = np.clip(state[:5] * np.exp(self.x * SPAN * g.standard_normal(5)) + self.x * SHIFT * g.standard_normal(5), -self.clip, self.clip)
         return dict(s, state=state)
+
+    def __getattr__(self, name):
+        if name == "src":            # not there yet while a worker unpickles it
+            raise AttributeError(name)
+        return getattr(self.src, name)
+
+
+class Mirror:
+    """A source whose SO-100/101 samples are mirrored left to right with probability p, a valid sample of the mirrored arm on the mirrored table. One
+    draw decides for all of a sample: the current, past, future (V-JEPA 2's targets are made from them later) and wrist pictures are flipped,
+    shoulder_pan and wrist_roll change sign in the state, the targets and the previous action, and the FAST codes are made again (codes: actions, robot,
+    used slots -> codes). The sign change is exact in the normalised numbers too: the mirrored arm's own range is -hi ... -lo, and relative targets have a
+    symmetric scale. Left as it is: every other robot, a sample without a draw (validation), one whose text names a side, one with anything that names a
+    place in the picture (PLACED: reasoning text with its points, boxes), and one whose future comes as ready-made latents, which cannot be flipped."""
+
+    def __init__(self, src, p, seed, codes):
+        self.src, self.p, self.seed, self.codes = src, float(p), int(seed), codes
+
+    def __len__(self):
+        return len(self.src)
+
+    def turns(self, s, draw) -> bool:
+        """Whether this draw mirrors sample s."""
+        if draw is None or s["embodiment"] not in ("so100", "so101") or np.random.default_rng((self.seed, 101, int(draw))).random() >= self.p:
+            return False
+        ready = s.get("latents") is not None and (s.get("has_video") or s.get("has_clean"))
+        return not (ready or SIDED.search(s["instruction"].lower()) or any(s.get(k) is not None for k in PLACED))
+
+    def get(self, i, draw=None):
+        s = self.src.get(i, draw)
+        if not self.turns(s, draw):
+            return s
+        s = dict(s, **{k: np.ascontiguousarray(s[k][..., ::-1, :]) for k in PICTURES if s.get(k) is not None})
+        for k in ("state", "actions", "prev_action"):
+            if s.get(k) is not None:
+                s[k] = np.array(s[k])
+                s[k][..., MIRROR] *= -1
+        if s.get("codes") is not None:
+            s["codes"] = self.codes(s["actions"], s["embodiment"], s["action_dim_mask"])
+        return s
 
     def __getattr__(self, name):
         if name == "src":            # not there yet while a worker unpickles it
@@ -80,7 +129,7 @@ def make_aug(seed, scale, ratio):
 
 
 def settle_arguments(a, error):
-    """The checks of --so100-state-jitter and the variable, whose value goes into the run's arguments (image_jitter)."""
+    """The checks of --so100-state-jitter, --so100-mirror and the variable, whose value goes into the run's arguments (image_jitter)."""
     try:
         a.image_jitter = image_jitter() if a.stage == "2b" else None
     except ValueError as e:
@@ -89,6 +138,10 @@ def settle_arguments(a, error):
         error("--so100-state-jitter must be 0 or more")
     if a.so100_state_jitter and (a.stage != "2b" or a.v2_data == "bridge"):
         error("--so100-state-jitter belongs to stage 2b with a v2 loader, which has the SO-100")
+    if not 0 <= a.so100_mirror <= 1:          # nan too
+        error("--so100-mirror is a probability: 0 to 1")
+    if a.so100_mirror and (a.stage != "2b" or a.v2_data == "bridge"):
+        error("--so100-mirror belongs to stage 2b with a v2 loader, which has the SO-100")
     if a.image_jitter and a.no_image_aug:
         error(f"{JITTER} with --no-image-aug: one or the other")
     if a.image_jitter and a.image_jitter[4] and a.reasoning:
@@ -97,4 +150,4 @@ def settle_arguments(a, error):
 
 def check_resume(a, was: dict) -> list[str]:
     """What a resume changes; a checkpoint without the settings had them off."""
-    return [f"{k}={was.get(k) or off}, not {getattr(a, k) or off}" for k, off in (("so100_state_jitter", 0), ("image_jitter", None)) if (was.get(k) or off) != (getattr(a, k) or off)]
+    return [f"{k}={was.get(k) or off}, not {getattr(a, k) or off}" for k, off in (("so100_state_jitter", 0), ("so100_mirror", 0), ("image_jitter", None)) if (was.get(k) or off) != (getattr(a, k) or off)]

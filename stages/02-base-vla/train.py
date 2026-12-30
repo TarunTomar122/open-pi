@@ -158,6 +158,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import functools
 import gc
 import hashlib
 import importlib.util
@@ -1374,6 +1375,9 @@ def parse_args(argv=None):
     wg.add_argument("--so100-state-jitter", type=float, default=0.0,
                     help="move and stretch the arm joints of an SO-100/101 training sample's state by so many times the spread between public arms "
                          "(so100_aug.py; 1 is the measured size); the targets stay exact. 0 (default): as recorded")
+    wg.add_argument("--so100-mirror", type=float, default=0.0,
+                    help="mirror an SO-100/101 training sample left to right with this probability: every picture, and the sign of shoulder_pan and "
+                         "wrist_roll (so100_aug.py; 0.5 is the setting to try); 0 (default): as recorded")
     wg.add_argument("--reason-split", type=float, nargs=3, default=None, metavar=("FULL", "SUBTASK", "NONE"),
                     help="how a labelled robot sample trains: shares with the full text, the subtask only and no text (default 0.5 0.25 0.25; 0.65 0.30 0.05 with --recipe v2 at stage 2b)")
     wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
@@ -2706,6 +2710,9 @@ def train(a, dist):
             mine = RankSlice(sampler, a.batch, dist.rank, dist.world)
             read = NoContextText(src) if a.drop_context_text else src          # what the samples and their costs are read from
             read = SA.StateJitter(read, a.so100_state_jitter, a.seed, a.state_clip) if a.so100_state_jitter else read
+            if a.so100_mirror:
+                import v2_frames as VF
+                read = SA.Mirror(read, a.so100_mirror, a.seed, functools.partial(VF.fast_codes, fast))
             per = dict(batch_size=a.micro_batch, drop_last=True)
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
                 mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(read, settings, a.seed, vla.n_image), src.partner,
