@@ -905,6 +905,7 @@ def test_launch_command():
                 assert a.stage == "2b" and a.recipe == "v2" and a.gpus == 8 and a.no_publish and a.max_hours > 0
                 assert (a.device_prefetch, a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.parallel_val) == (1, 1, 4, 0, 1), argv
                 assert (a.text_weight, a.text_every, a.flow_draws, a.tau_strata) == (0.4, 4, 4, 1), argv
+                assert (a.reason_denom, a.batch, a.drop_context_text) == (390, 256, 0), argv      # tokens of a whole step: the number goes with the batch
                 assert (a.varlen_lm, a.two_backward, a.no_expert_checkpointing, a.pack) == (1, 1, True, 1), argv
                 assert (a.async_save, a.fuse_vision) == (1, 1) and a.ckpt_every_min == 60
                 assert (a.allow_stitched_wrists, a.hide_stitched_wrists, a.wrist) == (True, False, 1), argv
@@ -917,6 +918,10 @@ def test_launch_command():
             a = T.parse_args(L.train_cmd("drill", "none", 200, 8, 0.25, "--wan-prefetch 0 --lm-checkpoint-skip 0 --val-at-start 1 --async-save 1 --ckpt-every-min 3")[2:])
             assert (a.wan_prefetch, a.lm_checkpoint_skip, a.val_at_start, a.async_save, a.ckpt_every_min) == (0, 0, 1, 1, 3)
         assert "--parallel-val" not in L.train_cmd("one", "none", 200, 1, 0.25)
+        off = L.train_cmd("drill", "none", 200, 8, 0.25, "--reasoning 0")               # train.py refuses the one without the other
+        assert "--reason-denom" not in off and not L.bad_extra("--reasoning 0")
+        with mock.patch.dict(os.environ, exports):
+            assert T.parse_args(off[2:]).reason_denom == 0
 
 
 def _here(L, root=None):
@@ -1537,7 +1542,7 @@ def test_launch_flags_stop_and_resume():
     T2.smoke_data.make_v2_root(T2.DATA)
     with launcher() as (L, _):
         f = _flags(L.train_cmd("x", "none", 8, 2, 1.0)[2:])
-        ours = [w for w in (*L.LEARN, *L.FASTER, *L.AHEAD, L.KEEP_EXPERT, "--parallel-val") if w.startswith("--")]
+        ours = [w for w in (*L.LEARN, *L.REASON_DENOM, *L.FASTER, *L.AHEAD, L.KEEP_EXPERT, "--parallel-val") if w.startswith("--")]
     base = ["--steps", "8", "--val-every", "2", "--batch", "16", "--micro-batch", "8", "--text-batch", "4", "--text-micro-batch", "2", "--workers", "1", "--log-every", "1",
             "--quality-start", "8", *(w for k in (*ours, "--ckpt-every-min", "--keep-ckpts", "--wrist") for w in (k, f[k]) if w),
             "--lm-checkpoint-skip", "2"]                                      # the small model has 3 layers

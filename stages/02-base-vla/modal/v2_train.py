@@ -72,6 +72,9 @@ AHEAD = ("--wan-prefetch", "1")                  # only beside --device-prefetch
 KEEP_EXPERT = "--no-expert-checkpointing"        # only beside --two-backward 1: with one backward pass it does not fit beside kept LM layers on 80 GB
 # The image-text batches (--text-every cannot change once the run has begun) and the four noise draws of an action chunk, as decided on 28 December
 LEARN = ("--text-weight", "0.4", "--text-every", "4", "--flow-draws", "4", "--tau-strata", "1")
+# Decided on 30 December: the reasoning loss is divided by a fixed number of written tokens. 390 is what a whole step of 256 (all GPUs together) writes on
+# average with the launch mix, counted on its mix cache with the Qwen3-4B tokenizer (V2.md, section 6b). Another batch or mix needs another number.
+REASON_DENOM = ("--reason-denom", "390")
 # Decided on 28 December: four older two-arm stores (21.3% of the draws) keep the wrist pictures that hold both views (V2.md, section 5e). Without
 # this train.py refuses to start. It is no part of the mix cache's name (mix_cache.ARGS).
 STITCHED = "--allow-stitched-wrists"
@@ -93,14 +96,15 @@ image_b200 = Gt.make_image("https://download.pytorch.org/whl/cu130")
 # ---------- the command ----------
 def train_cmd(run_id: str, init: str, steps: int, gpus: int, max_hours: float, extra: str = "") -> list[str]:
     """The launch command (V2.md, section 6b), with everything it writes on the volume and an end before Modal's.
-    --extra comes after our flags, so it can turn one off. --two-backward 0 there takes KEEP_EXPERT away too, and --device-prefetch 0 AHEAD."""
+    --extra comes after our flags, so it can turn one off. --two-backward 0 there takes KEEP_EXPERT away too, --device-prefetch 0 AHEAD, and
+    --reasoning 0 REASON_DENOM."""
     out, flags = f"{HOME}/{run_id}", given(extra)
     return [Gt.VENV, Gt.TRAIN, "--stage", "2b", "--recipe", "v2", "--lm", "qwen3-4b", "--gpus", str(gpus), "--batch", "256", "--micro-batch", "32",
             "--steps", str(steps), "--run-id", run_id, "--init", init if init == "none" else f"{Pf.RUNS}/{init}", "--data-root", Gt.ROOT,
             "--v2-data", "v2_frames:source", "--wrist", "1", STITCHED, "--fast-dir", Pf.FAST,
             "--reasoning-parquet", f"{Gt.ROOT}/derived/reason/label-off/reasoning.parquet",
             "--eval-ema-device", "model", "--val-every", "5000", "--ckpt-every-min", "60", "--keep-ckpts", "2", "--source-losses", "50",
-            *LEARN, *FASTER, *(AHEAD if ahead(flags) else ()), *(("--parallel-val", "1") if gpus > 1 else ()),      # train.py refuses that one on a single GPU
+            *LEARN, *(REASON_DENOM if is_on(flags, "--reasoning") else ()), *FASTER, *(AHEAD if ahead(flags) else ()), *(("--parallel-val", "1") if gpus > 1 else ()),      # train.py refuses that one on a single GPU
             *((KEEP_EXPERT,) if is_on(flags, "--two-backward") else ()),
             *extra.split(), "--out", out, "--page-out", f"{out}/page", "--no-publish", "--max-hours", f"{max_hours:.2f}"]
 
