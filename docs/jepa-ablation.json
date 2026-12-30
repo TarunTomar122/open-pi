@@ -1,6 +1,6 @@
 {
   "about": "Same-data, same-recipe comparison on 288 WidowX simulator tries (4 tasks x 72: 3 noise seeds x 24 layouts), scored on one GPU in bf16. v1 = our old model; jepa = v1 plus a V-JEPA 2 future head the actions read. One training run each. Counts are successes out of 72 per task and 288 overall. A missing entry means not scored yet.",
-  "updated_utc": "2026-12-30T16:26:00Z",
+  "updated_utc": "2026-12-30T16:40:00Z",
   "total_steps": 27172,
   "jepa_step_now": 20000,
   "tries": 288,
@@ -17,30 +17,6 @@
     "stack": "Stack the cubes"
   },
   "points": [
-    {
-      "step": 10000,
-      "model": "v1",
-      "weights": "ema",
-      "all": 65,
-      "tasks": {
-        "carrot": 22,
-        "eggplant": 4,
-        "spoon": 26,
-        "stack": 13
-      }
-    },
-    {
-      "step": 10000,
-      "model": "v1",
-      "weights": "raw",
-      "all": 57,
-      "tasks": {
-        "carrot": 17,
-        "eggplant": 4,
-        "spoon": 22,
-        "stack": 14
-      }
-    },
     {
       "step": 10000,
       "model": "jepa",
@@ -66,26 +42,26 @@
       }
     },
     {
-      "step": 15000,
+      "step": 10000,
       "model": "v1",
       "weights": "ema",
-      "all": 91,
+      "all": 65,
       "tasks": {
-        "carrot": 27,
-        "eggplant": 10,
-        "spoon": 33,
-        "stack": 21
+        "carrot": 22,
+        "eggplant": 4,
+        "spoon": 26,
+        "stack": 13
       }
     },
     {
-      "step": 15000,
+      "step": 10000,
       "model": "v1",
       "weights": "raw",
-      "all": 78,
+      "all": 57,
       "tasks": {
-        "carrot": 29,
-        "eggplant": 2,
-        "spoon": 33,
+        "carrot": 17,
+        "eggplant": 4,
+        "spoon": 22,
         "stack": 14
       }
     },
@@ -114,22 +90,27 @@
       }
     },
     {
-      "step": 27172,
+      "step": 15000,
       "model": "v1",
       "weights": "ema",
-      "all": 107,
-      "tasks": null
+      "all": 91,
+      "tasks": {
+        "carrot": 27,
+        "eggplant": 10,
+        "spoon": 33,
+        "stack": 21
+      }
     },
     {
-      "step": 27172,
+      "step": 15000,
       "model": "v1",
       "weights": "raw",
-      "all": 116,
+      "all": 78,
       "tasks": {
-        "carrot": 40,
-        "eggplant": 13,
-        "spoon": 31,
-        "stack": 32
+        "carrot": 29,
+        "eggplant": 2,
+        "spoon": 33,
+        "stack": 14
       }
     },
     {
@@ -154,6 +135,49 @@
         "eggplant": 10,
         "spoon": 43,
         "stack": 24
+      }
+    },
+    {
+      "step": 20000,
+      "model": "v1",
+      "weights": "ema",
+      "all": 116,
+      "tasks": {
+        "carrot": 39,
+        "eggplant": 15,
+        "spoon": 33,
+        "stack": 29
+      }
+    },
+    {
+      "step": 20000,
+      "model": "v1",
+      "weights": "raw",
+      "all": 83,
+      "tasks": {
+        "carrot": 35,
+        "eggplant": 11,
+        "spoon": 26,
+        "stack": 11
+      }
+    },
+    {
+      "step": 27172,
+      "model": "v1",
+      "weights": "ema",
+      "all": 107,
+      "tasks": null
+    },
+    {
+      "step": 27172,
+      "model": "v1",
+      "weights": "raw",
+      "all": 116,
+      "tasks": {
+        "carrot": 40,
+        "eggplant": 13,
+        "spoon": 31,
+        "stack": 32
       }
     }
   ],
@@ -185,6 +209,20 @@
       "diff_pts": -0.3,
       "lo": -6.9,
       "hi": 5.9
+    },
+    {
+      "step": 20000,
+      "weights": "ema",
+      "diff_pts": 2.4,
+      "lo": -3.8,
+      "hi": 8.7
+    },
+    {
+      "step": 20000,
+      "weights": "raw",
+      "diff_pts": 10.4,
+      "lo": 4.2,
+      "hi": 16.3
     }
   ],
   "uses_prediction": [
@@ -193,6 +231,12 @@
       "hide_pts": 6.3,
       "swap_pts": 3.5,
       "note": "Validation action error rises 6.3% when the predicted rows are hidden and 3.5% when they are swapped with another sample's."
+    },
+    {
+      "step": 20000,
+      "hide_pts": 6.4,
+      "swap_pts": 3.9,
+      "note": "Validation action error rises 6.4% when the predicted rows are hidden and 3.9% when they are swapped with another sample's."
     }
   ]
 }

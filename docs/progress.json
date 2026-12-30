@@ -507,8 +507,8 @@
           "name": "Test the V-JEPA 2 future head against v1 on v1's own data and recipe.",
           "weight": 0.5,
           "status": "doing",
-          "progress": 0.5594,
-          "note": "We retrain v1 for its full 27,172 steps with one change: the model also predicts the next frames' V-JEPA 2 features, and its actions can read that prediction. At step 10,000 it finishes 31.2% of the 288 WidowX simulator tries, against 19.8% for v1 at the same step (33.0% against 22.6% with averaged weights), ahead on all four tasks. At step 15,000 the lead is mostly gone: 35.8% against 31.6% with averaged weights, within the noise, and level with raw weights, 26.7% against 27.1%. Hiding the predicted rows makes the actions' validation error 6.3% worse, so the actions use them. The run ends today; we score it again at 20k and 27,172.",
+          "progress": 0.7361,
+          "note": "We retrain v1 for its full 27,172 steps with one change: the model also predicts the next frames' V-JEPA 2 features, and its actions can read that prediction. With averaged weights it finishes 33.0% of the 288 WidowX simulator tries at step 10,000 against 22.6% for v1, a real lead; at 15,000 35.8% against 31.6%, and at 20,000 42.7% against 40.3%, both too close to call. With raw weights it leads again at 20,000: 39.2% against 28.8%. Hiding the predicted rows makes the actions' validation error 6.4% worse, so the actions use them. The run ends today.",
           "link": "run.html#ablation",
           "link_text": "1-to-1 test"
         },
