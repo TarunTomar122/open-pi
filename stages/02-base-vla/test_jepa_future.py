@@ -925,6 +925,7 @@ def test_validate_two_way(raws, enc, monkeypatch):
     b["action_mask"], b["action_valid"] = torch.ones(B, A, dtype=torch.bool), torch.ones(B, A, dtype=torch.bool)
     b["actions"] = V.mask_dims(torch.randn(B, A, D, generator=gen(5)), b)
     go = lambda m, **kw: J.validate(m, [b], enc, "cpu", contextlib.nullcontext(), Share(), steps=2, **kw)
+    monkeypatch.setattr(J, "round", lambda v, n=None: round(v) if n is None else v, raising=False)      # an untrained model's effect can be smaller than the fifth decimal
     off, on = go(m), go(m, bidir=True)
     more = {"jepa_fvu_bidir_own", "jepa_fvu_bidir_other", "jepa_action_cond_gap", "jepa_mae_bidir", "jepa_use_bidir"}
     assert set(on) - set(off) == more and set(on["per_source"]["x"]) - set(off["per_source"]["x"]) == more and all(on[k] == off[k] for k in off if k != "per_source")
