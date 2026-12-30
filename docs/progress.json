@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-30T14:20:00Z",
+  "updated": "2026-12-30T21:05:00Z",
   "current": 6,
-  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, and the new part that predicts the future has just begun to learn, after a fix on 29 December.",
+  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. The three small tests of the reasoning loss are done: averaging the loss over each plan cut the gradient spikes from 23 to 3, so the 4B run uses it; dropping the context text did not help, so it stays off. Our 1-to-1 test of V-JEPA 2 future prediction against v1 is finished (full write-up on the V-JEPA 2 page, jepa.html): it led clearly early (+10.4 points at step 10,000) and scored higher at every EMA checkpoint, ending +5.2 points at step 27,172, which is still within noise. The 4B main run now switches its future-prediction part to V-JEPA 2 with three upgrades (a layer-12 target, a joint now-and-future target, and future queries in the language model), tested so far on small models. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It is past step 50,000 of 112,000 and should end around 1 January.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -565,7 +565,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days. A block may hold 'steps' (same fields as v2_prep items): the page shows them as a tracker whose % is their mean. The 1.7B block (v2s) does not count in the main run's %.",
     "days": 14,
-    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, and the new part that predicts the future has just begun to learn, after a fix on 29 December.",
+    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. The three small tests of the reasoning loss are done: averaging the loss over each plan cut the gradient spikes from 23 to 3, so the 4B run uses it; dropping the context text did not help, so it stays off. Our 1-to-1 test of V-JEPA 2 future prediction against v1 is finished (full write-up on the V-JEPA 2 page, jepa.html): it led clearly early (+10.4 points at step 10,000) and scored higher at every EMA checkpoint, ending +5.2 points at step 27,172, which is still within noise. The 4B main run now switches its future-prediction part to V-JEPA 2 with three upgrades (a layer-12 target, a joint now-and-future target, and future queries in the language model), tested so far on small models. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It is past step 50,000 of 112,000 and should end around 1 January.",
     "open": "4",
     "lanes": [
       {
@@ -1009,10 +1009,10 @@
             "cls": "v2",
             "title": "v2 · 1.7B · SO-100 arms",
             "name": "v2 on the 1.7B model, for real SO-100 arms",
-            "sub": "SO-100/101 and WidowX · wrist camera · on our free A100",
+            "sub": "SO-100/101 and WidowX · wrist camera",
             "status": "now",
-            "progress": 0.2437,
-            "status_note": "training since 29 December, 08:36 UTC, and at about step 3,900 of 112,000 at 12:45 UTC. The policy is learning, and the future-prediction part has just begun to learn, after a fix at step 6,244. It should end around 3 January",
+            "progress": 0.4511,
+            "status_note": "training since 29 December, and past step 50,000 of 112,000 at 20:45 UTC on 30 December. The policy keeps improving on the arms it trains on, and the future-prediction part learns since a fix at step 6,244. It should end around 1 January",
             "detail": {
               "title": "v2 on the 1.7B model, for real SO-100 arms",
               "when": "from 28 Dec",
@@ -1544,9 +1544,9 @@
       },
       {
         "name": "Three small tests of the reasoning loss",
-        "status": "now",
-        "progress": 0,
-        "note": "running on our university cluster with the 1.7B model, 4,000 steps each: the loss as it is now, the loss averaged over each plan, and the loss without the context text"
+        "status": "done",
+        "progress": 1.0,
+        "note": "done, with the 1.7B model, 4,000 steps each. Averaging the loss over each plan cut the gradient spikes from 23 to 3, so the 4B launch uses it (--reason-denom 390). Dropping the context text did not help, so it stays off"
       },
       {
         "name": "8 x H100 systems check (step stalls and speed flags)",
@@ -1557,7 +1557,7 @@
       {
         "name": "Fixes from the dress rehearsal",
         "status": "next",
-        "note": "Still to do: a 400-step launch drill on the full setup, which also checks the faster start-up."
+        "note": "Still to do: the final 400-step Day-1 launch drill on the full setup, with the launch flags (V-JEPA 2 future prediction with its three upgrades, and --reason-denom 390). It also checks the faster start-up."
       },
       {
         "name": "Fixes from four data audits",
