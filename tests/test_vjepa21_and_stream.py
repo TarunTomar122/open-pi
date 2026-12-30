@@ -39,6 +39,8 @@ import test_jepa_v2_upgrades as T5  # noqa: E402
 from test_jepa_v2_upgrades import J, TJ, V2, ask, before, build, collate, differs, forward, gen, grads, raws, runs, without  # noqa: E402, F401
 import vjepa21 as N  # noqa: E402
 
+fixture, parametrize, skipif = pytest.fixture, pytest.mark.parametrize, pytest.mark.skipif
+
 NEW = "apiantonio/vjepa2.1-vit-large-384"
 DIM = J.TINY_DIM
 FLAGS = ("--steps", "4", "--val-every", "2", "--quality-start", "9", "--jepa-joint", "0.5", "--jepa-lm-queries", "0.1", *T5.NEW, *TJ.JEPA)
@@ -48,12 +50,12 @@ def encoder(model=NEW, **k):
     return J.JepaEncoder(model, 64, "cpu", tiny=True, **k)
 
 
-@pytest.fixture(scope="module")
+@fixture(scope="module")
 def old():
     return encoder(J.DEFAULT_MODEL)
 
 
-@pytest.fixture(scope="module")
+@fixture(scope="module")
 def new():
     return encoder()
 
@@ -91,7 +93,7 @@ def meta_way(sd, x, heads, layers):
     return norm("layernorm", y)
 
 
-@pytest.mark.parametrize("shape", [(2, 48, 64), (4, 64, 64), (2, 256, 256)])
+@parametrize("shape", [(2, 48, 64), (4, 64, 64), (2, 256, 256)])
 def test_encoder_is_metas(shape):
     """Each angle on a pair of neighbours, places counted on a grid of 16 at every size, the vector of a clip: the features of Meta's formulas."""
     torch.manual_seed(1)
@@ -222,8 +224,8 @@ def test_off_targets_are_before(old, raws):
 
 
 # ---------- --jepa-compile ----------
-@pytest.mark.parametrize("model", list(J.MODELS))
-@pytest.mark.parametrize("layer", [0, 12])
+@parametrize("model", list(J.MODELS))
+@parametrize("layer", [0, 12])
 def test_compile(model, layer, raws):
     """The same features up to rounding, at the last layer and at layer 12, for single frames and clips of every number; no graph is made after the start."""
     from torch._dynamo.utils import counters
@@ -290,7 +292,7 @@ def late(make, *reads):
     return [None if x is None else Late(x) for x in make()]
 
 
-@pytest.mark.parametrize("draws", [1, 4])
+@parametrize("draws", [1, 4])
 def test_stream_is_waited_for(raws, new, draws):
     """Every loss waits for the encoder: with targets that are NaN until then, the terms and every gradient are those of the plain way, bit for bit, with all the
     parts that read a target. Nothing else in the step reads one: it is no tensor."""
@@ -364,7 +366,7 @@ def test_stream_order(monkeypatch):
     assert isinstance(J.beside(on_gpu, "cuda:0"), J.Beside) and J.beside(on_gpu, "cpu") is None and J.beside(type("A", (), dict(jepa_async_stream=0)), "cuda:0") is None
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_stream_on_a_gpu(raws):
     from batches import to_device
     e, b = J.JepaEncoder(NEW, 64, "cuda", tiny=True), to_device(collate(raws), "cuda")
@@ -414,7 +416,7 @@ def test_new_encoder_in_a_run(runs):
     assert J.check_resume(T.parse_args([*base, "--jepa-compile", "1", "--jepa-async-stream", "1"]), was) == ([], [])
 
 
-@pytest.mark.parametrize("flags, said", [(("--jepa-compile", "1"), "--jepa-compile needs --jepa-future 1"), (("--jepa-async-stream", "1"), "--jepa-async-stream needs --jepa-future 1"),
+@parametrize("flags, said", [(("--jepa-compile", "1"), "--jepa-compile needs --jepa-future 1"), (("--jepa-async-stream", "1"), "--jepa-async-stream needs --jepa-future 1"),
                                          (("--jepa-side", "256"), "--jepa-side needs --jepa-future 1"),
                                          (("--jepa-future", "1", "--no-video", "--jepa-side", "384"), "256 alone"), (("--jepa-future", "1", "--no-video", "--jepa-model", NEW, "--jepa-side", "320"), "384 or 256"),
                                          (("--jepa-future", "1", "--no-video", "--jepa-model", NEW, "--jepa-tokens", "256"), "24 x 24")])
