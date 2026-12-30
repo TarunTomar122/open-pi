@@ -124,7 +124,7 @@
       <div class="takeaways" id="ab-take">
         <h3 class="subh">Takeaways and next steps</h3>
         <ol class="takes">
-          <li><b>V&#8209;JEPA&nbsp;2 prediction helps.</b> With EMA weights the model scores higher than v1 at all four checkpoints and finishes at 42.4% against 37.2%. <span id="take-luck">The 10k gap clears the paired 95% range; the drawer below checks each gap.</span> Hiding the rows makes the actions' validation error 6.4% worse, so the actions use them.</li>
+          <li><b>It learns faster early; the final gain is not yet clear of luck.</b> With EMA weights the model scores higher than v1 at all four checkpoints and finishes at 42.4% against 37.2%. <span id="take-luck">Only the 10k gap clears its paired 95% range (+10.4 points, 4.9 to 16.0). At 27,172 both ranges include zero: +5.2 points (&#8722;2.1 to 12.2) with EMA weights and +1.4 (&#8722;4.9 to 7.6) with raw weights. Most of the final gain is on one task, the spoon. This is one training run each, so a second seed could move it by several points.</span> Hiding the rows makes the actions' validation error 6.4% worse, so the actions use them.</li>
           <li><b>Our next 4B run switches to it.</b> The 4B model, trained on many robots and human video, predicts V&#8209;JEPA&nbsp;2 features instead of video.</li>
           <li><b>Three upgrades for that run are written</b>, tested on small models only so far:
             <ul class="dots">

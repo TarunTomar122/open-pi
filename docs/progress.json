@@ -506,9 +506,9 @@
         {
           "name": "Test the V-JEPA 2 future head against v1 on v1's own data and recipe.",
           "weight": 0.5,
-          "status": "doing",
+          "status": "done",
           "progress": 1.0,
-          "note": "We retrain v1 for its full 27,172 steps with one change: the model also predicts the next frames' V-JEPA 2 features, and its actions can read that prediction. With averaged weights it finishes 33.0% of the 288 WidowX simulator tries at step 10,000 against 22.6% for v1, a real lead; at 15,000 35.8% against 31.6%, and at 20,000 42.7% against 40.3%, both too close to call. At the final step, 27,172, it finishes 42.4% against 37.2% with averaged weights and 41.7% against 40.3% with raw weights; we are still checking whether those gaps beat luck. It wins mostly on the spoon task and loses on the eggplant. Hiding the predicted rows makes the actions' validation error 6.4% worse, so the actions use them.",
+          "note": "We retrained v1 for its full 27,172 steps with one change: the model also predicts the next frames' V-JEPA 2 features, and its actions read that prediction. With averaged weights it scored higher than v1 at every checkpoint: 33.0% against 22.6% at step 10,000, a real lead, then 35.8% against 31.6%, 42.7% against 40.3%, and 42.4% against 37.2% at the end. Only the 10,000-step gap clears its paired 95% range; the final one, +5.2 points (-2.1 to 12.2), does not yet. So it learns faster early, and the final gain needs more runs to confirm. Hiding the predicted rows makes the actions' validation error 6.4% worse, so the actions use them.",
           "link": "jepa.html",
           "link_text": "1-to-1 test"
         },
