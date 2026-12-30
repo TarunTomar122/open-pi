@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-29T14:00:00Z",
+  "updated": "2026-12-30T14:20:00Z",
   "current": 6,
   "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. Three small tests of the reasoning loss are running. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, and the new part that predicts the future has just begun to learn, after a fix on 29 December.",
   "current_run": null,
@@ -489,7 +489,7 @@
           "name": "Train a 1.7B version of v2 for real SO-100 arms.",
           "weight": 1,
           "status": "doing",
-          "progress": 0.2437,
+          "progress": 0.3254,
           "note": "We stopped the WidowX-only run on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead. The new run started at 08:36 UTC that day, with 112,000 steps planned. Since 30 December it trains on a faster university GPU, about twice as fast, and should finish around 1 January. At step 25,908 it finishes 19.4% of the WidowX simulator tries and matches demos from the SO-100 sets it trains on much better, but on arms from owners it has never seen it is not yet better than holding still.",
           "link": "#main-small",
           "link_text": "steps"
@@ -502,6 +502,13 @@
           "note": "It runs in MuJoCo. The model has not finished a try yet: 0 of 120 at steps 10,055 and 25,908.",
           "link": "https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval",
           "link_text": "code"
+        },
+        {
+          "name": "Test the V-JEPA 2 future head against v1 on v1's own data and recipe.",
+          "weight": 0.5,
+          "status": "doing",
+          "progress": 0.3726,
+          "note": "We retrain v1 for its full 27,172 steps with one change: the model also predicts the next frames' V-JEPA 2 features, and its actions can read that prediction. At step 10,000 it finishes 31.2% of the 288 WidowX simulator tries, against 19.8% for v1 at the same step (33.0% against 22.6% with averaged weights), and it is ahead on all four tasks. Hiding the predicted rows drops the score by 6.3 points, so the actions really use them. The run ends today; we compare again at 15k, 20k and 27,172."
         },
         {
           "name": "Write a kit that runs the model on a real SO-100 or SO-101 arm with LeRobot.",
