@@ -20,21 +20,28 @@
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=12">
+<link rel="stylesheet" href="assets/css/run.css?v=13">
 </head>
 <body class="runpage live jepapage">
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul>
-    <li><a href="#result">Result</a></li>
-    <li><a href="#ablation">The test</a></li>
-    <li class="s"><a href="#ab-curve">Over training</a></li>
-    <li class="s"><a href="#ab-tasks">Task by task</a></li>
-    <li class="s"><a href="#ab-uses">Is it used?</a></li>
-    <li class="s"><a href="#ab-arch">Architecture</a></li>
-    <li class="s"><a href="#ab-take">Takeaways</a></li>
-    <li class="s"><a href="#ab-gaps">Full numbers</a></li>
-    <li><a href="run.html">Live run page</a></li>
+    <li><a href="#abstract">Abstract</a></li>
+    <li><a href="#idea">1. The core idea</a></li>
+    <li><a href="#method">2. Method</a></li>
+    <li class="s"><a href="#m-base">2.1 Base model</a></li>
+    <li class="s"><a href="#m-rows">2.2 Future rows</a></li>
+    <li class="s"><a href="#m-target">2.3 Target and loss</a></li>
+    <li class="s"><a href="#m-serve">2.4 Attention and serving</a></li>
+    <li><a href="#setup">3. Setup</a></li>
+    <li><a href="#ablation">4. Results</a></li>
+    <li class="s"><a href="#ab-curve">4.1 Over training</a></li>
+    <li class="s"><a href="#ab-tasks">4.2 Task by task</a></li>
+    <li class="s"><a href="#ab-uses">4.3 Is it used?</a></li>
+    <li class="s"><a href="#r-serve">4.4 Serving</a></li>
+    <li><a href="#limits">5. Limitations</a></li>
+    <li><a href="#next">6. What's next</a></li>
+    <li><a href="#ab-gaps">Appendix</a></li>
   </ul></nav>
 </aside>
 
@@ -47,121 +54,173 @@
 
   <header>
     <h1 class="title">Replacing pixel video prediction with 1-pass V&#8209;JEPA&nbsp;2 in open-<span class="pi">π1</span></h1>
-    <p class="lede">Representation-space future prediction inside a text-only Qwen3 + SigLIP&nbsp;2 flow action expert: 42.4% vs 37.2% (EMA) across 288 paired WidowX trials, with zero pixel decoding.</p>
+    <p class="lede">Representation-space future prediction inside a text-only Qwen3 + SigLIP&nbsp;2 flow action expert, tested 1-to-1 against our old model.</p>
+    <p class="byline">open-π1 technical note · 30 December 2026</p>
+    <p class="linkrow"><a href="https://github.com/TarunTomar122/open-pi">Code on GitHub</a><a href="jepa-ablation.json">Every score (JSON)</a><a href="run.html">Live run page</a></p>
   </header>
 
-  <!-- Every number here comes from jepa-ablation.json, filled in by ablation.js. -->
+  <!-- Every number in the charts comes from jepa-ablation.json, filled in by ablation.js. -->
+  <section id="abstract" class="part abstract">
+    <h2>Abstract</h2>
+    <p>Our pilot robot model, v1, once learned to predict future video by denoising video latents in a side branch. Its actions could not read that branch, and it made no difference we could tell from luck. Here we instead train 64 query rows inside the action expert to predict how the features of a frozen V&#8209;JEPA&nbsp;2 encoder change 0.8 and 1.6&nbsp;s ahead, and let the actions read those rows in the same forward pass. Nothing is decoded and V&#8209;JEPA&nbsp;2 never runs on the robot. We retrain v1 for its full 27,172 steps with only this change and score both models on the same 288 WidowX simulator tries. With EMA weights the new model scores higher at all four checkpoints and ends at 42.4% against 37.2%. The lead is clear of luck early (+10.4 points at step 10,000, paired 95% range 4.9 to 16.0) but not at the end (+5.2, range &#8722;2.1 to 12.2), and most of the final gain is on one task. Hiding the predicted rows makes the actions' validation error 6.4% worse, so the actions do use them.</p>
+  </section>
+
   <section id="result" class="part">
     <article class="runcard herocard">
       <p id="a-tag" class="nowtag">Controlled test</p>
       <div id="a-score" class="score"></div>
       <div class="foot"><span id="a-step">The scores are in jepa-ablation.json.</span><div class="dbar sm"><i id="a-bar"></i></div></div>
-      <p class="fine">No pictures are generated. The model predicts V&#8209;JEPA&nbsp;2 features in the same pass as its actions.</p>
     </article>
   </section>
 
+  <section id="idea" class="part">
+    <h2>1. The core idea</h2>
+    <p>A robot policy picks its next moves from the current picture. Knowing what is about to change in the scene should help it choose those moves. Our first attempt at this, in the v1 pilot, generated future video: a branch denoised future video latents beside the actions. It cost a lot of compute, the attention mask kept the actions from reading the video tokens, and in a 96-try test after 20,000 steps it made no difference we could tell from luck.</p>
+    <p>This note tests a cheaper and more direct version:</p>
+    <ul class="dots">
+      <li><b>Predict features, not pixels.</b> The target is the change in V&#8209;JEPA&nbsp;2's patch features between now and 0.8 and 1.6&nbsp;s ahead. A representation model already drops detail that does not matter for motion, so the model does not spend capacity on texture.</li>
+      <li><b>One pass, read by the actions.</b> 64 rows inside the action expert make the prediction in the same forward pass as the actions, and the actions attend to them. There is no second model and no decoder at test time.</li>
+      <li><b>A matched test.</b> Same start point, data, recipe, steps and test tries as v1. The only change is the future rows and their loss.</li>
+      <li><b>A check that the actions use it.</b> We measure how much the actions' error rises when the rows are hidden or swapped with another sample's.</li>
+    </ul>
+  </section>
+
+  <section id="method" class="part">
+    <h2>2. Method</h2>
+    <figure class="diagram archfig">
+      <a href="assets/jepa/architecture-1600.png?v=3"><img src="assets/jepa/architecture-1600.png?v=3" width="1600" height="900" loading="lazy" alt="Architecture. The camera frame at t goes through SigLIP 2 into Qwen3-1.7B (28 layers, d 2048) with the instruction. Behind a stop-gradient, each LM layer's keys and values feed the action expert (0.64B), which holds 64 future tokens and 8 flow-matching actions. The future tokens predict the change in V-JEPA 2 features; a frozen V-JEPA 2 ViT-L encodes frames t, t + 0.8 s and t + 1.6 s into an 8 x 8 grid to make the target. Attention mask: the LM reads only itself, the future tokens read the LM and each other, the actions read the LM, the future tokens and themselves."></a>
+      <figcaption><b>Figure 1.</b> The model. Dashed parts run only in training. <span class="credit">Drawn for our two-robot run (256 image tokens, wrist camera). The 1-to-1 test uses 64 image tokens and no wrist camera; everything else is the same. Tap to enlarge.</span></figcaption>
+    </figure>
+
+    <h3 class="subh" id="m-base">2.1 Base model</h3>
+    <p>The backbone is Qwen3-1.7B, a text-only language model with no vision-language pretraining, fed by a SigLIP&nbsp;2 vision encoder (64 image tokens in this test). The language model also learns discrete FAST action tokens. The action expert has about 0.64B parameters and one layer per language-model layer. Each expert layer reads that layer's keys and values behind a stop-gradient, so the action loss never trains the language model. The expert predicts 8-step action chunks by flow matching, with the arm's joint state as an input.</p>
+
+    <h3 class="subh" id="m-rows">2.2 Future rows</h3>
+    <p>We add 64 learned query rows to the action expert, one for each cell of an 8&nbsp;×&nbsp;8 grid over the picture. Each row starts from what the language model's first layer sees in its own cell of the current frame (<code>--jepa-look 1</code>). Without that, all 64 rows collapsed to almost the same vector, with a cosine similarity of 0.99, so every cell got the same guess. An MLP after expert layer 21 of 28 reads out each row's prediction.</p>
+
+    <h3 class="subh" id="m-target">2.3 Target and loss</h3>
+    <p>A frozen V&#8209;JEPA&nbsp;2 ViT-L (<code>facebook/vjepa2-vitl-fpc64-256</code>) encodes frames t, t&nbsp;+&nbsp;0.8&nbsp;s and t&nbsp;+&nbsp;1.6&nbsp;s. Its 16&nbsp;×&nbsp;16 patch features (width 1,024) get a LayerNorm per patch and are average-pooled to the 8&nbsp;×&nbsp;8 grid, giving z(t). The target is the change Δz&nbsp;=&nbsp;z(t&nbsp;+&nbsp;h)&nbsp;&#8722;&nbsp;z(t) for both horizons h. The loss is the fraction of variance unexplained:</p>
+    <p class="eq">FVU = ‖Δẑ &#8722; Δz‖² / ‖Δz‖²</p>
+    <p>An FVU of 1 is no better than predicting no change. It counts 0.1 next to the flow loss.</p>
+
+    <h3 class="subh" id="m-serve">2.4 Attention and serving</h3>
+    <p>The language model reads only itself. The future rows read the language model and each other. After a 1,000-step warm-up the actions read the rows on 85% of samples, and on the rest they do not, so the policy also works without them. In training, the rows also read the noisy actions on half of the samples (<code>--jepa-bidir 0.5</code>). At test time we serve one way: the rows never read the actions. Serving is one forward pass, with only 64 extra rows in the action expert.</p>
+  </section>
+
+  <section id="setup" class="part">
+    <h2>3. Experimental setup</h2>
+    <p>Both models start from our stage-2a model at step 2,000 and train on BridgeData&nbsp;V2 only (a WidowX arm). Table 1 lists the settings.</p>
+    <div class="chartbox"><div class="nums"><table>
+      <caption><b>Table 1.</b> The matched recipe.</caption>
+      <thead><tr><th scope="col">Setting</th><th scope="col">v1</th><th scope="col">With V&#8209;JEPA&nbsp;2</th></tr></thead>
+      <tbody>
+        <tr><td>Start point</td><td>Stage-2a model, step 2,000</td><td>Same</td></tr>
+        <tr><td>Data</td><td>BridgeData V2 only (WidowX)</td><td>Same</td></tr>
+        <tr><td>Batch, steps</td><td>256, 27,172</td><td>Same</td></tr>
+        <tr><td>Image tokens</td><td>64</td><td>Same</td></tr>
+        <tr><td>Learning rates (new / LM / vision)</td><td>1e-4 / 1e-5 / 5e-6</td><td>Same</td></tr>
+        <tr><td>EMA for scoring</td><td>0.999, every 10 steps</td><td>Same</td></tr>
+        <tr><td>Future prediction</td><td>None</td><td>64 V&#8209;JEPA&nbsp;2 rows, weight 0.1</td></tr>
+      </tbody>
+    </table></div></div>
+    <ul class="dots">
+      <li><b>Test.</b> 288 tries in a WidowX simulator: 4 tasks (carrot on plate, eggplant in basket, spoon on towel, stack cubes) × 24 layouts × 3 noise seeds. Both models face the same tries, on one GPU in bf16. We score saves at steps 10,000, 15,000, 20,000 and 27,172, with both EMA and raw weights.</li>
+      <li><b>Statistics.</b> Each try is paired across the two models. The 95% ranges of the gap come from resampling layouts within each task. We call a gap real only when its range leaves out zero. One training run each, so the luck of the training seed is not in these ranges.</li>
+      <li><b>Compute.</b> About 7.2 hours on one node of 8 GPUs for the new run.</li>
+    </ul>
+  </section>
+
   <section id="ablation" class="part">
-    <h2>The test</h2>
-    <p>We trained <a href="run.html#pilot">our old model</a> (v1) again with one change: it also predicts what V&#8209;JEPA&nbsp;2, Meta's video model, will see next, and its actions can read that prediction. The data, the recipe and the test stay the same. Both models face the same 288 simulator tries on a WidowX arm, 72 for each of 4 tasks.</p>
+    <h2>4. Results</h2>
     <p id="ab-none" class="fine">This part needs JavaScript. All the scores are also in <a href="jepa-ablation.json">jepa-ablation.json</a>, as plain text.</p>
     <div id="ab-body" hidden>
-      <h3 class="subh" id="ab-curve">Tasks finished in the simulator</h3>
+      <h3 class="subh" id="ab-curve">4.1 Over training</h3>
       <div class="chartbox">
         <div class="plot" id="ab-plot"></div>
-        <p class="bandnote">Shaded bands show the uncertainty from <span id="ab-tries"></span> tries. Small gaps can still be luck. Scores use averaged (EMA) weights.</p>
+        <p class="bandnote"><b>Figure 2.</b> Share of the 288 tries finished, EMA weights. Shaded bands show the uncertainty from <span id="ab-tries"></span> tries.</p>
       </div>
-
-      <div class="twoup">
-        <div id="ab-tasks">
-          <h3 class="subh">Task by task</h3>
-          <p class="sub2" id="ab-task-read"></p>
-          <div class="chartbox">
-            <div class="key" id="ab-task-key"></div>
-            <div class="plot" id="ab-task-plot"></div>
-          </div>
-        </div>
-        <div id="ab-uses">
-          <h3 class="subh">Does it use the prediction?</h3>
-          <p class="sub2" id="ab-uses-text"></p>
-          <div class="usetiles" id="ab-tiles"></div>
-        </div>
-      </div>
-
-      <h3 class="subh" id="ab-arch">Architecture</h3>
-      <figure class="diagram archfig">
-        <a href="assets/jepa/architecture-1600.png?v=3"><img src="assets/jepa/architecture-1600.png?v=3" width="1600" height="900" loading="lazy" alt="Architecture. The camera frame at t goes through SigLIP 2 into Qwen3-1.7B (28 layers, d 2048) with the instruction. Behind a stop-gradient, each LM layer's keys and values feed the action expert (0.64B), which holds 64 future tokens and 8 flow-matching actions. The future tokens predict the change in V-JEPA 2 features; a frozen V-JEPA 2 ViT-L encodes frames t, t + 0.8 s and t + 1.6 s into an 8 x 8 grid to make the target. Attention mask: the LM reads only itself, the future tokens read the LM and each other, the actions read the LM, the future tokens and themselves."></a>
-        <figcaption><span class="credit">Drawn for our two-robot run, which uses 256 image tokens and a wrist camera. The controlled test uses 64 image tokens and no wrist camera; everything else is the same. Tap to enlarge.</span></figcaption>
-      </figure>
-      <div class="chartbox"><div class="nums"><table class="spec">
-        <tbody>
-          <tr><th scope="row">Backbone</th><td>Qwen3-1.7B, a text-only LM with no vision-language pretraining, plus a SigLIP&nbsp;2 vision encoder. 64 image tokens in this test. The LM also learns discrete FAST action tokens.</td></tr>
-          <tr><th scope="row">Knowledge insulation</th><td>The action expert reads every LM layer's keys and values behind a stop-gradient, so the flow loss never trains the LM.</td></tr>
-          <tr><th scope="row">Action expert</th><td>About 0.64B parameters, one layer per LM layer. Flow matching (rectified flow) on 8-step action chunks, with the arm's joint state as an input.</td></tr>
-          <tr><th scope="row">Future rows</th><td>64 learned query rows inside the action expert, one per cell of an 8&nbsp;×&nbsp;8 grid. Each starts from what the LM's first layer sees in its own cell of the current frame (<code>--jepa-look 1</code>); without that, all 64 rows collapsed to a cosine similarity of 0.99. An MLP after layer 21 of 28 reads out the prediction.</td></tr>
-          <tr><th scope="row">Target</th><td>Frozen <code>facebook/vjepa2-vitl-fpc64-256</code>. Its 16&nbsp;×&nbsp;16 patch features (width 1,024) get a LayerNorm per patch and are average-pooled to 8&nbsp;×&nbsp;8. The target is the change from frame t to t&nbsp;+&nbsp;0.8&nbsp;s and to t&nbsp;+&nbsp;1.6&nbsp;s.</td></tr>
-          <tr><th scope="row">Loss</th><td>Fraction of variance unexplained: ‖Δẑ&nbsp;−&nbsp;Δz‖² / ‖Δz‖², weight 0.1 next to the flow loss.</td></tr>
-          <tr><th scope="row">Attention</th><td>The actions read the rows on 85% of samples after a 1,000-step warm-up. On half of the samples (<code>--jepa-bidir 0.5</code>) the rows also read the noisy actions in training. Scores here are served one way: the rows never read the actions.</td></tr>
-          <tr><th scope="row">Serving</th><td>One forward pass. The rows are computed with the actions in the same expert pass, V&#8209;JEPA&nbsp;2 is not run on the robot, and no pixels are decoded. The only extra work is 64 rows in the action expert.</td></tr>
-        </tbody>
-      </table></div></div>
-
-      <h3 class="subh">Matched recipe</h3>
       <div class="chartbox"><div class="nums"><table>
-        <thead><tr><th scope="col">Setting</th><th scope="col">v1</th><th scope="col">With V&#8209;JEPA&nbsp;2</th></tr></thead>
+        <caption><b>Table 2.</b> Tries finished out of 288, and the paired gap with its 95% range, in points.</caption>
+        <thead><tr><th scope="col" class="n">Step</th><th scope="col" class="n">V&#8209;JEPA&nbsp;2, EMA</th><th scope="col" class="n">v1, EMA</th><th scope="col" class="n">Gap (95% range)</th><th scope="col" class="n">V&#8209;JEPA&nbsp;2, raw</th><th scope="col" class="n">v1, raw</th><th scope="col" class="n">Gap (95% range)</th></tr></thead>
         <tbody>
-          <tr><td>Start point</td><td>Our stage-2a model, step 2,000</td><td>Same</td></tr>
-          <tr><td>Data</td><td>BridgeData V2 only (WidowX)</td><td>Same</td></tr>
-          <tr><td>Batch, steps</td><td>256, 27,172</td><td>Same</td></tr>
-          <tr><td>Image tokens</td><td>64</td><td>Same</td></tr>
-          <tr><td>Learning rates (new / LM / vision)</td><td>1e-4 / 1e-5 / 5e-6</td><td>Same</td></tr>
-          <tr><td>EMA for scoring</td><td>0.999, every 10 steps</td><td>Same</td></tr>
-          <tr><td>Future prediction</td><td>None</td><td>64 V&#8209;JEPA&nbsp;2 rows, weight 0.1</td></tr>
-          <tr><td>Test</td><td colspan="2">288 paired simulator tries: 4 WidowX tasks × 24 layouts × 3 noise seeds, one GPU, bf16</td></tr>
+          <tr><td class="n">10,000</td><td class="n"><b>95</b></td><td class="n">65</td><td class="n"><b>+10.4</b> (4.9 to 16.0)</td><td class="n"><b>90</b></td><td class="n">57</td><td class="n"><b>+11.5</b> (5.6 to 17.7)</td></tr>
+          <tr><td class="n">15,000</td><td class="n">103</td><td class="n">91</td><td class="n">+4.2 (&#8722;1.4 to 9.7)</td><td class="n">77</td><td class="n">78</td><td class="n">&#8722;0.3 (&#8722;6.9 to 5.9)</td></tr>
+          <tr><td class="n">20,000</td><td class="n">123</td><td class="n">116</td><td class="n">+2.4 (&#8722;3.8 to 8.7)</td><td class="n"><b>113</b></td><td class="n">83</td><td class="n"><b>+10.4</b> (4.2 to 16.3)</td></tr>
+          <tr><td class="n">27,172</td><td class="n">122</td><td class="n">107</td><td class="n">+5.2 (&#8722;2.1 to 12.2)</td><td class="n">120</td><td class="n">116</td><td class="n">+1.4 (&#8722;4.9 to 7.6)</td></tr>
         </tbody>
       </table></div></div>
-      <p class="fine">Our pilot also tried generative video prediction: a branch that denoised future video latents. In a 96-try test after 20,000 steps it made no difference we could tell from luck. Its actions could not read the video tokens. Here they can, and the prediction is a feature change, not pixels.</p>
+      <p>With EMA weights the new model is higher at every checkpoint, but only the 10,000-step gap clears its range. Bold marks gaps whose range leaves out zero. The model seems to learn faster early, and v1 catches up. Raw weights move more between saves: v1's raw score at 20,000 sits 11 points below its own EMA score.</p>
 
-      <div class="takeaways" id="ab-take">
-        <h3 class="subh">Takeaways and next steps</h3>
-        <ol class="takes">
-          <li><b>It learns faster early; the final gain is not yet clear of luck.</b> With EMA weights the model scores higher than v1 at all four checkpoints and finishes at 42.4% against 37.2%. <span id="take-luck">Only the 10k gap clears its paired 95% range (+10.4 points, 4.9 to 16.0). At 27,172 both ranges include zero: +5.2 points (&#8722;2.1 to 12.2) with EMA weights and +1.4 (&#8722;4.9 to 7.6) with raw weights. Most of the final gain is on one task, the spoon. This is one training run each, so a second seed could move it by several points.</span> Hiding the rows makes the actions' validation error 6.4% worse, so the actions use them.</li>
-          <li><b>Our next 4B run switches to it.</b> The 4B model, trained on many robots and human video, predicts V&#8209;JEPA&nbsp;2 features instead of video.</li>
-          <li><b>Three upgrades for that run are written</b>, tested on small models only so far:
-            <ul class="dots">
-              <li><b>Layer-12 target.</b> About half of today's target is V&#8209;JEPA&nbsp;2 reacting to pixel noise: one grey level of noise moves it by 52% of 1.6&nbsp;s of real motion. At layer 12 that falls to 29%, and the encoder does half the work.</li>
-              <li><b>Joint [now, future] target.</b> A second head on the same 64 rows predicts V&#8209;JEPA&nbsp;2 features of the 2-frame clips [now, +0.8&nbsp;s] and [now, +1.6&nbsp;s].</li>
-              <li><b>LM future queries.</b> 64 learned rows behind the LM's sequence predict the same target, so the loss also trains Qwen3 and SigLIP&nbsp;2. They are used only in training, so serving costs nothing extra.</li>
-            </ul>
-          </li>
-          <li><b>Open.</b> <a href="https://github.com/TarunTomar122/open-pi">Code</a> and every score (<a href="jepa-ablation.json">jepa-ablation.json</a>) are public.</li>
-        </ol>
+      <div id="ab-tasks">
+        <h3 class="subh">4.2 Task by task</h3>
+        <p class="sub2" id="ab-task-read"></p>
+        <div class="chartbox">
+          <div class="key" id="ab-task-key"></div>
+          <div class="plot" id="ab-task-plot"></div>
+          <p class="bandnote"><b>Figure 3.</b> Share of each task's 72 tries finished at step 20,000, EMA weights.</p>
+        </div>
+        <p>The gain is mostly on one task. At step 20,000 with EMA weights (Figure 3) the new model finishes 52 of 72 spoon tries against v1&#8217;s 33, but 7 eggplant tries against 15; carrot and stacking are within 2. The final step shows the same pattern with raw weights: spoon 45 against 31, eggplant 5 against 13, carrot 40 against 40, stacking 30 against 32. Per-task EMA scores for v1 at 27,172 were not recorded.</p>
       </div>
+      <div id="ab-uses">
+        <h3 class="subh">4.3 Do the actions use it?</h3>
+        <p class="sub2" id="ab-uses-text"></p>
+        <div class="usetiles" id="ab-tiles"></div>
+        <p>On held-out Bridge demos, hiding the predicted rows from the actions raises their validation error by 6.4% at step 20,000 (6.3% at 10,000). Swapping in another sample's rows raises it by 3.9%. So the actions read the prediction, and they need the right one. The prediction itself is still weak: FVU 0.948 at step 20,000. Our audit found a floor near 0.52 for this target, because about half of it is V&#8209;JEPA&nbsp;2 reacting to pixel noise, so the rows explain about 11% of what can be explained.</p>
+      </div>
+
+      <h3 class="subh" id="r-serve">4.4 One-way or two-way serving</h3>
+      <p>Since the rows read the noisy actions on half of the training samples, we also served the model that way.</p>
+      <div class="chartbox"><div class="nums"><table>
+        <caption><b>Table 3.</b> Tries finished out of 288 by serving mode.</caption>
+        <thead><tr><th scope="col" class="n">Step</th><th scope="col">Weights</th><th scope="col" class="n">One-way</th><th scope="col" class="n">Two-way</th></tr></thead>
+        <tbody>
+          <tr><td class="n">20,000</td><td>EMA</td><td class="n">123</td><td class="n">117</td></tr>
+          <tr><td class="n">20,000</td><td>raw</td><td class="n">113</td><td class="n">131</td></tr>
+          <tr><td class="n">27,172</td><td>EMA</td><td class="n">122</td><td class="n">121</td></tr>
+          <tr><td class="n">27,172</td><td>raw</td><td class="n">120</td><td class="n">113</td></tr>
+        </tbody>
+      </table></div></div>
+      <p>The raw gain at 20,000 did not repeat at 27,172, and EMA is level or lower. We keep one-way serving.</p>
+    </div>
+  </section>
+
+  <section id="limits" class="part">
+    <h2>5. Limitations</h2>
+    <ol class="takes">
+      <li><b>The final gain is not clear of luck.</b> +5.2 points with EMA weights (&#8722;2.1 to 12.2) and +1.4 raw (&#8722;4.9 to 7.6). Only the early lead is clear.</li>
+      <li><b>One training run each.</b> A second seed could move either model by several points, and the ranges do not include that.</li>
+      <li><b>One task carries the gain.</b> Spoon gains 14 to 19 tries; eggplant loses 8.</li>
+      <li><b>One robot, in simulation.</b> Bridge data, a WidowX arm and a simulator. Our <a href="run.html#now">two-robot run</a> tests real SO-100 demos.</li>
+      <li><b>A noisy target.</b> The last-layer V&#8209;JEPA&nbsp;2 target has a high noise floor (Section 4.3), which likely slows learning.</li>
+      <li><b>Not a one-way training arm.</b> The new model trained with two-way rows on half of the samples, so this test does not separate one-way from two-way training.</li>
+    </ol>
+  </section>
+
+  <section id="next" class="part">
+    <h2>6. What's next</h2>
+    <p>Our next 4B run, on many robots and human video, predicts V&#8209;JEPA&nbsp;2 features instead of video. Three upgrades for it are written, tested so far on small models only:</p>
+    <ul class="dots">
+      <li><b>Layer-12 target.</b> One grey level of pixel noise moves today's target by 52% of what 1.6&nbsp;s of real motion does. At V&#8209;JEPA&nbsp;2's layer 12 that falls to 29%, and the encoder does half the work.</li>
+      <li><b>Joint [now, future] target.</b> A second head on the same 64 rows predicts V&#8209;JEPA&nbsp;2 features of the 2-frame clips [now, +0.8&nbsp;s] and [now, +1.6&nbsp;s].</li>
+      <li><b>Language-model future queries.</b> 64 learned rows behind the language model's sequence predict the same target, so the loss also trains Qwen3 and SigLIP&nbsp;2. They are used only in training, so serving costs nothing extra.</li>
+    </ul>
+    <p>The <a href="run.html">live run page</a> follows the two-robot run, which uses the same future rows.</p>
+  </section>
 
       <details class="tech" id="ab-gaps">
-        <summary>Raw weights and full numbers</summary>
-        <p>EMA weights are a running average over training. Raw weights are the model exactly as it was at that step. The page shows EMA everywhere above.</p>
+        <summary>Appendix: every score</summary>
+        <p>EMA weights are a running average over training. Raw weights are the model exactly as it was at that step.</p>
         <h4>Every score</h4>
         <div class="chartbox"><div class="nums"><table id="ab-points"></table></div></div>
         <h4>Tries won per task, out of <span id="ab-each"></span></h4>
         <div class="chartbox"><div class="nums"><table id="ab-task-table" class="bytask"></table></div></div>
         <h4>The gap, try by try</h4>
-        <p>The V&#8209;JEPA&nbsp;2 score minus the v1 score. Both models face the same tries, so we pair them up. We call a gap real only when its paired 95% range leaves out zero.</p>
+        <p>The V&#8209;JEPA&nbsp;2 score minus the v1 score, paired try by try. We call a gap real only when its 95% range leaves out zero.</p>
         <div class="chartbox"><div class="nums"><table id="ab-gap-table"></table></div></div>
         <p class="fine">When a range is not worked out yet, we say so, and a gap under <span id="ab-level"></span> points counts as too close to call.</p>
         <h4>Hiding or swapping the prediction</h4>
         <ul class="dots" id="ab-uses-list"></ul>
-        <h4>What to keep in mind</h4>
-        <ul class="dots">
-          <li><b>One training run each.</b> A second run with another random seed could land higher or lower. The ranges do not include that luck.</li>
-          <li><b>Same test for both.</b> Both models get the same tries, with the same seeds and layouts, scored on one GPU in bf16.</li>
-          <li><b>Same training.</b> Both use Bridge data only (WidowX arm), 64 image tokens, batch 256 and 27,172 steps.</li>
-          <li><b>Paired tries.</b> 288 tries: 4 tasks, 24 layouts and 3 noise seeds, the same for both models.</li>
-          <li><b>No pictures are generated.</b> The V&#8209;JEPA&nbsp;2 rows are predicted inside the model. At test time nothing extra is decoded.</li>
-        </ul>
-        <p>Our second V&#8209;JEPA&nbsp;2 run, on two real robot arms, is still training. <a href="run.html#now">Follow it on the live run page</a>.</p>
       </details>
-    </div>
-  </section>
 
   <footer><a href="run.html">See the live run page &rarr;</a> &nbsp; <a href="https://github.com/TarunTomar122/open-pi">Code on GitHub &rarr;</a></footer>
 </div>

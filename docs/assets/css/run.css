@@ -263,3 +263,21 @@ a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
   .nowstats b { font-size: 26px; }
   .nowstats .lab { font-size: 13px; }
 }
+
+/* jepa.html as a technical note */
+.jepapage .byline { font-family: "Source Sans 3", sans-serif; font-size: 15px; color: #5f5a52; margin-top: 14px; }
+.jepapage .linkrow { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.jepapage .linkrow a { font-family: "Source Sans 3", sans-serif; font-size: 15px; font-weight: 600; text-decoration: none; color: #1a1a1a; background: #fff; border-radius: 999px; padding: 7px 14px; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 12px rgba(0,0,0,.04); }
+.jepapage .linkrow a:hover { color: #2468a2; }
+.jepapage section.abstract { padding-top: 40px; }
+.jepapage .abstract p { font-size: 17px; line-height: 1.6; border-left: 3px solid #d9d3c3; padding-left: 18px; }
+.jepapage .abstract h2 { font-size: 22px; text-transform: none; }
+.jepapage .eq { font-family: var(--display); font-size: 21px; text-align: center; margin: 14px auto; max-width: 780px; }
+.jepapage table caption { caption-side: top; text-align: left; font-family: "Source Sans 3", sans-serif; font-size: 14.5px; color: #3a3a3a; padding-bottom: 10px; }
+.jepapage .diagram figcaption b, .jepapage .bandnote b { font-weight: 600; color: #1a1a1a; }
+.jepapage #result { padding-top: 24px; }
+.jepapage main p + p { margin-top: 12px; }
+.jepapage .chartbox + p, .jepapage .usetiles + p, .jepapage .chartbox + ul { margin-top: 16px; }
+.jepapage #ab-tasks, .jepapage #ab-uses { margin-top: 8px; }
+.jepapage .usetiles { max-width: 640px; }
+.jepapage .usetiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
