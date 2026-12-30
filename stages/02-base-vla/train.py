@@ -3077,7 +3077,7 @@ def train(a, dist):
             for line in W.value_lines(res):
                 print(f"[val {at}] {line}", flush=True)
             if jenc is not None:
-                detail["jepa"] = JF.validate(vla, v2_source_loader, jenc, device, amp, share, steps=a.sample_steps)
+                detail["jepa"] = JF.validate(vla, v2_source_loader, jenc, device, amp, share, steps=a.sample_steps, bidir=bool(a.jepa_bidir))
                 if "jepa_fvu" in detail["jepa"]:
                     row["val"]["jepa"] = detail["jepa"]["jepa_fvu"]
                 for name, ps in [("all", {k: v for k, v in detail["jepa"].items() if k != "per_source"}), *detail["jepa"].get("per_source", {}).items()]:
@@ -3229,7 +3229,8 @@ def train(a, dist):
 
     if jenc is not None:
         print(f"future: {a.jepa_tokens} rows in the action expert, {'each from its own cell of the current picture,' if a.jepa_look else 'all alike at the start (--jepa-look 0),'} predict the change of {JF.N_FUTURE} frames after its layer {vla.jepa.layer} of {len(vla.expert.layers)}, against {jenc.describe()}, "
-              f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_from + a.jepa_action_warm_steps}; no Wan encoder, "
+              f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_from + a.jepa_action_warm_steps}; "
+              + (f"in {a.jepa_bidir:g} of the samples with actions the rows read the actions too (--jepa-bidir); " if a.jepa_bidir else "") + "no Wan encoder, "
               f"expert recomputed {'yes' if vla.expert.checkpoint else 'no'}", flush=True)
 
     import step_profile as SP
@@ -3408,6 +3409,8 @@ def train(a, dist):
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
                         b = dict(JF.with_targets(b, jenc), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
+                        if a.jepa_bidir:
+                            b["jepa_bidir"] = JF.bidir_rows(b, step, a.jepa_bidir, a.seed)
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
                     with amp:
@@ -3727,6 +3730,7 @@ def train(a, dist):
                       + (f" | video by action noise {extra['video_by_action_noise']}" if "video_by_action_noise" in extra else "")
                       + (f" | future: {extra['jepa_fvu']:.4f} of the change unexplained (a copy: 1), {extra['jepa_fvu_moving']:.4f} where it moves; better than a copy on "
                          f"{extra['jepa_beat_copy']:.3f} of the frames; read by {extra['jepa_open']:.3f}" if "jepa_fvu" in extra else "")
+                      + (f"; {extra['jepa_fvu_bidir']:.4f} unexplained where they read the action" if "jepa_fvu_bidir" in extra else "")
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
                          if "video_encode_s" in extra else "")
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)

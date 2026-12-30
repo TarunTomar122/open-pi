@@ -53,7 +53,7 @@ class CompiledFlow:
     It starts plain. arm() compiles it; close() gives the plain step back for the rest of the run, says so once and in /info. That
     happens after an error in the compiled step, numbers that are not finite (sure()), a change torch would compile again for, or a step
     that torch ran as plain Python: the arm never waits for a compiler, and never gets a slow step that /info calls compiled."""
-    KEYS = ("state", "act_pos", "action_valid", "action_dim_mask", "latents", "has_clean", "has_video", "jepa_open")
+    KEYS = ("state", "act_pos", "action_valid", "action_dim_mask", "latents", "has_clean", "has_video", "jepa_open", "jepa_bidir")
 
     def __init__(self, vla, device):
         self.vla, self.plain = vla, vla.action_velocity

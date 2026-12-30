@@ -231,6 +231,25 @@ def test_compiled(ckpts, kind, graphs, capsys):
     assert q.flow.plain_steps == plain + 10 and graphs() == 1 and q.flow.step is not None and capsys.readouterr().out.count("has room for 64") == 1
 
 
+def test_compiled_two_way(ckpts, tmp_path, graphs):
+    """--jepa-bidir-serve 1, whose rows read the actions at every step: the compiled flow gives the plain chunk from one graph, and not the chunk of the default. A
+    --jepa-bidir checkpoint served by default is the one-way server, compiled or not."""
+    file, flags = ckpts["look"]
+    ck = torch.load(file, weights_only=False)
+    torch.save(dict(ck, args=dict(ck["args"], jepa_bidir=0.5)), tmp_path / "two.pt")
+    serve = lambda **kw: T2._policy(tmp_path / "two.pt", **flags, flow_steps=10, **kw)
+    one, two = answers(serve()), answers(serve(jepa_bidir_serve=1))
+    same(answers(policy(ckpts, "look", flow_steps=10)), one)
+    assert apart(one, two, "chunk_norm") > 1e-4
+    for kw, want in ((dict(jepa_bidir_serve=1), two), ({}, one)):
+        was, q = graphs(), serve(compile_flow=1, **kw)
+        info, plain = q.info["compile_flow"], q.flow.plain_steps
+        assert info["on"] and info["max_difference"] < 1e-5, info
+        close_enough(want, answers(q))
+        assert q.flow.plain_steps == plain and graphs() - was <= 1
+    same(two, answers(serve(jepa_bidir_serve=1, skip_unused_value=1)), but=("seconds", "value", "scores"))
+
+
 @parametrize("kw", (dict(best_of=3), dict(cfg_scale=2.0), dict(best_of=2, cfg_scale=1.5), dict(skip_unused_value=1, profile_latency=1)), ids=str)
 def test_compiled_settings(ckpts, kw, graphs):
     """With several chunks a call, with guidance (two prefixes a step) and with the other flags."""

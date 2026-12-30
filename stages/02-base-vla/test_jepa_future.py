@@ -26,7 +26,8 @@ action tokens that read them. Small random models and made-up data on the CPU; n
   uv run stages/02-base-vla/test_jepa_future.py
 
 "Before" is the code of $OPI_JEPA_REF (default REF), the last one without the flag; "blind" that of $OPI_JEPA_BLIND_REF (default BLIND), the last
-one whose rows do not look at the picture (--jepa-look 0).
+one whose rows do not look at the picture (--jepa-look 0); "oneway" that of $OPI_JEPA_ONEWAY_REF (default ONEWAY), the last one whose rows never read an
+action (--jepa-bidir 0).
 """
 import json
 import math
@@ -50,6 +51,7 @@ from common import normalise_instruction  # noqa: E402
 
 fixture, parametrize = pytest.fixture, pytest.mark.parametrize
 REF, BLIND = os.environ.get("OPI_JEPA_REF", "207608b"), os.environ.get("OPI_JEPA_BLIND_REF", "d4e3beb")
+ONEWAY = os.environ.get("OPI_JEPA_ONEWAY_REF", "45918d7")
 CLOCK = {"time", "step_s", "data_wait_s", "samples_per_s", "video_encode_s", "host_ram_gb"}          # and every "..._seconds"
 S = T2.S_WRIST
 gen = lambda s=3: torch.Generator().manual_seed(s)
@@ -118,9 +120,13 @@ def grads(m, loss):
 
 
 # ---------- 1. nothing of the future reaches an action ----------
-def test_no_leak(raws, enc):
-    """Other future frames: another loss and other gradients of the predictor, and the prediction and the velocities to the last bit."""
+@parametrize("two_way", [False, True])
+def test_no_leak(raws, enc, two_way):
+    """Other future frames: another loss and other gradients of the predictor, and the prediction and the velocities to the last bit; with rows that read
+    the actions too (--jepa-bidir 1, four noise draws)."""
     m, b = build(awake=True), collate(raws)
+    if two_way:
+        m.flow_draws, b = 4, dict(b, jepa_bidir=torch.ones(4, dtype=torch.bool))
     other = dict(b, video_frames=b["video_frames"].clone())
     other["video_frames"][:, 1:] = torch.randint(0, 256, other["video_frames"][:, 1:].shape, dtype=torch.uint8, generator=gen())
     assert torch.equal(b["video_frames"][:, 0], other["video_frames"][:, 0])
@@ -165,6 +171,102 @@ def test_actions_read_the_rows(raws):
     assert torch.equal(v, same) and torch.equal(o[::2], v[::2]) and not torch.equal(o[1::2], v[1::2])
     moved = (w - o).abs().amax((1, 2))
     assert moved[0] > 1e-5 and moved[2] > 1e-5 and moved[1] == moved[3] == 0
+
+
+# ---------- 1b. --jepa-bidir: rows that read the first draw's actions ----------
+@parametrize("fast", [False, True])
+def test_no_draw_reaches_another(raws, fast):
+    """--jepa-bidir 1 with four draws, with the attention's mask and without a mask tensor (--fast-experts). Other actions and another time in the first draw:
+    other states of the rows, and the velocities of draws 2 to 4 to the last bit. Other actions in draws 2 to 4: the rows and the first draw's velocity to
+    the last bit. The gradients say the same: exactly 0 from one to the other."""
+    m, b = build(awake=True), dict(collate(raws), jepa_bidir=torch.ones(4, dtype=torch.bool))
+    m.expert.fast = fast
+    B, A, D = b["actions"].shape
+    x, t = torch.randn(B, 4 * A, D, generator=gen(1)), torch.rand(B, 4, generator=gen(2))
+    with torch.no_grad():
+        ctx = prefix(m, b)
+        v, f = m.jepa_pass(ctx, x, t, b, keep=LAYERS(m))
+        y, u = x.clone(), t.clone()
+        y[:, :A], u[:, 0] = b["actions"], 0.001                  # nearly the answer, which the other draws must not see
+        w, g = m.jepa_pass(ctx, y, u, b, keep=LAYERS(m))
+        assert float((w[:, A:] - v[:, A:]).abs().max()) == 0.0 and bool(((w[:, :A] - v[:, :A]).abs().amax((1, 2)) > 1e-4).all())
+        assert all(bool(((f[k] - g[k]).abs().amax((1, 2)) > 1e-5).all()) for k in f) and float((m.jepa.predict(f) - m.jepa.predict(g)).abs().max()) > 1e-5
+        y, u = torch.randn(x.shape, generator=gen(3)), torch.rand(B, 4, generator=gen(4))
+        y[:, :A], u[:, 0] = x[:, :A], t[:, 0]
+        w, g = m.jepa_pass(ctx, y, u, b, keep=LAYERS(m))
+        assert float((w[:, :A] - v[:, :A]).abs().max()) == 0.0 and all(float((f[k] - g[k]).abs().max()) == 0.0 for k in f)
+        assert float((w[:, A:] - v[:, A:]).abs().max()) > 1e-4
+        # the first draw and its rows are the server's: one draw alone; the others are those of a sample whose route is closed
+        one, h = m.jepa_pass(ctx, x[:, :A], t[:, 0], b, keep=LAYERS(m))
+        shut = m.jepa_pass(ctx, x, t, {**{k: z for k, z in b.items() if k != "jepa_bidir"}, "jepa_open": torch.zeros(4, dtype=torch.bool)})[0]
+        assert torch.allclose(one, v[:, :A], atol=1e-5) and all(torch.allclose(h[k], f[k], atol=1e-5) for k in f) and torch.equal(shut[:, A:], v[:, A:])
+    x, t = x.requires_grad_(), t.requires_grad_()
+
+    def back(pick):
+        v, f = m.jepa_pass(ctx, x, t, b)
+        gx, gt = torch.autograd.grad(pick(v, m.jepa.predict(f)).pow(2).sum(), (x, t))
+        return [float(z.abs().max()) for z in (gx[:, :A], gt[:, :1], gx[:, A:], gt[:, 1:])]
+    first, others, rows = back(lambda v, p: v[:, :A]), back(lambda v, p: v[:, A:]), back(lambda v, p: p)
+    assert others[:2] == [0.0, 0.0] and min(others[2:]) > 0 and first[2:] == [0.0, 0.0] and min(first[:2]) > 0
+    assert rows[2:] == [0.0, 0.0] and min(rows[:2]) > 0
+
+
+def test_only_its_samples(raws):
+    """In a mixed batch the samples without --jepa-bidir are those of a batch without any, to the last bit; a closed route stays closed for the actions while
+    the rows read them; and a padded step's action reaches no row."""
+    m, b = build(awake=True), collate(raws)
+    B, A, D = b["actions"].shape
+    b = dict(b, jepa_open=torch.tensor([True, True, False, False]), action_valid=torch.ones(B, A, dtype=torch.bool))
+    b["action_valid"][:, A - 2:] = False
+    two = dict(b, jepa_bidir=torch.tensor([True, False, True, False]))
+    for K in (1, 4):
+        x, t = torch.randn(B, K * A, D, generator=gen(1)), torch.rand(*((B, K) if K > 1 else (B,)), generator=gen(2))
+        with torch.no_grad():
+            ctx = prefix(m, b)
+            (v, f), (w, g) = (m.jepa_pass(ctx, x, t, c, keep=LAYERS(m)) for c in (b, two))
+            assert torch.equal(v[1::2], w[1::2]) and all(torch.equal(f[k][1::2], g[k][1::2]) for k in f)
+            assert all(float((f[k][i] - g[k][i]).abs().max()) > 1e-5 for k in f for i in (0, 2))
+            assert float((v[0, :A] - w[0, :A]).abs().max()) > 1e-6 and torch.equal(v[2], w[2])          # sample 2: its rows read, its actions do not
+            y = x.clone()
+            y[:, A - 2:A] += 1
+            z, h = m.jepa_pass(ctx, y, t, two, keep=LAYERS(m))
+            assert all(torch.equal(g[k], h[k]) for k in g) and torch.equal(z[:, :A - 2], w[:, :A - 2])
+
+
+def test_two_way_losses(raws, enc):
+    """The prediction's loss reaches the actions' own input weights where the rows read them and nowhere else, never the LM or the vision encoder; the action
+    loss of draws 2 to K does not train the rows; the log keeps the two kinds of samples apart."""
+    m, b = build(awake=True), collate(raws)
+    m.flow_draws, inputs = 4, {"expert.action_in.weight", "expert.action_time.0.weight", "expert.state_in.weight"}
+    for two in (None, torch.zeros(4, dtype=torch.bool), torch.ones(4, dtype=torch.bool)):
+        o = forward(m, b if two is None else dict(b, jepa_bidir=two), enc)[0]
+        got = set(grads(m, o["jepa_sum"]))
+        assert (inputs <= got) == bool(two is not None and two.any()) and (inputs & got in (set(), inputs))
+        assert all(k.startswith(("jepa.", "expert.")) for k in got)
+    s = lambda two, is_open: {k: float(torch.as_tensor(v).detach()) for k, v in forward(m, dict(b, jepa_bidir=torch.tensor(two), jepa_open=torch.tensor(is_open)), enc)[0].items() if k in J.KEYS}
+    o = s([True, False, False, True], [True, True, False, False])
+    log = J.shares(o)
+    assert o["jepa_n_open"] > 0 and o["jepa_n_closed"] > 0 and o["jepa_n_bidir"] > 0 and {"flow_jepa_open", "flow_jepa_closed", "flow_jepa_bidir", "jepa_fvu_bidir", "jepa_fvu_oneway"} <= log.keys()
+    n = b["action_mask"].sum(1).float()
+    assert [o[f"jepa_n_{k}"] for k in ("open", "closed", "bidir")] == [float(n[1]), float(n[2]), float(n[0] + n[3])]
+    o = s([True] * 4, [True] * 4)
+    assert "jepa_fvu_oneway" not in J.shares(o) and J.shares(o)["jepa_fvu_bidir"] == J.shares(o)["jepa_fvu"] and "flow_jepa_open" not in J.shares(o)
+    o = s([False] * 4, [True] * 4)
+    assert not any("bidir" in k or "oneway" in k for k in J.shares(o))
+
+
+def test_bidir_draws():
+    """The share of two-way samples, of those with an action alone; from the sample's number and the step, apart from the draw of the open route."""
+    many = dict(ids=torch.zeros(4000, 1), index=torch.arange(4000), action_mask=torch.ones(4000, 8, dtype=torch.bool))
+    half = J.bidir_rows(many, 5000, 0.5, 0)
+    assert abs(float(half.float().mean()) - 0.5) < 0.03 and J.bidir_rows(many, 5000, 1.0, 0).all() and not J.bidir_rows(many, 5000, 0.0, 0).any()
+    part = {k: v[100:150] for k, v in many.items()}
+    assert torch.equal(J.bidir_rows(dict(ids=part["ids"], action_mask=part["action_mask"], host=dict(index=part["index"])), 5000, 0.5, 0), half[100:150])
+    assert not torch.equal(J.bidir_rows(many, 5001, 0.5, 0), half)
+    is_open = J.open_rows(many, 5000, 1000, 0)
+    assert abs(float(half[is_open].float().mean()) - float(half[~is_open].float().mean())) < 0.07
+    many["action_mask"][::2] = False
+    assert torch.equal(J.bidir_rows(many, 5000, 0.5, 0), half & (torch.arange(4000) % 2 == 1))
 
 
 # ---------- 2. the rows look at the picture ----------
@@ -317,9 +419,11 @@ def test_learns_in_the_policys_shadow():
 
 
 # ---------- 2b. training and the server ----------
-def test_serving_is_training(raws, tmp_path, monkeypatch):
-    """sim_server.py on a --jepa-future --wrist SO-100 checkpoint: the training forward's prediction and velocity to the last bit, and its chunk is the
-    same Euler steps of the training forward. Neither V-JEPA 2 nor the Wan encoder is made."""
+@parametrize("two_way", [0, 1])
+def test_serving_is_training(raws, tmp_path, monkeypatch, two_way):
+    """sim_server.py on a --jepa-future --jepa-bidir 0.5 --wrist SO-100 checkpoint: the training forward's prediction and velocity to the last bit, and its chunk
+    is the same Euler steps of the training forward; as it serves by default (rows that read no action) and with --jepa-bidir-serve 1. Neither V-JEPA 2 nor
+    the Wan encoder is made."""
     import sim_server as SS
     import video_encoder as VE
 
@@ -331,10 +435,11 @@ def test_serving_is_training(raws, tmp_path, monkeypatch):
     m = T2.wake(build(awake=True))
     arm = dict(state=[[-100.0] * 5, [100.0] * 5], gripper_state=[0.0, 100.0], gripper_action=[0.0, 100.0])
     args = dict(lm=T2.LM, stage="2b", tiny=True, **SS.RANDOM_V2, wrist=1, wrist_dropout=0.15, wrist_layout=W.WRIST_LAYOUT, jepa_future=1, jepa_tokens=64,
-                jepa_look=1, jepa_model=J.DEFAULT_MODEL, video=False, no_video=True, video_all=1, so100_relative=True, so100_scale=[58, 98.2, 94.1, 67.9, 61.5],
+                jepa_look=1, jepa_bidir=0.5, jepa_model=J.DEFAULT_MODEL, video=False, no_video=True, video_all=1, so100_relative=True, so100_scale=[58, 98.2, 94.1, 67.9, 61.5],
                 so100_degrees=[1.1, 1.0, 0.968, 0.95, 1.6], so100_arm=dict(old=arm, new=arm), fast_settings=None)
     torch.save(dict(model=m.state_dict(), args=args, step=7), tmp_path / "final.pt")
-    ps = T2._policy(tmp_path / "final.pt", robot="so101", so100_arm="degrees")
+    ps = T2._policy(tmp_path / "final.pt", robot="so101", so100_arm="degrees", **(dict(jepa_bidir_serve=1) if two_way else {}))
+    assert ps.vla.jepa_two_way is bool(two_way) and ps.info["jepa_bidir"] == 0.5 and ps.info["v2"].get("jepa_bidir_serve", 0) == two_way
     assert ps.info["v2"]["jepa_future"] == 64 and ps.vla.video is None and ps.vla.jepa is not None
     assert all(torch.equal(x, y) for x, y in zip(m.state_dict().values(), ps.vla.state_dict().values()))
     x, wrist = raws[3], T2.wrist_view(9)
@@ -357,12 +462,15 @@ def test_serving_is_training(raws, tmp_path, monkeypatch):
         row.pop(k, None)
     row.update(state_dim_mask=np.asarray(ps.info["v2"]["dim_mask"], bool), action_dim_mask=np.asarray(ps.info["v2"]["dim_mask"], bool))
     b = W.collate([W.v2_example(ps.p, row, dict(ps.vla.v2.s), None, mode="none")])
+    if two_way:                                        # what a --jepa-bidir sample of training has
+        b["jepa_bidir"] = torch.ones(1, dtype=torch.bool)
     hs = watch("training", m)
     ctx = prefix(m, b)
     chunk = V.mask_dims(V.S1.sample_actions(V._Velocity(m, b), ctx, ps.noises(noise)[:1], steps=4), b)[0].detach()
     [h.remove() for h in hs]
     assert len(seen["server"]["v"]) == len(seen["training"]["v"]) == 4 and seen["server"]["rows"][0].shape[1] == 64
-    assert all(torch.equal(r, seen["server"]["rows"][0]) for r in seen["server"]["rows"])          # one prediction, whatever the Euler step
+    # one prediction, whatever the Euler step; or another one at every step, as the actions they read are others
+    assert all(torch.equal(r, seen["server"]["rows"][0]) != bool(two_way) for r in seen["server"]["rows"][1:])
     worst = max(float((a - c).abs().max()) for k in ("rows", "v") for a, c in zip(seen["server"][k], seen["training"][k], strict=True))
     assert worst == 0.0 and float(np.abs(out["chunk_norm"] - chunk[:, :V.ACT_DIM].numpy()).max()) == 0.0
     # and the training step's own pass, every sample's route open: the first Euler step's velocity
@@ -379,6 +487,26 @@ def test_serving_is_training(raws, tmp_path, monkeypatch):
     ps.vla.jepa.query.data.add_(torch.randn(ps.vla.jepa.query.shape, generator=gen()))          # and the served actions do read the rows
     again = ps.act_v2(x["image"], st, x["instruction"], noise, x["past_images"], x["past_valid"], "e", 0, wrist)
     assert np.abs(again["chunk_norm"] - out["chunk_norm"]).max() > 1e-4
+
+
+def test_serving_refusals(tmp_path, capsys):
+    """--jepa-bidir-serve 1 needs rows that read actions in training; a run with nothing else (--jepa-bidir 1) warns when it is served the other way."""
+    import sim_server as SS
+    args = dict(lm=T2.LM, stage="2b", tiny=True, **SS.RANDOM_V2, video=False, no_video=True)
+    on = dict(jepa_future=1, jepa_tokens=64, jepa_look=1, jepa_model=J.DEFAULT_MODEL)
+
+    def serve(more, **kw):
+        torch.save(dict(model=V.build_from_args(args | more, weights="random").state_dict(), args=args | more, step=7), tmp_path / "f.pt")
+        return T2._policy(tmp_path / "f.pt", **kw)
+    for more, why in (({}, "--jepa-future 1"), (on, "never read an action"), (on | dict(jepa_bidir=0.0), "never read an action")):
+        with pytest.raises(SystemExit, match=why):
+            serve(more, jepa_bidir_serve=1)
+        p = serve(more)
+        assert not p.vla.jepa_two_way and "jepa_bidir" not in p.info and "jepa_bidir_serve" not in p.info["v2"]
+    capsys.readouterr()
+    assert serve(on, jepa_bidir_serve=1, allow_mismatch=True).vla.jepa_two_way and "WARNING --jepa-bidir-serve 1" in capsys.readouterr().out
+    assert not serve(on | dict(jepa_bidir=1.0)).vla.jepa_two_way and "in every training sample" in capsys.readouterr().out
+    assert serve(on | dict(jepa_bidir=1.0), jepa_bidir_serve=1).vla.jepa_two_way and "WARNING" not in capsys.readouterr().out
 
 
 # ---------- 3. off by default ----------
@@ -398,6 +526,11 @@ def before(tmp_path_factory):
 @fixture(scope="module")
 def blind(tmp_path_factory):
     return code_of(BLIND, tmp_path_factory.mktemp("blind"), "the last commit before --jepa-look in OPI_JEPA_BLIND_REF")
+
+
+@fixture(scope="module")
+def oneway(tmp_path_factory):
+    return code_of(ONEWAY, tmp_path_factory.mktemp("oneway"), "the last commit before --jepa-bidir in OPI_JEPA_ONEWAY_REF")
 
 
 @fixture(scope="module")
@@ -453,17 +586,55 @@ SMALL = ("--steps", "4", "--val-every", "2", "--quality-start", "2", "--text-rat
 
 
 @parametrize("video", [True, False])
-@parametrize("ref", ["before", "blind"])
+@parametrize("ref", ["before", "blind", "oneway"])
 def test_off_is_before(runs, request, video, ref):
-    """Without the flag: every log line, weight, optimiser state, average and random stream of the code before it, and of the code before --jepa-look, with
-    the Wan video part and without."""
+    """Without the flag: every log line, weight, optimiser state, average and random stream of the code before it, and of the codes before --jepa-look and --jepa-bidir,
+    with the Wan video part and without."""
     more = () if video else ("--no-video",)
     _, was, old = runs(f"off-{ref}-{video}", *SMALL, *more, old=request.getfixturevalue(ref))
     _, now, new = runs(f"off-now-{ref}-{video}", *SMALL, *more)
     assert [without(r) for r in was] == [without(r) for r in now] and not any("jepa" in k for k in new["model"])
     assert {"gen", "torch_rng", "model", "opt"} <= old.keys() and differs(old, new) == []
     had = set(J.OFF) & set(old["args"])
-    assert {k: v for k, v in new["args"].items() if k in J.OFF} == J.OFF and had == (set() if ref == "before" else set(J.OFF) - {"jepa_look"})
+    assert {k: v for k, v in new["args"].items() if k in J.OFF} == J.OFF and had == dict(before=set(), blind=set(J.OFF) - {"jepa_look", "jepa_bidir"}, oneway=set(J.OFF) - {"jepa_bidir"})[ref]
+
+
+@parametrize("draws", [1, 4])
+def test_oneway_is_before(runs, oneway, draws):
+    """--jepa-future 1 without --jepa-bidir: every log line, validation number, weight, optimiser state, average and random stream of the code before the flag,
+    with one noise draw and with four. Its checkpoint goes on here as it would there, without --allow-resume-changes; with --jepa-bidir 0.5 it needs that,
+    and then goes on with every weight it had."""
+    flags = ("--steps", "4", "--val-every", "2", "--quality-start", "9", "--flow-draws", str(draws), *JEPA)
+    _, was, old = runs(f"oneway-before-{draws}", *flags, old=oneway, **V2)
+    out, now, new = runs(f"oneway-now-{draws}", *flags, *(("--jepa-bidir", "0") if draws == 4 else ()), **V2)
+    assert [without(r) for r in was] == [without(r) for r in now] and differs(old, new) == [] and any("jepa" in r.get("val", {}) for r in now)
+    assert "jepa_bidir" not in old["args"] and new["args"]["jepa_bidir"] == 0.0 and "bidir" not in json.dumps(now) and "--jepa-bidir" not in out
+    if draws == 1:
+        return
+    _, _, half = runs("oneway-half", *flags, "--stop-at", "2", old=oneway, **V2)
+    _, _, on = runs("oneway-on", *flags, copy="oneway-half", **V2)
+    assert differs(old["model"], on["model"]) == [] and differs(old["opt"], on["opt"]) == []
+    said = runs("oneway-refused", *flags, "--jepa-bidir", "0.5", copy="oneway-half", fail=True, **V2)
+    assert "jepa_bidir=0, not 0.5" in said and "--allow-resume-changes" in said
+    out, rows, two = runs("oneway-two", *flags, "--jepa-bidir", "0.5", "--allow-resume-changes", copy="oneway-half", **V2)
+    assert "resumed from step 2" in out and "start again" not in out and two["step"] == 4 and two["args"]["jepa_bidir"] == 0.5 and two["args"]["jepa_from"] == 0
+    assert two["model"].keys() == half["model"].keys() and all(two["model"][k].shape == half["model"][k].shape for k in two["model"])
+    name = "expert.action_in.weight"
+    assert not torch.equal(two["model"][name], on["model"][name]) and "jepa_action_cond_gap" in out
+
+
+def test_bidir_run(runs):
+    """train.py --jepa-bidir on the v2 loader: its log and validation; a stop and a resume are the run without one, bit for bit; another share needs
+    --allow-resume-changes."""
+    flags = ("--steps", "4", "--val-every", "2", "--wrist", "1", "--quality-start", "9", *JEPA, "--jepa-bidir")
+    out, rows, ck = runs("two", *flags, "1", **V2)
+    steps = [r for r in rows if "jepa_fvu" in r]
+    assert "the rows read the actions too" in out and len(steps) == 4 and all("jepa_fvu_bidir" in r and "flow_jepa_bidir" in r for r in steps)
+    assert ck["args"]["jepa_bidir"] == 1.0 and all(k in out for k in ("jepa_fvu_bidir_own", "jepa_fvu_bidir_other", "jepa_action_cond_gap", "jepa_use_bidir"))
+    runs("two-half", *flags, "1", "--stop-at", "3", **V2)
+    _, _, back = runs("two-on", *flags, "1", copy="two-half", **V2)
+    assert differs(back["model"], ck["model"]) == [] and differs(back["opt"], ck["opt"]) == []
+    assert "jepa_bidir=1, not 0.5" in runs("two-refused", *flags, "0.5", copy="two-half", fail=True, **V2)
 
 
 def test_blind_is_before(runs, blind):
@@ -740,6 +911,52 @@ def test_validate(raws, enc):
     assert all(torch.equal(was[k], v) for k, v in m.state_dict().items())
 
 
+def test_validate_two_way(raws, enc, monkeypatch):
+    """validate() with bidir: every other number as without it, the two FVUs of the action it reads and the error of the chunk served both ways. On a model
+    that learned a change the action makes, the gap is large; on one whose rows never read an action it was never there to learn."""
+    import contextlib
+    from batches import Share
+    m, b = T2.wake(build(awake=True)), collate([raws[0], raws[0], raws[2], raws[2]])
+    b["source"], b["embodiment"] = ["x"] * 4, ["franka"] * 4
+    B, A, D = b["actions"].shape
+    b["action_mask"], b["action_valid"] = torch.ones(B, A, dtype=torch.bool), torch.ones(B, A, dtype=torch.bool)
+    b["actions"] = V.mask_dims(torch.randn(B, A, D, generator=gen(5)), b)
+    go = lambda m, **kw: J.validate(m, [b], enc, "cpu", contextlib.nullcontext(), Share(), steps=2, **kw)
+    off, on = go(m), go(m, bidir=True)
+    more = {"jepa_fvu_bidir_own", "jepa_fvu_bidir_other", "jepa_action_cond_gap", "jepa_mae_bidir", "jepa_use_bidir"}
+    assert set(on) - set(off) == more and set(on["per_source"]["x"]) - set(off["per_source"]["x"]) == more and all(on[k] == off[k] for k in off if k != "per_source")
+    assert abs(on["jepa_action_cond_gap"] - (on["jepa_fvu_bidir_other"] - on["jepa_fvu_bidir_own"])) < 2e-5 and on["jepa_mae_bidir"] != on["jepa_mae_real"]
+    # what "own" is: the training pass on the clean chunk at the least noise time
+    with torch.no_grad():
+        t = J.with_targets(b, enc)
+        _, f = m.jepa_pass(prefix(m, b), b["actions"], torch.full((B,), 0.001), dict(b, jepa_bidir=torch.ones(B, dtype=torch.bool)))
+        assert abs(J.fvu({k: float(v) for k, v in m.jepa.terms(m.jepa.predict(f), t).items()}) - on["jepa_fvu_bidir_own"]) < 2e-5
+    # a world in which the action alone makes the change: learned with rows that read the noisy action, and with rows that do not
+    mix, gap, N = torch.randn(2, 2 * J.TINY_DIM, generator=gen(6)), {}, 8
+    monkeypatch.setattr(J, "with_targets", lambda b, enc: dict(b, jepa_ok=torch.ones(len(b["actions"]), 2, dtype=torch.bool),
+                                                               jepa_delta=(b["actions"][:, 0, :2] @ mix).view(-1, 2, 1, J.TINY_DIM).expand(-1, -1, 64, -1)))
+    chunks = lambda b, g: V.mask_dims(torch.randn(len(b["state"]), 1, D, generator=g).expand(-1, A, -1), b)          # one motion a chunk
+    b["actions"], rep = chunks(b, gen(5)), lambda x: x.repeat_interleave(N, 0)
+    many = {k: rep(b[k]) for k in ("state", "act_pos", "action_valid", "action_mask", "action_dim_mask", "kind")}
+    for two_way in (True, False):
+        m, g = build(), gen(7)
+        with torch.no_grad():
+            ctx = prefix(m, b)
+        ctx = dict(kv=[(rep(x), rep(y)) for x, y in ctx["kv"]], rope=tuple(rep(x) for x in ctx["rope"]), read_mask=rep(ctx["read_mask"]))
+        opt = torch.optim.AdamW([*m.jepa.parameters(), *m.expert.parameters()], lr=1e-2)
+        for _ in range(400):
+            o = m.flow_terms(ctx, J.with_targets(dict(many, actions=chunks(many, g), jepa_bidir=torch.full((B * N,), two_way)), None), g)
+            opt.zero_grad()
+            o["jepa_sum"].backward()
+            torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+            opt.step()
+        got = go(m, bidir=True)
+        gap[two_way] = got["jepa_action_cond_gap"]
+        print("two-way" if two_way else "one-way", {k: got[k] for k in sorted(more | {"jepa_fvu"})})
+        assert not two_way or got["jepa_fvu_bidir_own"] < 0.9 and got["jepa_fvu_bidir_other"] > 1
+    assert gap[True] > 0.5 and abs(gap[False]) < 0.3 * gap[True]
+
+
 JEPA = ("--no-video", "--jepa-future", "1", "--jepa-action-warm-steps", "2")
 V2 = dict(data="v2_frames:source")
 
@@ -785,7 +1002,8 @@ def test_two_backward_and_draws(runs):
 
 @parametrize("flags,why", [((), "add --no-video"), (("--no-video", "--jepa-tokens", "10"), "a square grid"), (("--no-video", "--jepa-model", "x/y"), "checked and pinned"),
                            (("--no-video", "--stage", "2a"), "stage 2b"), (("--no-video", "--v2-data", "v2_frames:source", "--video-augment", "0"), "future frames"),
-                           (("--no-video", "--jepa-weight", "-1"), "0 or more")])
+                           (("--no-video", "--jepa-weight", "-1"), "0 or more"), (("--no-video", "--jepa-bidir", "1.5"), "0 to 1"), (("--no-video", "--jepa-bidir", "nan"), "0 to 1"),
+                           (("--no-video", "--jepa-future", "0", "--jepa-bidir", "0.5"), "needs --jepa-future 1")])
 def test_refused(flags, why, capsys):
     import train as T
     with pytest.raises(SystemExit):

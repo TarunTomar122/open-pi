@@ -80,6 +80,9 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
               A checkpoint trained with --action-latent 1 (V2.md, section 5g) also reads the Wan latent of
               the current frame, which the server encodes itself:
                 --clean-latent auto|skip   auto (default): as trained; skip: without it (no VAE needed)
+              One trained with --jepa-bidir above 0 (section 5n) can also serve with rows that read the actions:
+                --jepa-bidir-serve 0|1     0 (default): the actions read the rows and the rows no action, as in the
+                                     other training samples; 1: both ways
               and, for a robot other than the simulator's WidowX (a physical SO-100, say):
                 --robot TAG          the robot tag of the prompt (default widowx), as the v2 loader
                                      wrote it (so100, so101, franka_droid, ...)
@@ -199,7 +202,8 @@ def video_settings(a: dict):
 RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1,
                  state_clip=5.0, action_clip=2.0, action_scale="symmetric")
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
-                robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, so100_gripper=None, clean_latent=None)
+                robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, so100_gripper=None, clean_latent=None,
+                jepa_bidir_serve=None)
 SO100_ARMS = ("degrees", "percent", "old")
 NO_DEGREES = ("the checkpoint does not say how many degrees a unit of a joint counted in -100 ... 100 was in its run (so100_degrees), "
               "and by another number the arm would move too far or not far enough")
@@ -511,7 +515,8 @@ def load_model(args):
                      so100_arm=a.get("so100_arm"), so100_degrees=trained_degrees(a), **trained_so100(a),
                      tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
                      trained=a.get("fast_settings"), fast_files=a.get("fast_files"), key_stats=a.get("key_stats"), quality_start=a.get("quality_start"), fail_policy=a.get("fail_policy"),
-                     latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")})
+                     latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")},
+                     **(dict(jepa_bidir=float(a["jepa_bidir"])) if a.get("jepa_future") and a.get("jepa_bidir") else {}))
 
 
 class Policy:
@@ -715,6 +720,23 @@ class Policy:
             self.info["v2"]["gripper_range"] = list(rn.gripper)
 
         self.setup_latent(args, given.get("clean_latent", "auto"))
+        self.setup_two_way(bool(given.get("jepa_bidir_serve")), getattr(args, "allow_mismatch", False))
+
+    def setup_two_way(self, on, allow):
+        """--jepa-bidir-serve 1: at every Euler step the rows that predict the future read the actions as they are then, as in the --jepa-bidir samples
+        of training. Without it they read none, as in training's other samples."""
+        share = self.info.get("jepa_bidir", 0.0)
+        if on and self.vla.jepa is None:
+            raise SystemExit("--jepa-bidir-serve 1 needs a checkpoint trained with --jepa-future 1")
+        wrong = ("--jepa-bidir-serve 1: this checkpoint's rows never read an action in training (--jepa-bidir 0)" if on and not share else
+                 "without --jepa-bidir-serve 1: this checkpoint's rows read the actions in every training sample (--jepa-bidir 1)" if share >= 1 and not on else None)
+        if wrong and on and not allow:
+            raise SystemExit(f"{wrong} (--allow-mismatch serves it anyway)")
+        if wrong:
+            print(f"WARNING {wrong}", flush=True)
+        self.vla.jepa_two_way = on
+        if on:
+            self.info["v2"]["jepa_bidir_serve"] = 1
 
     def mismatches(self, rn, named) -> list[str]:
         """What this server was asked to serve that the run did not train (a checkpoint from before a record passes its
@@ -1145,6 +1167,9 @@ def main():
     g2.add_argument("--clean-latent", default=None, choices=["auto", "skip"],
                     help="the current frame's Wan latent as an input of the actions: auto (default) as the checkpoint "
                          "was trained; skip = serve without it (no VAE needed)")
+    g2.add_argument("--jepa-bidir-serve", type=int, choices=[0, 1], default=None,
+                    help="1: the rows that predict the future also read the actions at every flow step (a checkpoint trained with --jepa-bidir above 0; "
+                         "default 0: they read none)")
     args = ap.parse_args()
     torch.set_num_threads(max(1, args.threads))
     policy = Policy(args)
@@ -1160,7 +1185,8 @@ def main():
               f"best of {v['best_of']} ({v['best_of_pick']}) | action scale {i['action_scale']} | cfg {v['cfg_scale']} | robot {v['embodiment']}"
               + (f" ({v['stats_key']}, horizon {v['horizon']}, turned slots {v['turned_slots']}"
                  + (f", relative targets, 1 is {v['arm_scale']}" if v["arm_scale"] else "") + ")" if v["stats_key"] else "")
-              + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}", flush=True)
+              + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}"
+              + (" | future rows read the actions" if v.get("jepa_bidir_serve") else ""), flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
     policy.calls, policy.nonfinite_calls, policy.last_ms = 0, 0, {}

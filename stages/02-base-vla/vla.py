@@ -37,7 +37,8 @@ Parts and how they connect:
                   shared time projection and a self-flow loss. Video tokens see the action tokens,
                   never the other way round. See VideoParts below and docs/architecture.md, section 7.
   future rows     --jepa-future 1 (run v2, in the place of the video parts): learned rows in the action expert that predict what
-                  changes in the next frames as V-JEPA 2 sees it, and that the action tokens read (jepa_future.py).
+                  changes in the next frames as V-JEPA 2 sees it, and that the action tokens read (jepa_future.py). With
+                  --jepa-bidir they read the action tokens too, on a share of the samples.
 
 Knowledge insulation. The LM's keys and values are taken from inside its attention by forward
 hooks and detached before the action expert reads them, so the flow loss never reaches the LM,
@@ -464,7 +465,9 @@ class ActionExpert(nn.Module):
         through them from the second layer on. Then the return value is (velocity, extras), with the
         video rows' final hidden states and the residual stream of the video rows after the
         layers named in video["keep"]. video["stop_after"] ends the pass early (the self-flow
-        teacher needs only its first layers)."""
+        teacher needs only its first layers).
+        video["reads_actions"] [B] (--jepa-bidir; None: no sample): in these samples the n_clean rows also read version 1 of the
+        chunk, and versions 2 to K do not read the rows, or version 1 would reach them through the rows."""
         a = self.action_in(x_tau)
         B, A = act_pos.shape
         P = a.shape[1]                       # the policy's action rows: K times A
@@ -503,6 +506,11 @@ class ActionExpert(nn.Module):
         if C and video.get("clean_ok") is not None:      # a sample without a latent: its zeros stay hidden
             own = own.clone()
             own[:, :, :V0, V0:V0 + C] &= video["clean_ok"].to(own.device, torch.bool)[:, None, None, None]
+        if C and video.get("reads_actions") is not None:
+            two = video["reads_actions"].to(own.device, torch.bool)[:, None, None, None]
+            own = own.clone()
+            own[:, :, V0:V0 + C, :A] |= two
+            own[:, :, A:V0, V0:V0 + C] &= ~two
         if act_keys is not None:
             ak = act_keys.to(x.device, torch.bool)
             cols = torch.cat([ak] * (V0 // A) + [ak.new_ones(B, T - V0)], 1)
@@ -798,6 +806,7 @@ class VLA(nn.Module):
         self.video = None
         self.v2 = None
         self.jepa = None
+        self.jepa_two_way = False   # sim_server.py --jepa-bidir-serve 1: the future rows read the actions where a batch does not say
         # v2 pads actions and state to a shared size; v1 keeps Bridge's 7 (the same shapes, so the
         # same random draws as before).
         act_dim = (v2 or {}).get("act_dim", ACT_DIM)
@@ -1060,14 +1069,18 @@ class VLA(nn.Module):
     def jepa_pass(self, ctx, x_tau, tau, b, keep=None):
         """--jepa-future: the actions' velocity beside the rows that predict the future, in training, validation and serving alike,
         and the rows' states after the layers of keep (default: the one the prediction is read from). b["jepa_open"] [B]: the
-        samples whose actions read the rows (without it: all). With --jepa-look 1 each row starts from its own cell of the current picture, as the
+        samples whose actions read the rows (without it: all). b["jepa_bidir"] [B] (--jepa-bidir): those whose rows read the first
+        noise draw's actions, and whose other draws then read no row (without it: none, or all with jepa_two_way). With --jepa-look 1 each row starts from its own cell of the current picture, as the
         LM's first layer holds it (behind the stop-gradient, as all that the expert reads). Nothing here looks at a target."""
         cells = None
         if self.jepa.look is not None:
             from jepa_future import own_cells
             v0 = ctx["raw_v0"] if "raw_v0" in ctx else ctx["kv"][0][1]          # raw_v0: fast_serve.py's kv are read already
             cells = own_cells(v0, b["kind"] == KIND_IMAGE, self.n_image, math.isqrt(self.jepa.tokens))
-        rows = self.jepa.rows(b["act_pos"], b.get("jepa_open"), keep=keep, given=b.get("jepa_given"), cells=cells)
+        two = b.get("jepa_bidir")
+        if two is None and self.jepa_two_way:
+            two = torch.ones(len(b["act_pos"]), dtype=torch.bool, device=b["act_pos"].device)
+        rows = self.jepa.rows(b["act_pos"], b.get("jepa_open"), keep=keep, given=b.get("jepa_given"), cells=cells, two_way=two)
         v, extra = self.expert(ctx, mask_dims(x_tau, b), tau, b["state"], b["act_pos"], self.lm.rope, video=rows, act_keys=b.get("action_valid"))
         return v, extra["feats"]
 

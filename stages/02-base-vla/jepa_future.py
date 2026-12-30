@@ -1,7 +1,7 @@
 """What changes next, in one pass (train.py --jepa-future 1; V2.md, section 5n). In the place of the Wan latents and their flow
 matching, 64 learned rows in the action expert predict how the frozen video encoder V-JEPA 2 will see the next two frames differ from
 the current one, and the action tokens read those rows, in training and on the robot alike. The design follows FLARE (arXiv
-2505.15659), with a target that is a change and rows that never look at the actions.
+2505.15659), with a target that is a change and rows that look at no action, but on the samples of --jepa-bidir.
 
   target          z = V-JEPA 2 ViT-L (Meta; MIT licence), frozen and outside the model, on one frame at a time, given twice to fill its
                   tubelet of two (as Meta's V-JEPA 2-AC does; a clip of three frames would lose the third without an error). Its 256
@@ -14,7 +14,7 @@ the current one, and the action tokens read those rows, in training and on the r
                   as the same vector but for a place of size 0.02, read the same average of the prefix and stay copies of each other (a mean
                   cosine of 0.99 after layer 21), while the change differs from cell to cell: nothing they say in common can explain it, and
                   the first A100 run stood at an FVU of 0.9998 after 2,950 steps (V2.md). They
-                  read the LM's keys and values, behind the stop-gradient, and each other. They never read an action row: with
+                  read the LM's keys and values, behind the stop-gradient, and each other. Without --jepa-bidir they never read an action row: with
                   --flow-draws K the first draw's actions would reach the others through them. An MLP on their state after three
                   quarters of the layers (21 of 28) gives the change of both frames. Its last layer starts at zero.
   loss            the squared error over the squared size of the change, summed over a micro-batch, one ratio for each of the two frames: the
@@ -22,9 +22,15 @@ the current one, and the action tokens read those rows, in training and on the r
   route           the action rows read the rows' states in every layer, and the action loss trains the rows through it (no detach).
                   Each sample's route is open or closed: the open share grows from 0 to 85% over --jepa-action-warm-steps and stays
                   there, so that a policy without the rows stays trained and "hidden" in validation is a fair comparison.
+  two ways        --jepa-bidir p (0: never, the default): in a share p of the samples that have actions, the rows also read the action rows, so they
+                  predict what this action changes (prompted by TAPESTRY, arXiv 2610.36823, which trains on both together). They read the first
+                  noise draw, at its own noise time, which is what they read in the server's Euler steps too. In these samples the draws
+                  2 to K of --flow-draws read no row, as with a closed route: the first draw's actions would reach them through the rows.
+                  The other samples stay as above, and the server serves that way unless --jepa-bidir-serve 1 asks for both.
 
-Nothing of a future frame can reach an action: the rows are a function of the LM's prefix alone (current and past pictures, instruction,
-state), and the targets enter in VLA.flow_terms only, after the expert's pass, for the loss.
+Nothing of a future frame can reach an action: the rows are a function of the LM's prefix (current and past pictures, instruction,
+state) and, with --jepa-bidir, of the noisy actions that read them; the targets enter in VLA.flow_terms only, after the expert's pass,
+for the loss.
 """
 from __future__ import annotations
 
@@ -46,7 +52,8 @@ OPEN = 0.85                               # the share of the samples whose actio
 N_FUTURE = 2                              # the loader's future frames (load_options: 0.8 and 1.6 s; human video 0.6 and 1.2 s)
 TINY_DIM = 48
 KEYS = ("jepa_sum", *(f"jepa_{k}{f}" for k in ("num", "den", "num_moving", "den_moving") for f in range(N_FUTURE)), "jepa_cells", "jepa_frames", "jepa_beat",
-        "jepa_flow_open", "jepa_n_open", "jepa_flow_closed", "jepa_n_closed")          # what terms() adds up
+        "jepa_flow_open", "jepa_n_open", "jepa_flow_closed", "jepa_n_closed", *(f"jepa_{k}_bidir{f}" for k in ("num", "den") for f in range(N_FUTURE)),
+        "jepa_flow_bidir", "jepa_n_bidir")          # what terms() adds up
 
 
 def check_tokens(n) -> int:
@@ -191,6 +198,14 @@ def open_rows(b, step, warm, seed, start=0):
     return torch.tensor([x < open_share(step - start, warm) for x in u], device=b["ids"].device)
 
 
+def bidir_rows(b, step, share, seed):
+    """[B] which samples' rows read the actions at this step (--jepa-bidir): a share of those that have actions. Of human video, a failure or a wrong
+    instruction there is no action to read. Drawn as open_rows, from a stream of its own."""
+    index = b.get("host", b)["index"].tolist()
+    u = [np.random.default_rng((seed, 5023, step, int(i))).random() for i in index]
+    return torch.tensor([x < share for x in u], device=b["ids"].device) & b["action_mask"].bool().any(1)
+
+
 # ---------- The part that trains ----------
 def explained(num, den, cells):
     """num / den for each future frame, 0 where nothing counts. The floor keeps a batch of frames that stand still from dividing by 0."""
@@ -228,15 +243,15 @@ class JepaRows(nn.Module):
             nn.init.normal_(self.look.weight, std=look_dim ** -0.5)
             nn.init.zeros_(self.look.bias)
 
-    def rows(self, act_pos, is_open=None, keep=None, given=None, cells=None) -> dict:
+    def rows(self, act_pos, is_open=None, keep=None, given=None, cells=None, two_way=None) -> dict:
         """What ActionExpert.forward takes as `video`: these rows in the clean frame's slot, all at the place after the last action. cells: own_cells
-        of the LM's first layer, for a model with a look."""
+        of the LM's first layer, for a model with a look. two_way [B]: the samples whose rows read the actions (None: none)."""
         B = act_pos.shape[0]
         x = (self.query + self.place).expand(B, -1, -1)
         if self.look is not None:
             x = x + self.look(cells)
         return dict(x=x, pos=(act_pos[:, -1:] + 1).expand(B, self.tokens), mod=lambda i, more=0: None,
-                    keep=(self.layer,) if keep is None else keep, n_clean=self.tokens, clean_ok=is_open, given=given)
+                    keep=(self.layer,) if keep is None else keep, n_clean=self.tokens, clean_ok=is_open, given=given, reads_actions=two_way)
 
     def predict(self, feats):
         """[B, frames, tokens, dim] the predicted change, from the rows' states."""
@@ -245,7 +260,8 @@ class JepaRows(nn.Module):
     def terms(self, pred, b, flow=None, flow_n=None) -> dict:
         """jepa_sum: the micro-batch's FVU, added over the frames with a target (count() is their number). For the log: the squared errors and
         the changes behind it, for all cells and for the fifth of each frame's cells that changes most (moving); the frames predicted better
-        than a copy (beat); and the action loss (flow, flow_n [B]) apart for the samples whose actions read the rows and the others."""
+        than a copy (beat); and the action loss (flow, flow_n [B]) apart for the samples whose actions read the rows and the others. The
+        two-way samples of --jepa-bidir have both apart (bidir), and are in neither of the last two."""
         ok, delta = b["jepa_ok"], b["jepa_delta"].float()
         w = ok[..., None].float()
         err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w                  # [B, frames, tokens]
@@ -259,12 +275,17 @@ class JepaRows(nn.Module):
             z = pred.new_zeros(len(ok))
             flow, flow_n = (z if x is None else x.float() for x in (flow, flow_n))
             on = (b["jepa_open"] if "jepa_open" in b else torch.ones_like(z)).float()
-            out.update(jepa_flow_open=(flow * on).sum(), jepa_n_open=(flow_n * on).sum(), jepa_flow_closed=(flow * (1 - on)).sum(), jepa_n_closed=(flow_n * (1 - on)).sum())
+            two = (b["jepa_bidir"] if "jepa_bidir" in b else z).float()
+            one, off = on * (1 - two), (1 - on) * (1 - two)
+            out.update(jepa_flow_open=(flow * one).sum(), jepa_n_open=(flow_n * one).sum(), jepa_flow_closed=(flow * off).sum(), jepa_n_closed=(flow_n * off).sum(),
+                       jepa_flow_bidir=(flow * two).sum(), jepa_n_bidir=(flow_n * two).sum())
+            for k, x in dict(num=err, den=size).items():
+                out.update({f"jepa_{k}_bidir{f}": (x[:, f] * two[:, None]).sum() for f in range(N_FUTURE)})
         return out
 
 
 # ---------- train.py ----------
-OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1)       # train.py's defaults
+OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1, jepa_bidir=0.0)       # train.py's defaults
 
 
 def add_arguments(ap):
@@ -280,10 +301,18 @@ def add_arguments(ap):
                         "alike and learn next to nothing. A checkpoint with 0 goes on with 1 under --allow-resume-changes: the rows start again, the rest goes on")
     g.add_argument("--jepa-action-warm-steps", type=int, default=OFF["jepa_action_warm_steps"],
                    help="the share of the samples whose actions read the rows grows from 0 to 85%% over so many steps, and stays there")
+    g.add_argument("--jepa-bidir", type=float, default=OFF["jepa_bidir"],
+                   help="the share of the samples with actions, 0 to 1, whose rows also read the actions (the first of --flow-draws, whose other draws then read "
+                        "no row), so that they predict what this action changes. 0: the rows never read an action. The server serves without it "
+                        "unless --jepa-bidir-serve 1")
 
 
 def settle_arguments(a, error):
     """The checks of the flags above, and the loader settings they need."""
+    if not 0 <= a.jepa_bidir <= 1:
+        error(f"--jepa-bidir {a.jepa_bidir}: a share of the samples, 0 to 1")
+    if a.jepa_bidir and not a.jepa_future:
+        error("--jepa-bidir needs --jepa-future 1")
     if not a.jepa_future:
         return
     if a.stage != "2b" or a.recipe != "v2" and not any((a.history, a.reasoning, a.value, a.quality)):
@@ -316,6 +345,9 @@ def check_resume(a, was: dict):
         return [], []
     differ = lambda ks: [f"{k}={was.get(k)}, not {getattr(a, k)}" for k in ks if was.get(k) != getattr(a, k)]
     fixed, free = differ(("jepa_tokens", "jepa_model", "video_all")), differ(("jepa_weight", "jepa_action_warm_steps"))
+    share = float(was.get("jepa_bidir") or 0)          # none: a checkpoint from before the flag
+    if share != a.jepa_bidir:
+        free.append(f"jepa_bidir={share:g}, not {a.jepa_bidir:g}")
     if starts_again(a, was):
         free.append("jepa_look=0, not 1: the rows that predict the future start again, every other weight goes on")
     elif int(was.get("jepa_look") or 0) != a.jepa_look:
@@ -379,19 +411,30 @@ def shares(s: dict) -> dict:
     if s["jepa_frames"] and any(s[f"jepa_den{f}"] > 0 for f in range(N_FUTURE)):
         out = dict(jepa_fvu=fvu(s), jepa_fvu_moving=fvu(s, "_moving"), jepa_beat_copy=s["jepa_beat"] / s["jepa_frames"],
                    jepa_copy_mse=sum(s[f"jepa_den{f}"] for f in range(N_FUTURE)) / s["jepa_cells"])
-    out.update({f"flow_jepa_{k}": s[f"jepa_flow_{k}"] / s[f"jepa_n_{k}"] for k in ("open", "closed") if s[f"jepa_n_{k}"]})
+        if any(s[f"jepa_den_bidir{f}"] > 0 for f in range(N_FUTURE)):          # --jepa-bidir: the two kinds of samples apart
+            rest = {f"jepa_{k}{f}": s[f"jepa_{k}{f}"] - s[f"jepa_{k}_bidir{f}"] for k in ("num", "den") for f in range(N_FUTURE)}
+            out.update(jepa_fvu_bidir=fvu(s, "_bidir"))
+            if all(rest[f"jepa_den{f}"] > 1e-6 * s[f"jepa_den{f}"] for f in range(N_FUTURE)):
+                out.update(jepa_fvu_oneway=fvu(rest))
+    out.update({f"flow_jepa_{k}": s[f"jepa_flow_{k}"] / s[f"jepa_n_{k}"] for k in ("open", "closed", "bidir") if s[f"jepa_n_{k}"]})
     return {k: round(float(v), 5) for k, v in out.items()}
 
 
 @torch.no_grad()
-def validate(vla, loader, enc, device, amp, share, steps=10) -> dict:
-    """The rows on held-out frames with fixed draws, over all of them and by source:
+def validate(vla, loader, enc, device, amp, share, steps=10, bidir=False) -> dict:
+    """The rows on held-out frames with fixed draws, over all of them and by source. The rows read no action here, as the server serves by default:
       jepa_fvu, jepa_fvu_moving, ...  shares(); jepa_fvu_0 and _1: each future frame alone
       jepa_pair_gap      the prediction's FVU against the change in another sample of its robot, minus that against its own: 0 for a model
                          that knows the average change only
       jepa_mae_*         the mean absolute error of the sampled chunk (Euler steps, normalised units) with the rows as they are (real), closed
                          (hidden), and with the states they have on another sample of its robot (swapped), all from the same noise
-      jepa_use_hide, jepa_use_swap    hidden / real - 1 and swapped / real - 1. Above 0: the actions use the rows, and what they say."""
+      jepa_use_hide, jepa_use_swap    hidden / real - 1 and swapped / real - 1. Above 0: the actions use the rows, and what they say.
+    bidir (--jepa-bidir above 0): also with rows that read the actions:
+      jepa_fvu_bidir_own, _other      the FVU against the sample's own change when the rows read its recorded clean chunk, and when they read the chunk of
+                         another sample of its robot. Clean is noise time 0 here (1 is pure noise), given as the least one training draws. Both
+                         over the same samples, and over the steps that both chunks have
+      jepa_action_cond_gap            other - own. Above 0: the prediction follows the action it is given
+      jepa_mae_bidir, jepa_use_bidir  the sampled chunk's error under --jepa-bidir-serve 1, and bidir / real - 1. Below 0: serving both ways is better"""
     import v2 as W
     from batches import to_device
     tot: dict = {}
@@ -414,10 +457,23 @@ def validate(vla, loader, enc, device, amp, share, steps=10) -> dict:
             for name, delta in (("own", b["jepa_delta"]), ("other", b["jepa_delta"][q])):
                 t = vla.jepa.terms(pred, dict(jepa_ok=(p >= 0)[:, None].expand(-1, N_FUTURE), jepa_delta=delta))
                 got.update({f"{name}_{k}": float(v) for k, v in t.items()})
-            p = torch.tensor(W.same_robot(b, b["action_mask"].any(1)), device=device)
+            acts = b["action_mask"].any(1)
+            p = torch.tensor(W.same_robot(b, b["jepa_ok"].all(1) & acts), device=device)
+            if bidir and bool((p >= 0).any()):
+                q, clean, more = p.clamp(min=0), torch.full_like(one, V.S1.TAU_MIN), dict(jepa_bidir=p >= 0)
+                if "action_valid" in b:
+                    more["action_valid"] = b["action_valid"].bool() & b["action_valid"].bool()[q]
+                for name, x in (("own", b["actions"]), ("other", b["actions"][q])):
+                    _, f = vla.jepa_pass(ctx, x, clean, dict(b, **more))
+                    t = vla.jepa.terms(vla.jepa.predict(f), dict(jepa_ok=(p >= 0)[:, None].expand(-1, N_FUTURE), jepa_delta=b["jepa_delta"]))
+                    got.update({f"with_{name}_{k}": float(v) for k, v in t.items()})
+            p = torch.tensor(W.same_robot(b, acts), device=device)
             if bool((p >= 0).any()):
                 q, m = p.clamp(min=0), b["action_mask"].float() * (p >= 0)[:, None]
-                for name, more in (("real", {}), ("hidden", dict(jepa_open=torch.zeros_like(p, dtype=torch.bool))), ("swapped", dict(jepa_given={k: x[q] for k, x in feats.items()}))):
+                ways = dict(real={}, hidden=dict(jepa_open=torch.zeros_like(p, dtype=torch.bool)), swapped=dict(jepa_given={k: x[q] for k, x in feats.items()}))
+                if bidir:
+                    ways["bidir"] = dict(jepa_bidir=torch.ones_like(p, dtype=torch.bool))
+                for name, more in ways.items():
                     x = V.S1.sample_actions(V._Velocity(vla, dict(b, **more)), ctx, noise, steps=steps).float()
                     got[f"mae_{name}"] = float((V.dim_mean((x - b["actions"]).abs(), b) * m).sum())
                 got["mae_n"] = float(m.sum())
@@ -440,5 +496,10 @@ def validate(vla, loader, enc, device, amp, share, steps=10) -> dict:
         if t.get("mae_n") and t["mae_real"]:
             out.update({f"jepa_mae_{k}": t[f"mae_{k}"] / t["mae_n"] for k in ("real", "hidden", "swapped")},
                        jepa_use_hide=t["mae_hidden"] / t["mae_real"] - 1, jepa_use_swap=t["mae_swapped"] / t["mae_real"] - 1)
+            if "mae_bidir" in t:
+                out.update(jepa_mae_bidir=t["mae_bidir"] / t["mae_n"], jepa_use_bidir=t["mae_bidir"] / t["mae_real"] - 1)
+        if part("with_own_"):
+            own, other = fvu(part("with_own_")), fvu(part("with_other_"))
+            out.update(jepa_fvu_bidir_own=own, jepa_fvu_bidir_other=other, jepa_action_cond_gap=other - own)
         return {**{k: round(v, 5) for k, v in out.items() if v == v}, "jepa_frames": int(t["jepa_frames"])}
     return dict(line(tot.pop("")), per_source={k: line(t) for k, t in sorted(tot.items())}) if tot else {}
