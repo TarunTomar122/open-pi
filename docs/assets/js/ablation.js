@@ -1,15 +1,14 @@
-// The two cards at the top of run.html, and the 1-to-1 test (#ablation).
+// The first card at the top of run.html, and the 1-to-1 test (#ablation).
 // Every comparison number comes from jepa-ablation.json. To add a score, add one entry to "points":
 //   { step, model: "v1" | "jepa", weights: "ema" | "raw", all: wins out of "tries", tasks: { carrot, ... } or null }
 // and, when they are known, one to "paired_diff" and one to "uses_prediction". Also update jepa_step_now and updated_utc.
 // A missing entry means not scored yet: the page leaves it out, or says so. Nothing here needs to change.
-// Card B's step comes from jepa-metrics.json, which jepa.js also reads.
+// The card and the charts show EMA weights only. Raw weights are in the drawer (#ab-gaps).
 (function () {
   "use strict";
-  var LEVEL = 3;                 // a gap under this many points is called level
-  var MODELS = { v1: { name: "Our old model, v1", short: "v1", c: "#b4561f" }, jepa: { name: "With V-JEPA 2", short: "V-JEPA 2", c: "#2468a2" } };
-  var WEIGHTS = { ema: "EMA", raw: "raw" };
-  var SERIES = [["v1", "ema"], ["v1", "raw"], ["jepa", "ema"], ["jepa", "raw"]];
+  var LEVEL = 3;                 // without a paired range, a gap under this many points is too close to call
+  var MODELS = { jepa: { name: "With V-JEPA 2", short: "V-JEPA 2", c: "#2468a2" }, v1: { name: "Old v1", short: "Old v1", c: "#b4561f" } };
+  var ORDER = ["jepa", "v1"], WEIGHTS = { ema: "EMA", raw: "raw" };
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -24,7 +23,6 @@
   function kstep(v) { return v % 1000 ? num(v) : v / 1000 + "k"; }
   function pct(v) { return (Math.round(v * 10 - 1e-6) / 10).toFixed(1) + "%"; }      // 31.25 shows as 31.2, as in run.js
   function signed(v) { var r = Math.abs(v).toFixed(1); return (r === "0.0" ? "" : v < 0 ? "−" : "+") + r; }
-  function when(t) { return new Date(t).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" }) + " UTC"; }
   function get(url) { return fetch(url + "?t=" + Date.now(), { cache: "no-cache" }).then(function (r) { if (!r.ok) throw new Error(r.status + " " + url); return r.json(); }); }
   function wilson(k, n) {        // 95% Wilson interval, in %
     var z = 1.96, p = k / n, d = 1 + z * z / n, mid = (p + z * z / (2 * n)) / d, half = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
@@ -37,7 +35,7 @@
   function prepare(d) {
     d.pts = d.points.filter(function (p) { return p.all != null && MODELS[p.model] && WEIGHTS[p.weights]; }).map(function (p) {
       return { step: p.step, model: p.model, weights: p.weights, k: p.all, tasks: p.tasks, v: 100 * p.all / d.tries, ci: wilson(p.all, d.tries) };
-    }).sort(function (a, b) { return a.step - b.step || order(a) - order(b); });
+    }).sort(function (a, b) { return a.step - b.step || (a.weights === b.weights ? ORDER.indexOf(a.model) - ORDER.indexOf(b.model) : a.weights === "ema" ? -1 : 1); });
     d.at = function (step, model, weights) { return d.pts.filter(function (p) { return p.step === step && p.model === model && p.weights === weights; })[0]; };
     d.steps = d.pts.map(function (p) { return p.step; }).filter(function (s, i, a) { return a.indexOf(s) === i; });
     // the steps where both models are scored with the same kind of weights
@@ -49,203 +47,207 @@
       }).filter(Boolean) };
     }).filter(function (s) { return s.pairs.length; });
   }
-  function order(p) { return SERIES.findIndex(function (s) { return s[0] === p.model && s[1] === p.weights; }); }
-  // with a paired 95% range: ahead or behind only if the range leaves out zero; without one, a gap under LEVEL points is level
+  // Is the gap real? With a paired 95% range: only if the range leaves out zero. Without one: "open", unless it is under LEVEL points.
   function verdict(p) {
-    if (p.ci) return p.ci.lo > 0 ? "Ahead" : p.ci.hi < 0 ? "Behind" : "Level";
-    return Math.abs(p.diff) < LEVEL ? "Level" : p.diff > 0 ? "Ahead" : "Behind";
+    if (p.ci) return p.ci.lo > 0 ? "lead" : p.ci.hi < 0 ? "behind" : "close";
+    return Math.abs(p.diff) < LEVEL ? "close" : "open";
   }
-
-  // One line for a step: "Ahead at 10k" and "33.0% vs 22.6% (EMA), 31.2% vs 19.8% (raw)". EMA and raw may disagree.
-  function headline(s) {
-    var words = s.pairs.map(function (p) { return verdict(p); }), same = words.every(function (w) { return w === words[0]; });
-    return {
-      big: same ? words[0] + " at " + kstep(s.step) : "Mixed at " + kstep(s.step),
-      rest: s.pairs.map(function (p, i) { return (same ? "" : words[i].toLowerCase() + ", ") + pct(p.jepa.v) + " vs " + pct(p.v1.v) + " (" + WEIGHTS[p.w] + ")"; }).join(same ? ", " : "; ")
-    };
+  function gap(p) { return p.ci ? p.ci.diff_pts : p.diff; }
+  function pts(p) { return signed(gap(p)) + " points"; }
+  function words(p) {
+    var at = " at " + kstep(p.step);
+    return { lead: "Real lead" + at + " (" + pts(p) + ")", behind: "Really behind" + at + " (" + pts(p) + ")",
+      close: pts(p) + at + ", too close to call", open: pts(p) + at + ", not yet checked for luck" }[verdict(p)];
   }
+  function emaPairs(d) { return d.shared.map(function (s) { return s.pairs.filter(function (p) { return p.w === "ema"; })[0]; }).filter(Boolean); }
+  function recent(d) { return emaPairs(d).slice(-2).map(words).join(" · "); }
 
-  // ---------- card A and the progress bar ----------
-  function progress(d) {
-    var share = 100 * d.jepa_step_now / d.total_steps, st = stateOf(d.jepa_step_now, d.total_steps, d.updated_utc);
-    var line = "Step " + num(d.jepa_step_now) + " of " + num(d.total_steps);
+  // ---------- card A ----------
+  function card(d) {
+    var st = stateOf(d.jepa_step_now, d.total_steps, d.updated_utc), box = $("a-score"), p = emaPairs(d).pop();
     tag($("a-tag"), st); tag($("ab-tag"), st);
-    $("a-step").textContent = line; $("a-bar").style.width = share.toFixed(1) + "%";
-    $("ab-step").textContent = line + " (" + share.toFixed(1) + "%)"; $("ab-bar").style.width = share.toFixed(1) + "%";
-    $("ab-when").textContent = "Last updated: " + when(d.updated_utc);
-    var box = $("a-score"); box.textContent = "";
-    d.shared.slice(-2).reverse().forEach(function (s, i) {
-      var h = headline(s);
-      add(box, add(el("p", i ? "was" : "latest"), el("b", null, h.big), el("span", null, h.rest)));
-    });
-    if (!d.shared.length) add(box, el("p", "was", "No step is scored for both models yet."));
-    else add(box, el("p", "about", "Tasks finished: with V-JEPA 2 vs our old model, " + d.tries + " tries each"));
-  }
-
-  // ---------- chart ----------
-  function sample(parent, model, weights) {       // the short line and dot used in the legend
-    var s = svg("svg", { width: 34, height: 12, viewBox: "0 0 34 12", "aria-hidden": "true" }, parent), c = MODELS[model].c, raw = weights === "raw";
-    svg("line", { x1: 1, x2: 33, y1: 6, y2: 6, stroke: c, "stroke-width": 2, "stroke-dasharray": raw ? "5 4" : "none" }, s);
-    svg("circle", { cx: 17, cy: 6, r: 4, fill: raw ? "#fff" : c, stroke: raw ? c : "#fff", "stroke-width": raw ? 2 : 1 }, s);
-  }
-  function legend(box) {
+    $("a-step").textContent = "Step " + num(d.jepa_step_now) + " of " + num(d.total_steps);
+    $("a-bar").style.width = (100 * d.jepa_step_now / d.total_steps).toFixed(1) + "%";
     box.textContent = "";
-    SERIES.forEach(function (s) { var e = el("span"); sample(e, s[0], s[1]); e.appendChild(document.createTextNode(MODELS[s[0]].name + ", " + WEIGHTS[s[1]])); box.appendChild(e); });
+    if (!p) return add(box, el("p", "line", "No step is scored for both models yet."));
+    function big(m) { var e = add(el("div", "big"), el("b", null, pct(p[m].v)), el("span", null, MODELS[m].name)); e.lastChild.style.setProperty("--c", MODELS[m].c); return e; }
+    add(box, el("p", "what", "Simulator tasks finished at " + kstep(p.step)), add(el("div", "nums"), big("jepa"), el("div", "vs", "vs"), big("v1")), el("p", "line", recent(d) + "."));
   }
-  function hit(a, b) { return Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)) * Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1)); }
 
-  function chart(box, d) {
-    box.textContent = "";
-    if (!d.pts.length) return;
-    var W = Math.max(260, box.clientWidth), small = W < 560, H = small ? 330 : 390, m = { l: 40, r: small ? 22 : 142, t: 14, b: 46 };
-    var xMax = Math.max(d.total_steps, d.steps[d.steps.length - 1]);
-    var yMax = Math.min(100, Math.ceil(Math.max.apply(null, d.pts.map(function (p) { return p.ci[1]; })) / 10) * 10);
-    function X(v) { return m.l + (W - m.l - m.r) * v / xMax; }
-    function Y(v) { return H - m.b - (H - m.t - m.b) * v / yMax; }
-    var s = svg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", tabindex: 0,
-      "aria-label": "Line chart of tasks finished, in percent of " + d.tries + " tries, by training step, for our old model and the model with V-JEPA 2. " +
-        d.shared.map(function (h) { h = headline(h); return "V-JEPA 2 is " + h.big.toLowerCase() + ": " + h.rest + "."; }).join(" ") + " Use the arrow keys to read each point, or open the table below." }, box);
-    for (var y = 0; y <= yMax; y += yMax > 60 ? 20 : 10) {
-      svg("line", { x1: m.l, x2: W - m.r, y1: Y(y), y2: Y(y), "class": y ? "grid" : "axis" }, s);
-      svg("text", { x: m.l - 8, y: Y(y) + 4.5, "text-anchor": "end" }, s, y + "%");
-    }
-    var ticks = [xMax], gap = small ? 10000 : 5000;
-    for (var x = 0; x < xMax; x += gap) if (X(xMax) - X(x) > 50) ticks.push(x);
-    ticks.forEach(function (t) { svg("text", { x: X(t), y: H - m.b + 20, "text-anchor": "middle" }, s, num(t)); });
-    svg("text", { x: (m.l + W - m.r) / 2, y: H - 4, "text-anchor": "middle" }, s, "Training steps");
-
-    // Points of one step sit side by side, so equal scores do not hide each other.
-    var nudge = small ? 5 : 7, busy = [];
-    d.pts.forEach(function (p) { p.x = X(p.step) + (order(p) - 1.5) * nudge; p.y = Y(p.v); });
-    d.pts.forEach(function (p) {
-      var c = MODELS[p.model].c;
-      svg("path", { d: "M" + p.x + " " + Y(p.ci[0]) + "V" + Y(p.ci[1]) + "M" + (p.x - 2.5) + " " + Y(p.ci[0]) + "h5M" + (p.x - 2.5) + " " + Y(p.ci[1]) + "h5", fill: "none", stroke: c, "stroke-width": 1, opacity: .55 }, s);
-      busy.push({ x1: p.x - 2, x2: p.x + 2, y1: Y(p.ci[1]), y2: Y(p.ci[0]), w: 3 }, { x1: p.x - 7, x2: p.x + 7, y1: p.y - 7, y2: p.y + 7, w: 9 });
-    });
-    var lines = SERIES.map(function (k) { return d.pts.filter(function (p) { return p.model === k[0] && p.weights === k[1]; }); });
-    lines.forEach(function (l, i) {
-      if (l.length > 1) svg("path", { d: l.map(function (p, j) { return (j ? "L" : "M") + p.x.toFixed(1) + " " + p.y.toFixed(1); }).join(""), fill: "none", stroke: MODELS[SERIES[i][0]].c, "stroke-width": 2,
-        "stroke-linejoin": "round", "stroke-linecap": SERIES[i][1] === "raw" ? "butt" : "round", "stroke-dasharray": SERIES[i][1] === "raw" ? "7 5" : "none" }, s);
-      for (var j = 1; j < l.length; j++) for (var t = 0; t <= 1; t += 1 / 60) {
-        var px = l[j - 1].x + (l[j].x - l[j - 1].x) * t, py = l[j - 1].y + (l[j].y - l[j - 1].y) * t;
-        busy.push({ x1: px - 3, x2: px + 3, y1: py - 3, y2: py + 3, w: 2 });
-      }
-    });
-    var ring = svg("circle", { r: 10, fill: "none", stroke: "#a39d8d", "stroke-width": 1.5, visibility: "hidden" }, s);
-    d.pts.forEach(function (p) {
-      var raw = p.weights === "raw", c = MODELS[p.model].c;
-      if (!raw) svg("circle", { cx: p.x, cy: p.y, r: 7, fill: "#fff" }, s);
-      svg("circle", { cx: p.x, cy: p.y, r: raw ? 4.5 : 5.5, fill: raw ? "#fff" : c, stroke: raw ? c : "none", "stroke-width": 2 }, s);
-    });
-    // Name each line. Lines that reach the last step get a column on the right, in order of score.
-    // A line that stops earlier is named beside its last point: try places around it and keep the one that covers least.
-    // On a phone there is no room, so the legend above the chart names the lines.
-    function name(i, x, y) {
-      var c = MODELS[SERIES[i][0]].c, raw = SERIES[i][1] === "raw";
-      svg("line", { x1: x, x2: x + 15, y1: y, y2: y, stroke: c, "stroke-width": 2.5, "stroke-dasharray": raw ? "6 3" : "none" }, s);
-      return svg("text", { x: x + 20, y: y + 4.5, "class": "lname" }, s, MODELS[SERIES[i][0]].short + ", " + WEIGHTS[SERIES[i][1]]);
-    }
-    if (!small) {
-      var ends = [], open = [];
-      lines.forEach(function (l, i) { if (l.length) { var p = l[l.length - 1]; (p.step === xMax ? ends : open).push({ i: i, p: p, y: p.y }); } });
-      ends.sort(function (a, b) { return a.y - b.y; });
-      ends.forEach(function (e, j) { if (j) e.y = Math.max(e.y, ends[j - 1].y + 19); });
-      var over = ends.reduce(function (t, e) { return t + e.y - e.p.y; }, 0) / (ends.length || 1);      // centre the column on its points
-      ends.forEach(function (e) { name(e.i, X(xMax) + 24, e.y - over); });
-      open.forEach(function (e) {
-        var p = e.p, w = 108, best = null;
-        [0, 14, 22, 32, 44].forEach(function (dy) { [dy, -dy].forEach(function (off) { [1, -1].forEach(function (side) { [12, 24].forEach(function (dx) {
-          var x1 = side > 0 ? p.x + dx : p.x - dx - w, q = { x1: x1, x2: x1 + w, y1: p.y + off - 8, y2: p.y + off + 8 };
-          if (q.x1 < m.l + 2 || q.x2 > W - m.r || q.y1 < 2 || q.y2 > H - m.b - 2) return;
-          var cost = Math.abs(off) * 2 + (side < 0 ? 6 : 0) + (dx - 12) / 2;
-          busy.forEach(function (b) { cost += hit(q, b) * b.w; });
-          if (!best || cost < best.cost) best = { q: q, off: off, cost: cost };
-        }); }); }); });
-        if (!best || best.cost > 200) return;
-        name(e.i, best.q.x1, p.y + best.off);
-        busy.push({ x1: best.q.x1 - 2, x2: best.q.x2 + 2, y1: best.q.y1, y2: best.q.y2, w: 20 });
-      });
-    }
-
+  // ---------- charts ----------
+  // Shared by both charts: a tooltip with one row per model, moved by mouse, tap or arrow keys. xs: the x of each stop.
+  function hover(box, s, W, top, xs, fill, mark) {
     var tip = el("div", "tip"), at = -1; tip.hidden = true; tip.setAttribute("aria-live", "polite"); box.appendChild(tip);
     function show(i) {
       if (i === at) return;
-      at = i; var p = d.pts[i], row = el("div");
-      ring.setAttribute("cx", p.x); ring.setAttribute("cy", p.y); ring.setAttribute("visibility", "visible");
-      tip.textContent = "Step " + num(p.step); row.style.setProperty("--c", MODELS[p.model].c);
-      add(tip, add(row, el("b", null, pct(p.v)), document.createTextNode(MODELS[p.model].name + ", " + WEIGHTS[p.weights] + ", " + p.k + " of " + d.tries)));
-      tip.hidden = false;
-      var left = p.x + 16; if (left + tip.offsetWidth > W) left = p.x - tip.offsetWidth - 16;
-      tip.style.left = Math.max(0, left) + "px";
-      tip.style.top = Math.max(0, Math.min(p.y - tip.offsetHeight / 2, H - m.b - tip.offsetHeight)) + "px";
+      at = i; tip.textContent = ""; fill(tip, i); tip.hidden = false; mark(i);
+      var left = xs[i] + 16; if (left + tip.offsetWidth > W) left = xs[i] - tip.offsetWidth - 16;
+      tip.style.left = Math.max(0, left) + "px"; tip.style.top = top + "px";
     }
-    function hide() { at = -1; tip.hidden = true; ring.setAttribute("visibility", "hidden"); }
+    function hide() { at = -1; tip.hidden = true; mark(-1); }
     function near(ev) {
-      var b = s.getBoundingClientRect(), mx = ev.clientX - b.left, my = ev.clientY - b.top, i = -1, dist = ev.pointerType === "mouse" ? 28 : 44;
-      d.pts.forEach(function (p, j) { var q = Math.hypot(p.x - mx, p.y - my); if (q < dist) { dist = q; i = j; } });
-      if (i < 0) hide(); else show(i);
+      var x = ev.clientX - s.getBoundingClientRect().left, b = 0;
+      xs.forEach(function (q, i) { if (Math.abs(q - x) < Math.abs(xs[b] - x)) b = i; });
+      show(b);
     }
     s.addEventListener("pointermove", near); s.addEventListener("pointerdown", near);
     s.addEventListener("pointerleave", function (e) { if (e.pointerType === "mouse") hide(); });
-    s.addEventListener("focus", function () { if (at < 0 && s.matches(":focus-visible")) show(0); });
+    s.addEventListener("focus", function () { if (at < 0 && s.matches(":focus-visible")) show(xs.length - 1); });
     s.addEventListener("blur", hide);
     s.addEventListener("keydown", function (e) {
       if (e.key === "Escape") return hide();
-      var n = d.pts.length - 1, to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: n }[e.key];
+      var n = xs.length - 1, to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: n }[e.key];
       if (to == null) return;
       e.preventDefault(); show(Math.max(0, Math.min(n, to)));
     });
   }
+  function tipRow(tip, model, p, n) {
+    var r = el("div"); r.style.setProperty("--c", MODELS[model].c);
+    add(tip, p == null ? add(r, document.createTextNode(MODELS[model].name + ": not scored yet")) :
+      add(r, el("b", null, pct(100 * p / n)), document.createTextNode(MODELS[model].name + ", " + p + " of " + n)));
+  }
 
-  // ---------- tables and notes ----------
+  function curve(box, d) {
+    box.textContent = "";
+    var all = d.pts.filter(function (p) { return p.weights === "ema"; });
+    if (!all.length) return;
+    var W = Math.max(260, box.clientWidth), small = W < 560, H = small ? 300 : 360, m = { l: 42, r: small ? 24 : 126, t: 16, b: 46 };
+    var steps = all.map(function (p) { return p.step; }).filter(function (s, i, a) { return a.indexOf(s) === i; });
+    var xMin = Math.floor(steps[0] * 0.9 / 1000) * 1000, xMax = Math.max(d.total_steps, steps[steps.length - 1]);
+    var yMin = Math.floor(Math.min.apply(null, all.map(function (p) { return p.ci[0]; })) / 10) * 10, yMax = Math.ceil(Math.max.apply(null, all.map(function (p) { return p.ci[1]; })) / 10) * 10;
+    function X(v) { return m.l + (W - m.l - m.r) * (v - xMin) / (xMax - xMin); }
+    function Y(v) { return H - m.b - (H - m.t - m.b) * (v - yMin) / (yMax - yMin); }
+    var s = svg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", tabindex: 0,
+      "aria-label": "Line chart of tasks finished by training step, with V-JEPA 2 and for old v1. " + emaPairs(d).map(function (p) {
+        return "At step " + num(p.step) + ": " + pct(p.jepa.v) + " with V-JEPA 2, " + pct(p.v1.v) + " for old v1."; }).join(" ") + " Use the arrow keys to read each step." }, box);
+    for (var y = yMin; y <= yMax; y += 10) {
+      svg("line", { x1: m.l, x2: W - m.r, y1: Y(y), y2: Y(y), "class": y > yMin ? "grid" : "axis" }, s);
+      svg("text", { x: m.l - 8, y: Y(y) + 4.5, "text-anchor": "end" }, s, y + "%");
+    }
+    for (var x = Math.ceil(xMin / 5000) * 5000; x < xMax; x += 5000) if (X(xMax) - X(x) > 50) svg("text", { x: X(x), y: H - m.b + 20, "text-anchor": "middle" }, s, num(x));
+    svg("text", { x: X(xMax), y: H - m.b + 20, "text-anchor": "middle" }, s, num(xMax));
+    svg("text", { x: (m.l + W - m.r) / 2, y: H - 4, "text-anchor": "middle" }, s, "Training steps");
+    var cross = svg("line", { y1: m.t, y2: H - m.b, "class": "cross", visibility: "hidden" }, s);
+
+    var lines = ORDER.map(function (k) { return all.filter(function (p) { return p.model === k; }); });
+    function path(l, y) { return l.map(function (p) { return X(p.step).toFixed(1) + " " + Y(y(p)).toFixed(1); }).join("L"); }
+    lines.forEach(function (l, i) {      // the bands first, so no band covers a line
+      if (l.length > 1) svg("path", { d: "M" + path(l, function (p) { return p.ci[1]; }) + "L" + path(l.slice().reverse(), function (p) { return p.ci[0]; }) + "Z", fill: MODELS[ORDER[i]].c, opacity: .13 }, s);
+    });
+    lines.forEach(function (l, i) {
+      var c = MODELS[ORDER[i]].c;
+      if (l.length > 1) svg("path", { d: "M" + path(l, function (p) { return p.v; }), fill: "none", stroke: c, "stroke-width": 2.5, "stroke-linejoin": "round", "stroke-linecap": "round" }, s);
+      l.forEach(function (p) { svg("circle", { cx: X(p.step), cy: Y(p.v), r: 4, fill: c, stroke: "#fff", "stroke-width": 1.5 }, s); });
+    });
+    // Name each line at its last point: in the right margin if it reaches the end and there is room, else just above or below it.
+    var ends = lines.map(function (l, i) { var p = l[l.length - 1]; return p && { i: i, p: p, y: Y(p.v) }; }).filter(Boolean);
+    var same = ends.length === 2 && ends[0].p.step === ends[1].p.step, right = small ? [] : ends.filter(function (e) { return e.p.step === xMax; });
+    right.sort(function (a, b) { return a.y - b.y; });
+    if (right.length === 2 && right[1].y - right[0].y < 42) { var mid = (right[0].y + right[1].y) / 2; right[0].y = mid - 21; right[1].y = mid + 21; }
+    ends.forEach(function (e) {
+      var k = MODELS[ORDER[e.i]], x = X(e.p.step), top = same ? e.p.v > ends[1 - ends.indexOf(e)].p.v || (e.i === 0 && ends[0].p.v === ends[1].p.v) : e.i === 0;
+      if (right.indexOf(e) >= 0) {
+        svg("text", { x: x + 14, y: e.y - 1, "class": "lname" }, s, k.name);
+        svg("text", { x: x + 14, y: e.y + 17, "class": "val" }, s, pct(e.p.v));
+      } else {
+        var edge = x > W - m.r - 70;
+        svg("text", { x: edge ? W - m.r + 10 : x, y: e.y + (top ? -14 : 26), "text-anchor": edge ? "end" : "middle", "class": "lname" }, s, k.name + " " + pct(e.p.v));
+      }
+    });
+    hover(box, s, W, 0, steps.map(X), function (tip, i) {
+      add(tip, document.createTextNode("Step " + num(steps[i])));
+      ORDER.forEach(function (k) { var p = d.at(steps[i], k, "ema"); tipRow(tip, k, p && p.k, d.tries); });
+    }, function (i) {
+      cross.setAttribute("visibility", i < 0 ? "hidden" : "visible");
+      if (i >= 0) { cross.setAttribute("x1", X(steps[i])); cross.setAttribute("x2", X(steps[i])); }
+    });
+  }
+
+  function taskPair(d) { return emaPairs(d).filter(function (p) { return p.v1.tasks && p.jepa.tasks; }).pop(); }
+  function bars(box, d) {
+    box.textContent = "";
+    var pair = taskPair(d); if (!pair) return;
+    var each = d.tries / d.tasks.length, W = Math.max(240, box.clientWidth), H = 268, m = { l: 40, r: 4, t: 22, b: 28 };
+    function share(k, model) { return 100 * pair[model].tasks[k] / each; }
+    var yMax = Math.min(100, Math.ceil(Math.max.apply(null, d.tasks.map(function (k) { return Math.max(share(k, "v1"), share(k, "jepa")); })) / 20) * 20) || 20;
+    var gw = (W - m.l - m.r) / d.tasks.length, bw = Math.min(32, gw * .38);
+    function Y(v) { return H - m.b - (H - m.t - m.b) * v / yMax; }
+    var s = svg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", tabindex: 0,
+      "aria-label": "Bar chart of tries won per task at step " + num(pair.step) + ", out of " + each + ". " + d.tasks.map(function (k) {
+        return d.task_names[k] + ": " + pair.jepa.tasks[k] + " with V-JEPA 2, " + pair.v1.tasks[k] + " for old v1."; }).join(" ") }, box);
+    for (var y = 0; y <= yMax; y += 20) {
+      svg("line", { x1: m.l, x2: W - m.r, y1: Y(y), y2: Y(y), "class": y ? "grid" : "axis" }, s);
+      svg("text", { x: m.l - 8, y: Y(y) + 4.5, "text-anchor": "end" }, s, y + "%");
+    }
+    var mids = d.tasks.map(function (k, i) { return m.l + gw * (i + .5); }), groups = d.tasks.map(function (k, i) {
+      var g = svg("g", {}, s);
+      ORDER.forEach(function (model, j) {
+        var v = share(k, model), x = mids[i] + (j ? 1 : -1 - bw), h = Y(0) - Y(v), r = Math.min(4, h);
+        svg("path", { d: "M" + x + " " + Y(0) + "v" + (r - h) + "q0 " + -r + " " + r + " " + -r + "h" + (bw - 2 * r) + "q" + r + " 0 " + r + " " + r + "v" + (h - r) + "z", fill: MODELS[model].c }, g);
+        svg("text", { x: x + bw / 2, y: Y(v) - 6, "text-anchor": "middle", "class": "bar" }, g, Math.round(v) + "%");
+      });
+      svg("text", { x: mids[i], y: H - 6, "text-anchor": "middle", "class": "bar" }, s, (d.task_names[k] || k).split(" ")[0]);
+      return g;
+    });
+    hover(box, s, W, 0, mids, function (tip, i) {
+      var k = d.tasks[i];
+      add(tip, document.createTextNode(d.task_names[k] || k));
+      ORDER.forEach(function (model) { tipRow(tip, model, pair[model].tasks[k], each); });
+    }, function (at) { groups.forEach(function (g, i) { g.setAttribute("opacity", at < 0 || at === i ? 1 : .45); }); });
+  }
+
+  // ---------- words, tiles and the drawer ----------
+  function text(d) {
+    var pair = taskPair(d), each = d.tries / d.tasks.length, key = $("ab-task-key");
+    $("ab-read").textContent = (recent(d) ? recent(d) + ". " : "") + "Higher is better.";
+    $("ab-tries").textContent = d.tries; $("ab-level").textContent = LEVEL; $("ab-each").textContent = each;
+    $("ab-tasks").hidden = !pair;
+    if (pair) $("ab-task-read").textContent = "At " + kstep(pair.step) + " steps, " + each + " tries per task. One task alone can swing by luck.";
+    key.textContent = "";
+    ORDER.forEach(function (k) { var e = el("span", null, MODELS[k].name); e.style.setProperty("--c", MODELS[k].c); key.appendChild(e); });
+  }
   function row(cells, tagName) {      // cells: [text, class] or text
     var tr = el("tr");
     cells.forEach(function (c) { c = [].concat(c); var e = el(tagName || "td", c[1], c[0]); if (tagName) e.scope = "col"; tr.appendChild(e); });
     return tr;
   }
+  function table(t, head, rows) { t.textContent = ""; add(t, add(el("thead"), row(head, "th")), rows.reduce(function (b, r) { return add(b, row(r)); }, el("tbody"))); }
   function pointTable(t, d) {
-    t.textContent = "";
-    var tb = el("tbody");
-    d.pts.forEach(function (p) {
-      tb.appendChild(row([[num(p.step), "n"], MODELS[p.model].name, WEIGHTS[p.weights], [p.k + " of " + d.tries, "n"], [pct(p.v), "n"], [p.ci[0].toFixed(1) + " to " + p.ci[1].toFixed(1), "n"]]));
-    });
-    add(t, add(el("thead"), row([["Step", "n"], "Model", "Weights", ["Won", "n"], ["Score", "n"], ["95% interval", "n"]], "th")), tb);
+    table(t, [["Step", "n"], "Model", "Weights", ["Won", "n"], ["Score", "n"], ["95% range (Wilson)", "n"]], d.pts.map(function (p) {
+      return [[num(p.step), "n"], MODELS[p.model].name, WEIGHTS[p.weights], [p.k + " of " + d.tries, "n"], [pct(p.v), "n"], [p.ci[0].toFixed(1) + " to " + p.ci[1].toFixed(1), "n"]];
+    }));
   }
   function taskTable(t, d) {
     t.textContent = "";
-    var top = el("tr"), blank = el("th"), cols = [["ema", "v1"], ["ema", "jepa"], ["raw", "v1"], ["raw", "jepa"]];
-    top.appendChild(blank);
+    var top = el("tr"), cols = [["ema", "jepa"], ["ema", "v1"], ["raw", "jepa"], ["raw", "v1"]];
+    top.appendChild(el("th"));
     ["EMA weights", "Raw weights"].forEach(function (h) { var th = el("th", "grp", h); th.colSpan = 2; th.scope = "colgroup"; top.appendChild(th); });
     add(t, add(el("thead"), top, row(["Task"].concat(cols.map(function (c) { return [MODELS[c[1]].short, "n"]; })), "th")));
-    d.shared.forEach(function (s) {
-      var tb = el("tbody"), th = el("th", "stephead", "Step " + num(s.step)); th.colSpan = 5; th.scope = "rowgroup";
+    d.steps.forEach(function (step) {
+      var tb = el("tbody"), th = el("th", "stephead", "Step " + num(step)); th.colSpan = 5; th.scope = "rowgroup";
       add(tb, add(el("tr"), th));
-      function cells(read) { return cols.map(function (c) { var p = d.at(s.step, c[1], c[0]), v = p ? read(p) : null; return [v != null ? String(v) : p ? "no split" : "not yet", v == null ? "n none" : "n"]; }); }
+      function cells(read) { return cols.map(function (c) { var p = d.at(step, c[1], c[0]), v = p ? read(p) : null; return [v != null ? String(v) : p ? "no split" : "not yet", v == null ? "n none" : "n"]; }); }
       d.tasks.forEach(function (k) { tb.appendChild(row([d.task_names[k] || k].concat(cells(function (p) { return p.tasks && p.tasks[k]; })))); });
       var sum = row(["All, of " + d.tries].concat(cells(function (p) { return p.k; }))); sum.className = "sum";
       add(tb, sum); t.appendChild(tb);
     });
-    $("ab-tasks").hidden = !d.shared.length;
-    $("ab-each").textContent = d.tries / d.tasks.length;
   }
-  function gaps(list, d) {
-    list.textContent = "";
+  function gapTable(t, d) {
+    var rows = [];
     d.shared.forEach(function (s) { s.pairs.forEach(function (p) {
-      var r = (d.paired_diff || []).filter(function (q) { return q.step === p.step && q.weights === p.w && q.lo != null && q.hi != null; })[0];
-      var diff = r ? r.diff_pts : p.diff, text = signed(diff) + " points";
-      if (r) text += ", 95% interval " + signed(r.lo).replace("+", "") + " to " + signed(r.hi).replace("+", "") + (r.lo > 0 || r.hi < 0 ? "." : ". That includes zero, so it could be luck.");
-      else text += ". We have not worked out the interval yet.";
-      list.appendChild(add(el("li"), el("b", null, "Step " + num(p.step) + ", " + WEIGHTS[p.w]), el("span", null, text)));
+      rows.push([[num(p.step), "n"], WEIGHTS[p.w], [signed(gap(p)), "n"], [p.ci ? signed(p.ci.lo) + " to " + signed(p.ci.hi) : "not worked out yet", "n"],
+        { lead: "Real lead", behind: "Really behind", close: "Too close to call", open: "Not yet checked" }[verdict(p)]]);
     }); });
-    $("ab-gaps").hidden = !d.shared.length;
+    table(t, [["Step", "n"], "Weights", ["Gap, points", "n"], ["Paired 95% range", "n"], "Verdict"], rows);
   }
   function uses(d) {
-    var u = (d.uses_prediction || []).slice().sort(function (a, b) { return a.step - b.step; }).pop(), ok = u && u.hide_pts != null && u.swap_pts != null;
-    $("ab-uses").hidden = !ok; if (!ok) return;
-    function moved(v) { return (v < 0 ? "fell by " : "rose by ") + Math.abs(v).toFixed(1) + "%"; }
-    $("ab-uses-text").textContent = "At step " + num(u.step) + " we hid the predicted rows from the actions, and the error in the planned moves on validation demos " + moved(u.hide_pts) +
-      ". When we swapped them with the rows of another example, it " + moved(u.swap_pts) + ". " +
-      (u.hide_pts > 0 && u.swap_pts > 0 ? "So the actions do use the prediction." : "So we cannot say that the actions use the prediction.");
+    var list = (d.uses_prediction || []).filter(function (u) { return u.hide_pts != null && u.swap_pts != null; }).sort(function (a, b) { return a.step - b.step; }), u = list[list.length - 1];
+    $("ab-uses").hidden = !u; $("ab-uses-list").textContent = ""; $("ab-tiles").textContent = "";
+    if (!u) return add($("ab-uses-list"), el("li", null, "Not measured yet."));
+    function tile(v, what) { add($("ab-tiles"), add(el("div", "usetile"), el("b", null, signed(v) + "%"), el("span", null, what))); }
+    tile(u.hide_pts, "action error if the prediction is hidden"); tile(u.swap_pts, "action error if it is swapped with another sample's");
+    $("ab-uses-text").textContent = (u.hide_pts > 0 && u.swap_pts > 0 ? "Yes. Without the right prediction, its planned moves get worse" : "We cannot say yet. Its planned moves do not always get worse without it") + " (at " + kstep(u.step) + ").";
+    list.forEach(function (q) { add($("ab-uses-list"), el("li", null, "Step " + num(q.step) + ": the action error on validation demos changes by " + signed(q.hide_pts) + "% when the predicted rows are hidden, and by " + signed(q.swap_pts) + "% when they are swapped with another sample's.")); });
   }
 
   // ---------- load ----------
@@ -257,13 +259,15 @@
     hold.observe(document.body); setTimeout(stop, 4000);
     ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (e) { addEventListener(e, stop, { passive: true, once: true }); });
   }
+  // A link to the drawer also opens it.
+  function openDrawer() { if (location.hash === "#ab-gaps") $("ab-gaps").open = true; }
+  addEventListener("hashchange", openDrawer); openDrawer();
+  document.querySelector('nav.toc a[href="#ab-gaps"]').addEventListener("click", function () { $("ab-gaps").open = true; });
   get("jepa-ablation.json").then(function (d) {
-    prepare(d); progress(d);
-    if (d.jepa_step_now >= d.total_steps) $("runs-h").textContent = "Our two V-JEPA 2 runs";
+    prepare(d); card(d);
     $("ab-body").hidden = false; $("ab-none").hidden = true;
-    legend($("ab-key")); pointTable($("ab-points"), d); taskTable($("ab-task-table"), d); gaps($("ab-gap-list"), d); uses(d);
-    $("ab-level").textContent = LEVEL;
-    resized = function () { chart($("ab-plot"), d); };
+    text(d); uses(d); pointTable($("ab-points"), d); taskTable($("ab-task-table"), d); gapTable($("ab-gap-table"), d);
+    resized = function () { curve($("ab-plot"), d); bars($("ab-task-plot"), d); };
     resized();
   }).catch(function (e) {
     console.error(e);
@@ -271,11 +275,6 @@
     $("ab-tag").textContent = $("a-tag").textContent = "Controlled test";
     $("a-step").textContent = "The numbers did not load. Please reload the page.";
   });
-  get("jepa-metrics.json").then(function (d) {
-    tag($("b-tag"), d.step >= d.total_steps ? "done" : d.status === "running" ? stateOf(d.step, d.total_steps, d.updated_utc) : "old");
-    $("b-step").textContent = "Step " + num(d.step) + " of " + num(d.total_steps); $("b-bar").style.width = (100 * d.step / d.total_steps).toFixed(1) + "%";
-    if (d.step >= d.total_steps) $("runs-h").textContent = "Our two V-JEPA 2 runs";
-  }).catch(function () { $("b-step").textContent = "The numbers did not load. Please reload the page."; });
   var w = innerWidth, timer;
   addEventListener("resize", function () { clearTimeout(timer); timer = setTimeout(function () { if (innerWidth !== w) { w = innerWidth; resized(); } }, 150); });
 })();
