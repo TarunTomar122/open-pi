@@ -73,7 +73,7 @@
         <p id="b-tag" class="nowtag">Real-arm run</p>
         <h3><a href="#now">Two-robot real-arm run</a></h3>
         <p>Training for friends' real SO&#8209;100 arms.</p>
-        <p class="more">It learns from two robots and gets a sharper view, so it is not a fair match for our old model. The 1-to-1 test is.</p>
+        <p class="more">It learns from two robots and gets a sharper view, so it is not a fair match for our old model. The 1-to-1 test is the fair match.</p>
         <p class="spec">SO&#8209;100 and Bridge data · 256 image tokens · wrist camera</p>
         <div class="foot"><span id="b-step">The numbers are in jepa-metrics.json.</span><div class="dbar sm"><i id="b-bar"></i></div></div>
       </article>
@@ -170,7 +170,7 @@
     <div class="chartbox"><div class="nums"><table class="tests">
       <thead><tr><th scope="col">Test</th><th scope="col">Step 10,055</th><th scope="col">Step 25,908</th></tr></thead>
       <tbody>
-        <tr><td>Tasks in the WidowX simulator, 288 tries</td><td>14 (4.9%)</td><td><b>56 (19.4%).</b> The pilot finishes 115 (39.9%) on the same setup.</td></tr>
+        <tr><td>Tasks in the WidowX simulator, 288 tries</td><td>14 (4.9%)</td><td><b>56 (19.4%).</b> The pilot finishes about 40% of the same tries.</td></tr>
         <tr><td>Tasks in the SO&#8209;101 simulator, 120 tries</td><td>0</td><td><b>0.</b> It grasps nothing yet. A scripted arm finishes 30 of 30, so the test itself works.</td></tr>
         <tr><td>How well its moves match held-out demos from SO&#8209;100 sets it trains on (1 is a perfect match)</td><td>0.65</td><td><b>0.80</b></td></tr>
         <tr><td>The same match on 30 SO&#8209;100 sets from owners it has never seen</td><td>0.51</td><td><b>0.49, no gain.</b> On these arms its error is about the same as holding still.</td></tr>
@@ -257,7 +257,7 @@
   <section id="next" class="part">
     <h2>What's next</h2>
     <ol class="nexts">
-      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. Until then we train the two smaller 1.7B models at the top of this page. The two-robot run should end around 3 January, and then our friends will try that model on their real SO-100 arms. <a href="index.html#main-small">See its steps.</a></p></div></li>
+      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. Until then we train the two smaller 1.7B models at the top of this page. The two-robot run should end around 1 January, and then our friends will try that model on their real SO-100 arms. <a href="index.html#main-small">See its steps.</a></p></div></li>
       <li><b class="when">Next</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
       <li><b class="when">Then</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>Short tests of the pilot on these low-cost arms did not yet beat simply holding the arm still, on demos from people it had not seen. v2 learns from about 220 hours of their community demos from the start. Then we will release a base model and a LeRobot kit for them on Hugging Face. A first version of the <a href="https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit">kit</a> is written, but it has not been tried on a real arm yet.</p></div></li>
     </ol>

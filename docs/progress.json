@@ -507,8 +507,10 @@
           "name": "Test the V-JEPA 2 future head against v1 on v1's own data and recipe.",
           "weight": 0.5,
           "status": "doing",
-          "progress": 0.3726,
-          "note": "We retrain v1 for its full 27,172 steps with one change: the model also predicts the next frames' V-JEPA 2 features, and its actions can read that prediction. At step 10,000 it finishes 31.2% of the 288 WidowX simulator tries, against 19.8% for v1 at the same step (33.0% against 22.6% with averaged weights), and it is ahead on all four tasks. Hiding the predicted rows drops the score by 6.3 points, so the actions really use them. The run ends today; we compare again at 15k, 20k and 27,172."
+          "progress": 0.5594,
+          "note": "We retrain v1 for its full 27,172 steps with one change: the model also predicts the next frames' V-JEPA 2 features, and its actions can read that prediction. At step 10,000 it finishes 31.2% of the 288 WidowX simulator tries, against 19.8% for v1 at the same step (33.0% against 22.6% with averaged weights), ahead on all four tasks. At step 15,000 the two are level: 26.7% against 27.1%. Hiding the predicted rows makes the actions' validation error 6.3% worse, so the actions use them. The run ends today; we score it again at 20k and 27,172.",
+          "link": "run.html#ablation",
+          "link_text": "1-to-1 test"
         },
         {
           "name": "Write a kit that runs the model on a real SO-100 or SO-101 arm with LeRobot.",
