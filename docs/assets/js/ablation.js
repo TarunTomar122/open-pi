@@ -44,16 +44,21 @@
     d.shared = d.steps.map(function (s) {
       return { step: s, pairs: ["ema", "raw"].map(function (w) {
         var a = d.at(s, "v1", w), b = d.at(s, "jepa", w);
-        return a && b ? { step: s, w: w, v1: a, jepa: b, diff: b.v - a.v } : null;
+        var ci = (d.paired_diff || []).filter(function (q) { return q.step === s && q.weights === w && q.lo != null && q.hi != null; })[0];
+        return a && b ? { step: s, w: w, v1: a, jepa: b, diff: b.v - a.v, ci: ci } : null;
       }).filter(Boolean) };
     }).filter(function (s) { return s.pairs.length; });
   }
   function order(p) { return SERIES.findIndex(function (s) { return s[0] === p.model && s[1] === p.weights; }); }
-  function verdict(diff) { return Math.abs(diff) < LEVEL ? "Level" : diff > 0 ? "Ahead" : "Behind"; }
+  // with a paired 95% range: ahead or behind only if the range leaves out zero; without one, a gap under LEVEL points is level
+  function verdict(p) {
+    if (p.ci) return p.ci.lo > 0 ? "Ahead" : p.ci.hi < 0 ? "Behind" : "Level";
+    return Math.abs(p.diff) < LEVEL ? "Level" : p.diff > 0 ? "Ahead" : "Behind";
+  }
 
   // One line for a step: "Ahead at 10k" and "33.0% vs 22.6% (EMA), 31.2% vs 19.8% (raw)". EMA and raw may disagree.
   function headline(s) {
-    var words = s.pairs.map(function (p) { return verdict(p.diff); }), same = words.every(function (w) { return w === words[0]; });
+    var words = s.pairs.map(function (p) { return verdict(p); }), same = words.every(function (w) { return w === words[0]; });
     return {
       big: same ? words[0] + " at " + kstep(s.step) : "Mixed at " + kstep(s.step),
       rest: s.pairs.map(function (p, i) { return (same ? "" : words[i].toLowerCase() + ", ") + pct(p.jepa.v) + " vs " + pct(p.v1.v) + " (" + WEIGHTS[p.w] + ")"; }).join(same ? ", " : "; ")

@@ -1,6 +1,6 @@
 {
   "about": "Same-data, same-recipe comparison on 288 WidowX simulator tries (4 tasks x 72: 3 noise seeds x 24 layouts), scored on one GPU in bf16. v1 = our old model; jepa = v1 plus a V-JEPA 2 future head the actions read. One training run each. Counts are successes out of 72 per task and 288 overall. A missing entry means not scored yet.",
-  "updated_utc": "2026-12-30T15:12:00Z",
+  "updated_utc": "2026-12-30T15:50:00Z",
   "total_steps": 27172,
   "jepa_step_now": 15200,
   "tries": 288,
@@ -147,6 +147,20 @@
       "diff_pts": 11.5,
       "lo": 5.6,
       "hi": 17.7
+    },
+    {
+      "step": 15000,
+      "weights": "ema",
+      "diff_pts": 4.2,
+      "lo": -1.4,
+      "hi": 9.7
+    },
+    {
+      "step": 15000,
+      "weights": "raw",
+      "diff_pts": -0.3,
+      "lo": -6.9,
+      "hi": 5.9
     }
   ],
   "uses_prediction": [
