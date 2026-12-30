@@ -489,8 +489,8 @@
           "name": "Train a 1.7B version of v2 for real SO-100 arms.",
           "weight": 1,
           "status": "doing",
-          "progress": 0.0348,
-          "note": "We stopped it on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead. The new run started at 08:36 UTC that day, with 112,000 steps planned. The policy is learning, and the V-JEPA 2 future-prediction part has just begun to learn, after a fix at step 6,244.",
+          "progress": 0.2437,
+          "note": "We stopped the WidowX-only run on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead. The new run started at 08:36 UTC that day, with 112,000 steps planned. Since 30 December it trains on a faster university GPU, about twice as fast, and should finish around 1 January. At step 25,908 it finishes 19.4% of the WidowX simulator tries and matches demos from the SO-100 sets it trains on much better, but on arms from owners it has never seen it is not yet better than holding still.",
           "link": "#main-small",
           "link_text": "steps"
         },
@@ -499,7 +499,7 @@
           "weight": 0.5,
           "status": "done",
           "date": "2026-12-29",
-          "note": "It runs in MuJoCo. We have no model score on it yet.",
+          "note": "It runs in MuJoCo. The model has not finished a try yet: 0 of 120 at steps 10,055 and 25,908.",
           "link": "https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval",
           "link_text": "code"
         },
@@ -1002,7 +1002,7 @@
             "name": "v2 on the 1.7B model, for real SO-100 arms",
             "sub": "SO-100/101 and WidowX · wrist camera · on our free A100",
             "status": "now",
-            "progress": 0.0348,
+            "progress": 0.2437,
             "status_note": "training since 29 December, 08:36 UTC, and at about step 3,900 of 112,000 at 12:45 UTC. The policy is learning, and the future-prediction part has just begun to learn, after a fix at step 6,244. It should end around 3 January",
             "detail": {
               "title": "v2 on the 1.7B model, for real SO-100 arms",
@@ -1068,19 +1068,19 @@
               {
                 "name": "Stage 2b for SO-100 arms",
                 "status": "now",
-                "progress": 0.0348,
-                "note": "training on our free A100 since 29 December, 08:36 UTC. About 60% of the robot data is SO-100 and SO-101, and 40% is Bridge. The wrist camera is on and reasoning is off. It runs 112,000 steps at about 3.8 seconds each, until around 3 January. At 12:45 UTC on 29 December it was at about step 3,900. The policy is learning: its action loss fell from 0.29 to 0.21"
+                "progress": 0.2437,
+                "note": "training since 29 December, 08:36 UTC. About 60% of the robot data is SO-100 and SO-101, and 40% is Bridge. The wrist camera is on and reasoning is off. On 30 December we moved it, with no lost steps, from our free 80 GB GPU to a faster university GPU, where a step takes about 1.7 seconds instead of 3.8. It should reach 112,000 steps around 1 January. At step 25,000 its held-out action loss was 0.145, down from 0.174 at step 10,000. <a href=\"run.html\">See the run page</a>"
               },
               {
                 "name": "Predict the future with V-JEPA 2",
                 "status": "now",
-                "progress": 0,
-                "note": "just begun to learn. This new part of the same run replaces the video loss. 64 rows in the action expert predict how the features of V-JEPA 2, a video model from Meta, change over the next frames, and the actions read them. At first its error stayed at about 1.000, the same as predicting nothing. On 29 December, at step 6,244, we fixed how the rows start, and about 300 steps later the error was 0.992. That is still a very small gain. <a href=\"jepa.html\">See its own page</a>"
+                "progress": 0.2437,
+                "note": "learning slowly. This new part of the same run replaces the video loss. 64 rows in the action expert predict how the features of V-JEPA 2, a video model from Meta, change over the next frames, and the actions read them. Its error on held-out data, where 1.000 means no better than predicting no change, fell from 0.984 at step 10,000 to 0.954 at step 25,000, and to 0.905 where the scene moves most. We are also testing a version whose rows read the planned actions too, on Bridge only, against the v1 pilot. <a href=\"jepa.html\">See its own page</a>"
               },
               {
                 "name": "Simulator test for the SO-101",
                 "status": "done",
-                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval\">test</a> is written: a simulated SO-101 arm in MuJoCo that picks and places objects. We have no score for this model yet"
+                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval\">test</a> is written: a simulated SO-101 arm in MuJoCo that picks and places objects. The model finished 0 of 120 tries at both step 10,055 and step 25,908; a scripted arm finishes 30 of 30"
               },
               {
                 "name": "Kit for real SO-100 and SO-101 arms",

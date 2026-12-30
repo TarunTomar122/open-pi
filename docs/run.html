@@ -35,7 +35,7 @@
     <li><a href="#pilot">The pilot</a></li>
     <li class="s"><a href="#progress">How it improved</a></li>
     <li class="s"><a href="#lessons">What it taught us</a></li>
-    <li><a href="#tests">First checkpoint tests</a></li>
+    <li><a href="#tests">Checkpoint tests</a></li>
     <li><a href="#next">What's next</a></li>
   </ul></nav>
 </aside>
@@ -164,18 +164,19 @@
   </section>
 
   <section id="tests" class="part">
-    <h2>First checkpoint tests (step 10k)</h2>
-    <p>We tested an early copy of the model we are training now, saved at step 10,055 of 112,000. It is still weak: its errors are falling, but it rarely finishes a task yet.</p>
+    <h2>Checkpoint tests (steps 10k and 26k)</h2>
+    <p>We test copies of the model we are training now as it goes. The second copy, saved at step 25,908 of 112,000, is clearly better than the first on arms it trains on. On arms it has never seen it is not better yet.</p>
     <div class="chartbox"><div class="nums"><table class="tests">
-      <thead><tr><th scope="col">Test</th><th scope="col">Result</th></tr></thead>
+      <thead><tr><th scope="col">Test</th><th scope="col">Step 10,055</th><th scope="col">Step 25,908</th></tr></thead>
       <tbody>
-        <tr><td>Tasks in the WidowX simulator</td><td><b>14 of 288 tries (4.9%).</b> The pilot finishes 115 (39.9%) on the same setup.</td></tr>
-        <tr><td>Tasks in the SO&#8209;101 simulator</td><td><b>0 of 120 tries.</b> It grasps nothing. A scripted arm finishes 30 of 30, so the test itself works.</td></tr>
-        <tr><td>Predicting the moves in 20 SO&#8209;100 demos it has not seen</td><td><b>Worse than holding still,</b> on all 6 joints.</td></tr>
-        <tr><td>SO&#8209;100 arms from 30 new owners, using a typical joint range instead of each arm's own</td><td><b>Almost no cost for the arm:</b> 1.007 times the error (95% range 0.99 to 1.03). The gripper is worse, at 1.24 times, because the typical range opens it to only about 44 of 100.</td></tr>
+        <tr><td>Tasks in the WidowX simulator, 288 tries</td><td>14 (4.9%)</td><td><b>56 (19.4%).</b> The pilot finishes 115 (39.9%) on the same setup.</td></tr>
+        <tr><td>Tasks in the SO&#8209;101 simulator, 120 tries</td><td>0</td><td><b>0.</b> It grasps nothing yet. A scripted arm finishes 30 of 30, so the test itself works.</td></tr>
+        <tr><td>How well its moves match held-out demos from SO&#8209;100 sets it trains on (1 is a perfect match)</td><td>0.65</td><td><b>0.80</b></td></tr>
+        <tr><td>The same match on 30 SO&#8209;100 sets from owners it has never seen</td><td>0.51</td><td><b>0.49, no gain.</b> On these arms its error is about the same as holding still.</td></tr>
+        <tr><td>Gripper on new arms that open wider than most</td><td>capped at about 44 of 100</td><td><b>Fixed by a setting:</b> giving the arm's real range cuts the gripper error from 23.7 to 12.9.</td></tr>
       </tbody>
     </table></div></div>
-    <p style="margin-top:22px">The run's own check at step 10,000 agrees: on Bridge, the WidowX data, its moves are not yet better than holding still. We will repeat these tests between steps 20,000 and 30,000, and fix the gripper range before we test on real arms.</p>
+    <p style="margin-top:22px">About three quarters of the training is still to come. We will test the arms it has never seen again at about steps 50,000 and 80,000. If they are still flat, each friend will record a few demos on their own arm for a short extra training round before we try it there.</p>
   </section>
 
   <section id="next" class="part">
