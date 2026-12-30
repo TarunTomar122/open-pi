@@ -199,7 +199,6 @@
   // ---------- words, tiles and the drawer ----------
   function text(d) {
     var pair = taskPair(d), each = d.tries / d.tasks.length, key = $("ab-task-key");
-    $("ab-read").textContent = (recent(d) ? recent(d) + ". " : "") + "Higher is better.";
     $("ab-tries").textContent = d.tries; $("ab-level").textContent = LEVEL; $("ab-each").textContent = each;
     $("ab-tasks").hidden = !pair;
     if (pair) $("ab-task-read").textContent = "At " + kstep(pair.step) + " steps, " + each + " tries per task. One task alone can swing by luck.";
