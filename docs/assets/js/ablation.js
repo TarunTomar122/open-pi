@@ -71,7 +71,7 @@
     box.textContent = "";
     if (!p) return add(box, el("p", "line", "No step is scored for both models yet."));
     function big(m) { var e = add(el("div", "big"), el("b", null, pct(p[m].v)), el("span", null, MODELS[m].name)); e.lastChild.style.setProperty("--c", MODELS[m].c); return e; }
-    add(box, el("p", "what", "Simulator tasks finished at " + kstep(p.step)), add(el("div", "nums"), big("jepa"), el("div", "vs", "vs"), big("v1")), el("p", "line", recent(d) + "."));
+    add(box, el("p", "what", "Simulator tasks finished at " + kstep(p.step)), add(el("div", "nums"), big("jepa"), el("div", "vs", "vs"), big("v1")));
   }
 
   // ---------- charts ----------
