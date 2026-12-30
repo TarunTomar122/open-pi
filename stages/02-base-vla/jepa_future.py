@@ -64,6 +64,7 @@ DEFAULT_MODEL = "facebook/vjepa2-vitl-fpc64-256"
 SIDE, GRID = 256, 16                      # the picture, and V-JEPA 2's grid of patches on it
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)       # its video processor's
 OPEN = 0.85                               # the share of the samples whose actions read the rows, after the warm-up
+HUMAN = frozenset(("ssv2", "egodex", "human1m_real", "human1m_studio", "epic_kitchens", "holoassist"))          # the human video sources (v2_frames.MIX_GROUPS)
 N_FUTURE = 2                              # the loader's future frames (load_options: 0.8 and 1.6 s; human video 0.6 and 1.2 s)
 TINY_DIM = 48
 LAYERS = 24                               # the encoder's
@@ -332,9 +333,49 @@ def lm_ok(b):
     return frame_ok(b) & ~b["v_neg"].bool()[:, None] if "v_neg" in b else frame_ok(b)
 
 
-def count(bs, ok=frame_ok) -> float:
-    """The ratios that a step's loss is the mean of: one for each micro-batch and future frame with a target (ok: lm_ok for the LM's)."""
+def is_human(source) -> bool:
+    """Whether a batch's source is human video; "<source>+reason" is the same source's labelled rows."""
+    return source.split("+")[0] in HUMAN
+
+
+def count(bs, ok=frame_ok, human=None) -> float:
+    """The ratios that a step's loss is the mean of: one for each micro-batch and future frame with a target (ok: lm_ok for the LM's). human
+    (--jepa-human-weight): what balanced() divides by instead, the future frames with a target, those of human video times that weight."""
+    if human is not None:
+        return float(sum(torch.where(human_rows(b), float(human), 1.0) @ ok(b).sum(1).cpu().float() for b in bs))
     return float(sum(int(ok(b).any(0).sum()) for b in bs))
+
+
+def human_rows(b):
+    """[B], on the CPU: the samples of human video."""
+    return torch.tensor([is_human(s) for s in b["source"]], dtype=torch.bool)
+
+
+def balanced(b, ok, loss):
+    """A micro-batch's loss, added over the future frames with a target. loss(ok) -> [frames]: a ratio over the samples of ok.
+    Without --jepa-human-weight, one ratio over all samples. The squared errors of all of them are pooled in it, so a sample weighs as much as its picture
+    changes, and in human video the camera turns with the head: at --jepa-target-layer 12 its change has about 3.5 times the robots' size (V2.md, 5p).
+    With it (b["jepa_human"], b["jepa_human_weight"]) the robots and human video have a ratio each, and each counts for its number of samples,
+    human video's times the weight. Either way a prediction of no change scores 1 once it is divided by count()."""
+    if "jepa_human" not in b:
+        return loss(ok).sum()
+    human = b["jepa_human"].to(ok.device)[:, None]
+    parts = ((ok & ~human, 1.0), (ok & human, float(b["jepa_human_weight"])))
+    return sum(w * (part.sum(0).float() * loss(part)).sum() for part, w in parts)
+
+
+def ratios(b, ok):
+    """What balanced()'s sum is to be divided by for this micro-batch alone: count()'s number for it."""
+    return balanced(b, ok, lambda part: part.any(0).float())
+
+
+def keep_sources(b, name, err, size):
+    """For --source-losses: each sample's squared error over the squared size of its change, for each future frame, so that a source's FVU is the
+    ratio of its sums. err, size [B, frames, tokens], 0 where nothing counts."""
+    if "rows" in b:
+        import vla as V
+        for f in range(N_FUTURE):
+            V.keep_rows(b, f"{name}{f}", err[:, f].sum(1), size[:, f].sum(1))
 
 
 CLIPS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2))          # --jepa-joint: every frame twice, as without it, then now with each future frame
@@ -505,8 +546,10 @@ class JepaRows(nn.Module):
         w = ok[..., None].float()
         err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w                  # [B, frames, tokens]
         cells = ok.sum(0).float() * self.tokens * self.dim
-        out = dict(jepa_sum=explained(err.sum((0, 2)), size.sum((0, 2)), cells).sum())
+        each = self.tokens * self.dim
+        out = dict(jepa_sum=balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in (err, size)), part.sum(0).float() * each)))
         with torch.no_grad():
+            keep_sources(b, "jepa_fvu", err, size)
             top = torch.zeros_like(size).scatter_(2, size.topk(max(1, round(0.2 * self.tokens)), dim=2).indices, 1.0)
             for k, x in dict(num=err, den=size, num_moving=err * top, den_moving=size * top).items():
                 out.update({f"jepa_{k}{f}": x[:, f].sum() for f in range(N_FUTURE)})
@@ -536,11 +579,15 @@ def joint_terms(pred, b, ok) -> dict:
     w = ok[..., None].float()
     n = ok.sum(0).float() * z.shape[2]                                    # the cells that count, for each of the two frames
     cos = F.cosine_similarity(pred, z, dim=-1, eps=1e-6) * w
-    err, size = ((F.smooth_l1_loss(x, z, reduction="none").sum(-1) * w).sum((0, 2)) for x in (pred, torch.zeros_like(z)))
-    loss = (0.5 * (n - cos.sum((0, 2))) / n.clamp(min=1) + 0.5 * explained(err, size, n * z.shape[3])).sum()
+    err, size = (F.smooth_l1_loss(x, z, reduction="none").sum(-1) * w for x in (pred, torch.zeros_like(z)))
+
+    def halves(part):
+        n_, w_ = part.sum(0).float() * z.shape[2], part[..., None]
+        return 0.5 * (n_ - (cos * w_).sum((0, 2))) / n_.clamp(min=1) + 0.5 * explained((err * w_).sum((0, 2)), (size * w_).sum((0, 2)), n_ * z.shape[3])
+    loss = balanced(b, ok, halves)
     with torch.no_grad():
         copy = F.cosine_similarity(ready(b["jepa_now"]).float().expand_as(z), z, dim=-1, eps=1e-6) * w
-        return dict(jepa_joint_sum=loss, jepa_joint_n=(n > 0).sum().float(), jepa_joint_cos=cos.mean(2).sum(), jepa_joint_copy_cos=copy.mean(2).sum())
+        return dict(jepa_joint_sum=loss, jepa_joint_n=ratios(b, ok), jepa_joint_cos=cos.mean(2).sum(), jepa_joint_copy_cos=copy.mean(2).sum())
 
 
 # ---------- The same loss in the LM (--jepa-lm-queries) ----------
@@ -625,7 +672,8 @@ def lm_terms(b, share=0.0) -> dict:
         if p.joint is not None and "jepa_both" in b:
             err_joint = joint_terms(shaped(p.joint(h)), b, ok)["jepa_joint_sum"]
     err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w
-    total = explained(err.sum((0, 2)), size.sum((0, 2)), ok.sum(0).float() * p.tokens * p.dim).sum()
+    total = balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in (err, size)), part.sum(0).float() * p.tokens * p.dim))
+    keep_sources(b, "jepa_lm_fvu", err.detach(), size)
     out = dict(jepa_lm_sum=total if err_joint is None else (1 - share) * total + share * err_joint)
     with torch.no_grad():
         top = torch.zeros_like(size).scatter_(2, size.topk(max(1, round(0.2 * p.tokens)), dim=2).indices, 1.0)
@@ -633,7 +681,7 @@ def lm_terms(b, share=0.0) -> dict:
         for m, k in {"": torch.ones_like(size), "_moving": top, "_hidden": (coded & ask.hide)[:, None, None], "_seen": (coded & ~ask.hide)[:, None, None]}.items():
             for name, t in dict(num=err * k, den=size * k).items():
                 out.update({f"jepa_lm_{name}{m}{f}": t[:, f].sum() for f in range(N_FUTURE)})
-        out.update(jepa_lm_n=ok.any(0).sum().float(), jepa_lm_frames=ok.sum().float())
+        out.update(jepa_lm_n=ratios(b, ok), jepa_lm_frames=ok.sum().float())
     return out
 
 
@@ -693,7 +741,7 @@ def lm_gradients(vla, b, share=0.0, n=2):
 # ---------- train.py ----------
 OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1, jepa_bidir=0.0,
            jepa_joint=0.0, jepa_lm_queries=0.0, jepa_lm_warmup=1000, jepa_lm_layer=-6, jepa_lm_hide_fast=0.5, jepa_clean_action=0.0, jepa_blind_text=0.5,
-           jepa_target_layer=0, jepa_steps="", jepa_side=0, jepa_compile=0, jepa_async_stream=0)       # train.py's defaults
+           jepa_target_layer=0, jepa_steps="", jepa_side=0, jepa_compile=0, jepa_async_stream=0, jepa_human_weight=None)       # train.py's defaults
 
 
 def add_arguments(ap):
@@ -704,6 +752,10 @@ def add_arguments(ap):
     g.add_argument("--jepa-model", default=OFF["jepa_model"], help="the frozen encoder of the targets: V-JEPA 2 ViT-L at 256 pixels (the default), or apiantonio/vjepa2.1-vit-large-384, Meta's "
                         "V-JEPA 2.1 ViT-L at 384, which has 2.25 times the patches. Both are pinned (jepa_future.MODELS). A run keeps its encoder. --smoke takes a tiny random one")
     g.add_argument("--jepa-weight", type=float, default=OFF["jepa_weight"], help="weight of the prediction's loss against the action loss")
+    g.add_argument("--jepa-human-weight", type=float, default=OFF["jepa_human_weight"],
+                   help="robots and human video get an FVU each in these losses, and count for their number of samples, human video times this weight (1: as many "
+                        "as were drawn; 0: human video trains none of them, and its FVU is still logged). None: one FVU over both, where a sample counts for how much its "
+                        "picture changes, and a turning head changes all of it")
     g.add_argument("--jepa-tokens", type=int, default=OFF["jepa_tokens"], help="rows, a square grid over the picture: 64 is 8 x 8; each predicts both frames")
     g.add_argument("--jepa-look", type=int, default=OFF["jepa_look"], choices=[0, 1],
                    help="1: each row starts from what the LM sees in the row's own cell of the current picture. 0: as before 29 Dec (evening), rows that all start "
@@ -764,6 +816,11 @@ def settle_arguments(a, error):
     for k in ("jepa_target_layer", "jepa_steps", "jepa_side", "jepa_compile", "jepa_async_stream"):
         if getattr(a, k) and not a.jepa_future:
             error(f"--{k.replace('_', '-')} needs --jepa-future 1")
+    if a.jepa_human_weight is not None:
+        if not a.jepa_future:
+            error("--jepa-human-weight needs --jepa-future 1")
+        if not (math.isfinite(a.jepa_human_weight) and a.jepa_human_weight >= 0):
+            error(f"--jepa-human-weight {a.jepa_human_weight}: 0 or more")
     if not 0 <= a.jepa_target_layer < LAYERS:
         error(f"--jepa-target-layer {a.jepa_target_layer}: 1 to {LAYERS - 1}, or 0 for the last")
     try:
@@ -830,6 +887,8 @@ def check_resume(a, was: dict):
         if old != now:
             free.append(f"{k}={old:g}, not {now:g}" + (", which starts here" if not old else ", which ends here" if not now else ""))
         free += differ([x for x in WITH[k] if x in was]) if old and now else []
+    if was.get("jepa_human_weight") != a.jepa_human_weight:          # none: also a checkpoint from before the flag
+        free.append(f"jepa_human_weight={was.get('jepa_human_weight')}, not {a.jepa_human_weight}")
     if (was.get("jepa_steps") or "") != a.jepa_steps:
         free.append(f"jepa_steps={was.get('jepa_steps') or 'none'}, not {a.jepa_steps or 'none'}")
     if starts_again(a, was):
@@ -980,6 +1039,27 @@ def shares(s: dict) -> dict:
         out.update({f"jepa_lm_fvu{m}": fvu(s, m, "jepa_lm_") for m in ("", "_moving", "_hidden", "_seen") if any(s[f"jepa_lm_den{m}{f}"] > 0 for f in range(N_FUTURE))})
     out.update({f"flow_jepa_{k}": s[f"jepa_flow_{k}"] / s[f"jepa_n_{k}"] for k in ("open", "closed", "bidir") if s[f"jepa_n_{k}"]})
     return {k: round(float(v), 5) for k, v in out.items()}
+
+
+def by_source(parts, warm=False, few=64) -> tuple:
+    """({"robots" and "human": {n, jepa_fvu, jepa_energy}}, [warnings]) from every GPU's sums by source (train.add_rows). jepa_energy: the share of
+    the change's squared size, averaged over the future frames, which without --jepa-human-weight is the share of the loss at the start. A warning (warm: the rows
+    have had their warm-up): a source with at least `few` samples whose change is predicted worse than by a copy of now."""
+    acc = {}
+    for part in parts:
+        for s, d in part.items():
+            for name in (s, "human" if is_human(s) else "robots"):
+                t = acc.setdefault(name, dict(n=0, sums=np.zeros((N_FUTURE, 2))))
+                t["n"] += d["n"]
+                t["sums"] += [d.get(f"jepa_fvu{f}", (0.0, 0.0)) for f in range(N_FUTURE)]
+    whole = sum((acc[k]["sums"][:, 1] for k in ("robots", "human") if k in acc), np.zeros(N_FUTURE))
+    ratio = lambda x: float((x[:, 0] / np.maximum(x[:, 1], 1e-12))[x[:, 1] > 0].mean())
+    seen = {k: t for k, t in acc.items() if t["sums"][:, 1].any()}
+    groups = {k: dict(n=t["n"], jepa_fvu=round(ratio(t["sums"]), 5), jepa_energy=round(float((t["sums"][:, 1] / np.maximum(whole, 1e-12)).mean()), 4))
+              for k, t in seen.items() if k in ("robots", "human")}
+    worse = [f"{k}: {ratio(t['sums']):.3f} of the change unexplained over {t['n']} samples, a copy of now has 1" for k, t in sorted(seen.items())
+             if warm and k not in ("robots", "human") and t["n"] >= few and ratio(t["sums"]) > 1]
+    return groups, worse
 
 
 GRADIENTS = 8          # validate: the first so many batches are asked for lm_gradients, two samples of each

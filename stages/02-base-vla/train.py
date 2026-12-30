@@ -3426,7 +3426,7 @@ def train(a, dist):
                         rb = [v2t.ready(b) for b in rb]
                 if jenc is not None:
                     joint, ask_lm = JF.joint_share(a, step), bool(a.jepa_lm_queries) and not frozen      # the LM stands still after --freeze-backbone-at
-                    n_jepa, *n_lm = dist.sum([JF.count(rb), *([JF.count(rb, JF.lm_ok)] if ask_lm else [])])
+                    n_jepa, *n_lm = dist.sum([JF.count(rb, human=a.jepa_human_weight), *([JF.count(rb, JF.lm_ok, a.jepa_human_weight)] if ask_lm else [])])
                     jacc = dict.fromkeys(jepa_keys, 0.0)
 
                 def lm_future(b, o):
@@ -3457,6 +3457,8 @@ def train(a, dist):
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
                         b = dict(JF.with_targets(b, jenc, joint=bool(a.jepa_joint), stream=jepa_beside), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
+                        if a.jepa_human_weight is not None:
+                            b.update(jepa_human=JF.human_rows(b).to(device), jepa_human_weight=a.jepa_human_weight)
                         if a.jepa_bidir:
                             b["jepa_bidir"] = JF.bidir_rows(b, step, a.jepa_bidir, a.seed)
                         if a.jepa_clean_action:
@@ -3805,11 +3807,18 @@ def train(a, dist):
                 agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
                 sums = {k: 0.0 for k in sums}
             if by_source and (step % a.source_losses == 0 or step == a.steps):
-                means = source_means(dist.gather(by_source))
-                by_source = {}
+                all_sums = dist.gather(by_source)
+                means, by_source = source_means(all_sums), {}
                 for name, d in means.items():
                     print(f"[source {step}] {name}: " + " | ".join(f"{k} {v}" for k, v in d.items()), flush=True)
                 log.log(step, by_source=means)
+                if jenc is not None:
+                    by_kind, too_bad = JF.by_source(all_sums, warm=step > a.jepa_from + 2 * a.jepa_action_warm_steps)
+                    if by_kind:
+                        print(f"[source {step}] future: " + "; ".join(f"{k} {g['jepa_fvu']:.4f} unexplained, {g['jepa_energy']:.1%} of the change" for k, g in by_kind.items()), flush=True)
+                        log.log(step, jepa_groups=by_kind, **(dict(jepa_worse_than_copy=too_bad) if too_bad else {}))
+                    for w in too_bad:
+                        print(f"WARNING [source {step}] future: {w}", flush=True)
             if not a.overfit and a.val_every and (step % a.val_every == 0 or step == a.steps):
                 validate(step)
                 t_log = time.time()
