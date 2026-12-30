@@ -17,17 +17,14 @@
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=10">
+<link rel="stylesheet" href="assets/css/run.css?v=11">
 </head>
 <body class="runpage live">
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul>
-    <li><a href="#runs">Two live runs</a></li>
-    <li><a href="#ablation">1-to-1 test</a></li>
-    <li class="s"><a href="#ab-tasks">Task by task</a></li>
-    <li class="s"><a href="#ab-uses">Is it used?</a></li>
-    <li class="s"><a href="#ab-gaps">Full numbers</a></li>
+    <li><a href="#runs">Two V&#8209;JEPA&nbsp;2 runs</a></li>
+    <li class="s"><a href="jepa.html">1-to-1 test write-up</a></li>
     <li><a href="#now">Real-arm run</a></li>
     <li class="s"><a href="#where">Where it is</a></li>
     <li class="s"><a href="#charts">Is it learning?</a></li>
@@ -53,16 +50,16 @@
     <p class="lede">We build small, open robot models. This page shows the two we are training now, and the best one we have finished.</p>
   </header>
 
-  <!-- Card A and #ablation: jepa-ablation.json, filled in by ablation.js. Card B: jepa-metrics.json and jepa-tests.json, filled in by jepa.js. -->
+  <!-- Card A: jepa-ablation.json, filled in by ablation.js; the full test is on jepa.html. Card B: jepa-metrics.json and jepa-tests.json, filled in by jepa.js. -->
   <section id="runs" class="part">
-    <h2 id="runs-h">Two live V&#8209;JEPA&nbsp;2 runs</h2>
+    <h2 id="runs-h">Two V&#8209;JEPA&nbsp;2 runs</h2>
     <p>Both runs teach our robot model to predict what will change next, as seen by Meta's video model V&#8209;JEPA&nbsp;2, and to use that when it plans its moves.</p>
     <div class="runcards">
       <article class="runcard">
         <p id="a-tag" class="nowtag">Controlled test</p>
-        <h3><a href="#ablation">Controlled 1-to-1 test</a></h3>
+        <h3><a href="jepa.html">Controlled 1-to-1 test</a></h3>
         <div id="a-score" class="score"></div>
-        <div class="foot"><span id="a-step">The scores are in jepa-ablation.json.</span><div class="dbar sm"><i id="a-bar"></i></div></div>
+        <div class="foot"><span id="a-step">The scores are in jepa-ablation.json.</span><div class="dbar sm"><i id="a-bar"></i></div><p class="more">Read the full V&#8209;JEPA&nbsp;2 write-up &rarr;</p></div>
       </article>
       <article class="runcard">
         <p id="b-tag" class="nowtag">Real-arm run</p>
@@ -73,57 +70,6 @@
     </div>
   </section>
 
-  <section id="ablation" class="part">
-    <p id="ab-tag" class="nowtag">Controlled test</p>
-    <h2>Controlled 1-to-1 test</h2>
-    <p>We train <a href="#pilot">our old model</a> (v1) again with one change: it also predicts what comes next, and its actions can read that. The data, the recipe and the test stay the same.</p>
-    <p id="ab-none" class="fine">This part needs JavaScript. All the scores are also in <a href="jepa-ablation.json">jepa-ablation.json</a>, as plain text.</p>
-    <div id="ab-body" hidden>
-      <h3 class="subh">Tasks finished in the simulator</h3>
-      <div class="chartbox">
-        <div class="plot" id="ab-plot"></div>
-        <p class="bandnote">Shaded bands show the uncertainty from <span id="ab-tries"></span> tries. Small gaps can still be luck. Scores use averaged (EMA) weights.</p>
-      </div>
-
-      <div class="twoup">
-        <div id="ab-tasks">
-          <h3 class="subh">Task by task</h3>
-          <p class="sub2" id="ab-task-read"></p>
-          <div class="chartbox">
-            <div class="key" id="ab-task-key"></div>
-            <div class="plot" id="ab-task-plot"></div>
-          </div>
-        </div>
-        <div id="ab-uses">
-          <h3 class="subh">Does it use the prediction?</h3>
-          <p class="sub2" id="ab-uses-text"></p>
-          <div class="usetiles" id="ab-tiles"></div>
-        </div>
-      </div>
-
-      <details class="tech" id="ab-gaps">
-        <summary>Raw weights and full numbers</summary>
-        <p>EMA weights are a running average over training. Raw weights are the model exactly as it was at that step. The page shows EMA everywhere above.</p>
-        <h4>Every score</h4>
-        <div class="chartbox"><div class="nums"><table id="ab-points"></table></div></div>
-        <h4>Tries won per task, out of <span id="ab-each"></span></h4>
-        <div class="chartbox"><div class="nums"><table id="ab-task-table" class="bytask"></table></div></div>
-        <h4>The gap, try by try</h4>
-        <p>The V&#8209;JEPA&nbsp;2 score minus the v1 score. Both models face the same tries, so we pair them up. We call a gap real only when its paired 95% range leaves out zero.</p>
-        <div class="chartbox"><div class="nums"><table id="ab-gap-table"></table></div></div>
-        <p class="fine">When a range is not worked out yet, we say so, and a gap under <span id="ab-level"></span> points counts as too close to call.</p>
-        <h4>Hiding or swapping the prediction</h4>
-        <ul class="dots" id="ab-uses-list"></ul>
-        <h4>What to keep in mind</h4>
-        <ul class="dots">
-          <li><b>One training run each.</b> A second run with another random seed could land higher or lower. The ranges do not include that luck.</li>
-          <li><b>Same test for both.</b> Both models get the same tries, with the same seeds and layouts, scored on one GPU in bf16.</li>
-          <li><b>Same training.</b> Both use Bridge data only (WidowX arm), 64 image tokens and batch 256.</li>
-          <li><b>No pictures are generated.</b> The V&#8209;JEPA&nbsp;2 rows are predicted inside the model. At test time nothing extra is decoded.</li>
-        </ul>
-      </details>
-    </div>
-  </section>
 
   <!-- The run that trains now. Its numbers come from jepa-metrics.json, filled in by jepa.js. -->
   <section id="now" class="part">
@@ -205,7 +151,7 @@
         <thead><tr><th scope="col">How the robot moves</th><th scope="col" class="n">No video</th><th scope="col" class="n">With video</th></tr></thead>
         <tbody><tr><td>Follows its newest plan</td><td class="n">34%</td><td class="n">31%</td></tr><tr><td>Blends its last few plans</td><td class="n">32%</td><td class="n">38%</td></tr></tbody>
       </table></div></div>
-      <p style="margin-top:18px">We think the prediction did not help because the part that plans the moves could not read it. This is our guess, not something we have proven. The <a href="#ablation">1-to-1 test</a> checks it.</p>
+      <p style="margin-top:18px">We think the prediction did not help because the part that plans the moves could not read it. This is our guess, not something we have proven. The <a href="jepa.html">1-to-1 test</a> checks it.</p>
     </details>
   </section>
 
@@ -273,7 +219,7 @@
     addEventListener("scroll", on, { passive: true }); new ResizeObserver(on).observe(document.body); on();
   })();
 </script>
-<script src="assets/js/ablation.js?v=2"></script>
+<script src="assets/js/ablation.js?v=3"></script>
 <script src="assets/js/jepa.js?v=8"></script>
 <script src="assets/js/run.js?v=13"></script>
 </body>

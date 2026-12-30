@@ -2,19 +2,152 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="refresh" content="0; url=run.html">
-<link rel="canonical" href="https://taruntomar122.github.io/open-pi/run.html">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Does a robot act better if it first predicts what will change? · open-π1</title>
-<meta name="description" content="We are training a small, open robot model to find out. See how it works, live charts, and what does not work yet.">
+<meta name="description" content="A 1-to-1 test: our open robot model, trained again to also predict V-JEPA 2 features, against the original on the same 288 simulator tries.">
 <meta property="og:title" content="Does a robot act better if it first predicts what will change?">
-<meta property="og:description" content="We are training a small, open robot model to find out. See how it works, live charts, and what does not work yet.">
+<meta property="og:description" content="A 1-to-1 test: our open robot model, trained again to also predict V-JEPA 2 features, against the original on the same 288 simulator tries.">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=3">
 <meta property="og:url" content="https://taruntomar122.github.io/open-pi/jepa.html">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css">
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/css/pi-look.css?v=10">
+<link rel="stylesheet" href="assets/css/run.css?v=11">
 </head>
-<body>
-<p>This page is now part of the <a href="run.html">live run page</a>.</p>
+<body class="runpage live jepapage">
+<div class="page">
+<aside class="side">
+  <nav class="toc" aria-label="On this page"><ul>
+    <li><a href="#result">The result</a></li>
+    <li><a href="#ablation">The test</a></li>
+    <li class="s"><a href="#ab-curve">Over training</a></li>
+    <li class="s"><a href="#ab-tasks">Task by task</a></li>
+    <li class="s"><a href="#ab-uses">Is it used?</a></li>
+    <li class="s"><a href="#ab-arch">What we changed</a></li>
+    <li class="s"><a href="#ab-take">What we got out of it</a></li>
+    <li class="s"><a href="#ab-gaps">Full numbers</a></li>
+    <li><a href="run.html">Live run page</a></li>
+  </ul></nav>
+</aside>
+
+<main>
+<div class="wrap">
+  <nav class="top">
+    <a class="name" href="index.html">open-<span class="pi">π1</span></a>
+    <span class="links"><a href="index.html">about</a><a href="run.html">live run</a><a href="dataset.html">dataset</a></span>
+  </nav>
+
+  <header>
+    <h1 class="title">Does a robot act better if it first predicts what will change?</h1>
+    <p class="lede">We trained our open robot model again with one change: it also predicts what Meta's video model V&#8209;JEPA&nbsp;2 will see next. Then we tested both versions on the same tries.</p>
+  </header>
+
+  <!-- Every number here comes from jepa-ablation.json, filled in by ablation.js. -->
+  <section id="result" class="part">
+    <article class="runcard herocard">
+      <p id="a-tag" class="nowtag">Controlled test</p>
+      <div id="a-score" class="score"></div>
+      <div class="foot"><span id="a-step">The scores are in jepa-ablation.json.</span><div class="dbar sm"><i id="a-bar"></i></div></div>
+      <p class="fine">No pictures are generated. The model predicts V&#8209;JEPA&nbsp;2 features in the same pass as its actions.</p>
+    </article>
+  </section>
+
+  <section id="ablation" class="part">
+    <h2>The test</h2>
+    <p>We trained <a href="run.html#pilot">our old model</a> (v1) again with one change: it also predicts what V&#8209;JEPA&nbsp;2, Meta's video model, will see next, and its actions can read that prediction. The data, the recipe and the test stay the same. Both models face the same 288 simulator tries on a WidowX arm, 72 for each of 4 tasks.</p>
+    <p id="ab-none" class="fine">This part needs JavaScript. All the scores are also in <a href="jepa-ablation.json">jepa-ablation.json</a>, as plain text.</p>
+    <div id="ab-body" hidden>
+      <h3 class="subh" id="ab-curve">Tasks finished in the simulator</h3>
+      <div class="chartbox">
+        <div class="plot" id="ab-plot"></div>
+        <p class="bandnote">Shaded bands show the uncertainty from <span id="ab-tries"></span> tries. Small gaps can still be luck. Scores use averaged (EMA) weights.</p>
+      </div>
+
+      <div class="twoup">
+        <div id="ab-tasks">
+          <h3 class="subh">Task by task</h3>
+          <p class="sub2" id="ab-task-read"></p>
+          <div class="chartbox">
+            <div class="key" id="ab-task-key"></div>
+            <div class="plot" id="ab-task-plot"></div>
+          </div>
+        </div>
+        <div id="ab-uses">
+          <h3 class="subh">Does it use the prediction?</h3>
+          <p class="sub2" id="ab-uses-text"></p>
+          <div class="usetiles" id="ab-tiles"></div>
+        </div>
+      </div>
+
+      <h3 class="subh" id="ab-arch">What we changed</h3>
+      <div class="arch" role="img" aria-label="Model diagram. Camera pictures go through SigLIP 2 into Qwen3-1.7B together with the instruction. The action expert holds 8 noisy actions and 64 future rows. The rows predict the change V-JEPA 2 sees 0.8 and 1.6 seconds ahead, and the actions read the rows. A frozen V-JEPA 2 makes the training targets only.">
+        <div class="box"><b>SigLIP&nbsp;2</b><span>camera pictures</span></div>
+        <div class="arrow" aria-hidden="true">&rarr;</div>
+        <div class="box"><b>Qwen3-1.7B</b><span>a text-only language model, plus the instruction</span></div>
+        <div class="arrow" aria-hidden="true">&rarr;</div>
+        <div class="box new"><b>64 future rows</b><span>new: predict the change V&#8209;JEPA&nbsp;2 sees 0.8 and 1.6&nbsp;s ahead</span></div>
+        <div class="arrow" aria-hidden="true">&rarr;</div>
+        <div class="box"><b>Action expert</b><span>flow matching, about 0.64B; its 8 moves read the rows</span></div>
+      </div>
+      <p class="fine">The rows are predicted in the same pass as the actions. No pictures are decoded, and V&#8209;JEPA&nbsp;2 itself only makes the training targets, so the robot never runs it. Serving adds only the 64 rows to the action expert. Everything else matches v1.</p>
+
+      <div class="takeaways" id="ab-take">
+        <h3 class="subh">What we got out of it</h3>
+        <ol class="takes">
+          <li><b>Predicting V&#8209;JEPA&nbsp;2 features helps; predicting video did not.</b> With averaged weights the new model scored higher than v1 at all four checkpoints, and it finishes at 42.4% against 37.2%. <span id="take-luck">The 10k gap clearly beats luck. The later gaps are smaller, and the drawer below checks each one.</span> When the pilot learned to predict video instead, it made no difference we could tell from luck.</li>
+          <li><b>Our next 4B run switches to V&#8209;JEPA&nbsp;2.</b> The 4B model, trained on many robots and on human video, will predict V&#8209;JEPA&nbsp;2 features instead of video.</li>
+          <li><b>Three upgrades for it are written.</b> Our audit found that about half of today's target is V&#8209;JEPA&nbsp;2 reacting to pixel noise. (1) Taking the target from its layer 12 cuts that from 52% to 29% and halves the encoder's work. (2) A joint [now, future] target. (3) 64 future queries inside Qwen3, used only in training, so Qwen3 and SigLIP&nbsp;2 learn from the prediction too. So far these are tested on small models only.</li>
+          <li><b>It is all open.</b> The <a href="https://github.com/TarunTomar122/open-pi">code</a> is public, and every score on this page is in <a href="jepa-ablation.json">jepa-ablation.json</a>.</li>
+        </ol>
+      </div>
+
+      <details class="tech" id="ab-gaps">
+        <summary>Raw weights and full numbers</summary>
+        <p>EMA weights are a running average over training. Raw weights are the model exactly as it was at that step. The page shows EMA everywhere above.</p>
+        <h4>Every score</h4>
+        <div class="chartbox"><div class="nums"><table id="ab-points"></table></div></div>
+        <h4>Tries won per task, out of <span id="ab-each"></span></h4>
+        <div class="chartbox"><div class="nums"><table id="ab-task-table" class="bytask"></table></div></div>
+        <h4>The gap, try by try</h4>
+        <p>The V&#8209;JEPA&nbsp;2 score minus the v1 score. Both models face the same tries, so we pair them up. We call a gap real only when its paired 95% range leaves out zero.</p>
+        <div class="chartbox"><div class="nums"><table id="ab-gap-table"></table></div></div>
+        <p class="fine">When a range is not worked out yet, we say so, and a gap under <span id="ab-level"></span> points counts as too close to call.</p>
+        <h4>Hiding or swapping the prediction</h4>
+        <ul class="dots" id="ab-uses-list"></ul>
+        <h4>What to keep in mind</h4>
+        <ul class="dots">
+          <li><b>One training run each.</b> A second run with another random seed could land higher or lower. The ranges do not include that luck.</li>
+          <li><b>Same test for both.</b> Both models get the same tries, with the same seeds and layouts, scored on one GPU in bf16.</li>
+          <li><b>Same training.</b> Both use Bridge data only (WidowX arm), 64 image tokens, batch 256 and 27,172 steps.</li>
+          <li><b>Paired tries.</b> 288 tries: 4 tasks, 24 layouts and 3 noise seeds, the same for both models.</li>
+          <li><b>No pictures are generated.</b> The V&#8209;JEPA&nbsp;2 rows are predicted inside the model. At test time nothing extra is decoded.</li>
+        </ul>
+        <p>Our second V&#8209;JEPA&nbsp;2 run, on two real robot arms, is still training. <a href="run.html#now">Follow it on the live run page</a>.</p>
+      </details>
+    </div>
+  </section>
+
+  <footer><a href="run.html">See the live run page &rarr;</a> &nbsp; <a href="https://github.com/TarunTomar122/open-pi">Code on GitHub &rarr;</a></footer>
+</div>
+</main>
+</div>
+<script>
+  (function () {      // mark the label of the part on screen, as on run.html
+    var links = [].slice.call(document.querySelectorAll('nav.toc a[href^="#"]'));
+    function on() {
+      var cur = links[0], end = innerHeight + scrollY >= document.documentElement.scrollHeight - 4;
+      links.forEach(function (a) { var t = document.querySelector(a.getAttribute("href")); if (t && t.offsetParent && t.getBoundingClientRect().top <= 60) cur = a; });
+      if (end) cur = links[links.length - 1];
+      links.forEach(function (a) { a.classList.toggle("on", a === cur); });
+    }
+    addEventListener("scroll", on, { passive: true }); new ResizeObserver(on).observe(document.body); on();
+  })();
+</script>
+<script src="assets/js/ablation.js?v=3"></script>
 </body>
 </html>

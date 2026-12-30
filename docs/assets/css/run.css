@@ -216,3 +216,29 @@
   .miles li, .nexts li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 @media (prefers-reduced-motion: reduce) { .live .status-line.on b::before, .nowtag.on::before { animation: none; } }
+
+/* #ablation: takeaways and the small model sketch */
+.takeaways { margin-top: 26px; }
+.takes { margin: 10px 0 0; padding-left: 1.3em; display: grid; gap: 12px; max-width: 780px; font-size: 17px; line-height: 1.5; }
+.takes li::marker { font-weight: 600; color: #5f5a52; }
+.takes b { font-weight: 600; }
+.arch { display: flex; align-items: stretch; gap: 8px; margin-top: 12px; }
+.arch .box { flex: 1 1 0; background: #fff; border-radius: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 6px 18px rgba(0,0,0,.04); padding: 12px 14px; font-family: "Source Sans 3", sans-serif; font-size: 14.5px; line-height: 1.35; color: #3a3a3a; }
+.arch .box b { display: block; font-size: 16px; color: #1a1a1a; margin-bottom: 4px; }
+.arch .box.new { box-shadow: inset 0 0 0 2px #2468a2, 0 6px 18px rgba(0,0,0,.04); }
+.arch .box.new b { color: #2468a2; }
+.arch .arrow { align-self: center; color: #8a8478; font-size: 20px; }
+@media (max-width: 760px) {
+  .arch { flex-direction: column; }
+  .arch .arrow { transform: rotate(90deg); line-height: 1; }
+}
+.runcard .foot .more { margin: 10px 0 0; font-size: 15.5px; font-weight: 600; color: #2468a2; max-width: none; }
+.herocard { margin-top: 8px; max-width: 620px; }
+.herocard .score .big b { font-size: 72px; }
+.jepapage #result { padding-top: 28px; }
+.herocard { position: relative; display: flex; flex-direction: column; background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); padding: 22px 26px 22px; font-size: 17px; line-height: 1.45; }
+@media (max-width: 560px) {
+  .herocard { padding: 18px 18px 20px; }
+  .herocard .score .big b { font-size: 46px; }
+  .herocard .score .nums { gap: 10px; }
+}

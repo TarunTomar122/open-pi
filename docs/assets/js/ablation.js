@@ -65,13 +65,16 @@
   // ---------- card A ----------
   function card(d) {
     var st = stateOf(d.jepa_step_now, d.total_steps, d.updated_utc), box = $("a-score"), p = emaPairs(d).pop();
-    tag($("a-tag"), st); tag($("ab-tag"), st);
-    $("a-step").textContent = "Step " + num(d.jepa_step_now) + " of " + num(d.total_steps);
+    tag($("a-tag"), st); if ($("ab-tag")) tag($("ab-tag"), st);
+    $("a-step").textContent = (st === "done" ? "Done: step " : "Step ") + num(d.jepa_step_now) + " of " + num(d.total_steps);
     $("a-bar").style.width = (100 * d.jepa_step_now / d.total_steps).toFixed(1) + "%";
     box.textContent = "";
     if (!p) return add(box, el("p", "line", "No step is scored for both models yet."));
     function big(m) { var e = add(el("div", "big"), el("b", null, pct(p[m].v)), el("span", null, MODELS[m].name)); e.lastChild.style.setProperty("--c", MODELS[m].c); return e; }
-    add(box, el("p", "what", "Simulator tasks finished at " + kstep(p.step)), add(el("div", "nums"), big("jepa"), el("div", "vs", "vs"), big("v1")));
+    add(box, el("p", "what", "Simulator tasks finished at " + kstep(p.step) + ", EMA weights"), add(el("div", "nums"), big("jepa"), el("div", "vs", "vs"), big("v1")));
+    // the plain gap, and at how many scored checkpoints V-JEPA 2 was higher (no verdict words here: those live in the drawer)
+    var all = emaPairs(d), up = all.filter(function (q) { return q.diff > 0; }).length;
+    add(box, el("p", "line", signed(p.diff) + " points. Higher at " + (up === all.length ? "all " + up : up + " of " + all.length) + " checkpoints (" + all.map(function (q) { return kstep(q.step); }).join(", ") + ")."));
   }
 
   // ---------- charts ----------
@@ -259,19 +262,22 @@
     ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (e) { addEventListener(e, stop, { passive: true, once: true }); });
   }
   // A link to the drawer also opens it.
-  function openDrawer() { if (location.hash === "#ab-gaps") $("ab-gaps").open = true; }
+  // run.html has only card A; jepa.html has card A and the full test.
+  var full = !!$("ab-body"), tocGaps = document.querySelector('nav.toc a[href="#ab-gaps"]');
+  function openDrawer() { if (full && location.hash === "#ab-gaps") $("ab-gaps").open = true; }
   addEventListener("hashchange", openDrawer); openDrawer();
-  document.querySelector('nav.toc a[href="#ab-gaps"]').addEventListener("click", function () { $("ab-gaps").open = true; });
+  if (tocGaps) tocGaps.addEventListener("click", function () { $("ab-gaps").open = true; });
   get("jepa-ablation.json").then(function (d) {
     prepare(d); card(d);
+    if (!full) return;
     $("ab-body").hidden = false; $("ab-none").hidden = true;
     text(d); uses(d); pointTable($("ab-points"), d); taskTable($("ab-task-table"), d); gapTable($("ab-gap-table"), d);
     resized = function () { curve($("ab-plot"), d); bars($("ab-task-plot"), d); };
     resized();
   }).catch(function (e) {
     console.error(e);
-    $("ab-body").hidden = true; $("ab-none").hidden = false;
-    $("ab-tag").textContent = $("a-tag").textContent = "Controlled test";
+    if (full) { $("ab-body").hidden = true; $("ab-none").hidden = false; $("ab-tag").textContent = "Controlled test"; }
+    $("a-tag").textContent = "Controlled test";
     $("a-step").textContent = "The numbers did not load. Please reload the page.";
   });
   var w = innerWidth, timer;
