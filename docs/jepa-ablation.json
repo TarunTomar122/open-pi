@@ -1,0 +1,27 @@
+{
+  "about": "Same-data, same-recipe comparison on 288 WidowX simulator tries (4 tasks x 72: 3 noise seeds x 24 layouts), scored on one GPU in bf16. v1 = our old model; jepa = v1 plus a V-JEPA 2 future head the actions read. One training run each. Counts are successes out of 72 per task and 288 overall. A missing entry means not scored yet.",
+  "updated_utc": "2026-12-30T15:00:00Z",
+  "total_steps": 27172,
+  "jepa_step_now": 15200,
+  "tries": 288,
+  "tasks": ["carrot", "eggplant", "spoon", "stack"],
+  "task_names": {"carrot": "Carrot on plate", "eggplant": "Eggplant in basket", "spoon": "Spoon on towel", "stack": "Stack the cubes"},
+  "points": [
+    {"step": 10000, "model": "v1",   "weights": "ema", "all": 65,  "tasks": {"carrot": 22, "eggplant": 4,  "spoon": 26, "stack": 13}},
+    {"step": 10000, "model": "v1",   "weights": "raw", "all": 57,  "tasks": {"carrot": 17, "eggplant": 4,  "spoon": 22, "stack": 14}},
+    {"step": 10000, "model": "jepa", "weights": "ema", "all": 95,  "tasks": {"carrot": 27, "eggplant": 15, "spoon": 33, "stack": 20}},
+    {"step": 10000, "model": "jepa", "weights": "raw", "all": 90,  "tasks": {"carrot": 26, "eggplant": 17, "spoon": 29, "stack": 18}},
+    {"step": 15000, "model": "v1",   "weights": "ema", "all": 91,  "tasks": {"carrot": 27, "eggplant": 10, "spoon": 33, "stack": 21}},
+    {"step": 15000, "model": "v1",   "weights": "raw", "all": 78,  "tasks": {"carrot": 29, "eggplant": 2,  "spoon": 33, "stack": 14}},
+    {"step": 15000, "model": "jepa", "weights": "raw", "all": 77,  "tasks": {"carrot": 29, "eggplant": 1,  "spoon": 33, "stack": 14}},
+    {"step": 27172, "model": "v1",   "weights": "ema", "all": 107, "tasks": null},
+    {"step": 27172, "model": "v1",   "weights": "raw", "all": 116, "tasks": {"carrot": 40, "eggplant": 13, "spoon": 31, "stack": 32}}
+  ],
+  "paired_diff": [
+    {"step": 10000, "weights": "ema", "diff_pts": 10.4, "lo": 4.9, "hi": 16.0},
+    {"step": 10000, "weights": "raw", "diff_pts": 11.5, "lo": 5.6, "hi": 17.7}
+  ],
+  "uses_prediction": [
+    {"step": 10000, "hide_pts": 6.3, "swap_pts": 3.5, "note": "Validation action error rises 6.3% when the predicted rows are hidden and 3.5% when they are swapped with another sample's."}
+  ]
+}

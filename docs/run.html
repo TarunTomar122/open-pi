@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1 · Live Run</title>
-<meta name="description" content="See the small, open robot model we are training now, our best result so far, and what comes next.">
+<meta name="description" content="See the two small, open robot models we are training now, our best result so far, and what comes next.">
 <meta property="og:title" content="Does a robot act better if it first predicts what will change?">
-<meta property="og:description" content="We are training a small, open robot model to find out. See how it works, live charts, and what comes next.">
+<meta property="og:description" content="We are training two small, open robot models to find out. See how it works, live charts, and what comes next.">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=3">
 <meta property="og:url" content="https://taruntomar122.github.io/open-pi/run.html">
 <meta property="og:type" content="website">
@@ -17,7 +17,7 @@
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=8">
+<link rel="stylesheet" href="assets/css/run.css?v=9">
 <style>
   .chartbox table.tests td { vertical-align: top; line-height: 1.45; }
   .chartbox table.tests td:first-child { width: 36%; padding-right: 18px; }
@@ -27,15 +27,19 @@
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul>
-    <li><a href="#now">Training now</a></li>
+    <li><a href="#runs">Two live runs</a></li>
+    <li><a href="#ablation">1-to-1 test</a></li>
+    <li class="s"><a href="#ab-tasks">Task by task</a></li>
+    <li class="s"><a href="#ab-gaps">How big is the gap?</a></li>
+    <li><a href="#now">Real-arm run</a></li>
     <li class="s"><a href="#where">Where it is</a></li>
     <li class="s"><a href="#charts">Is it learning?</a></li>
+    <li class="s"><a href="#tests">Checkpoint tests</a></li>
     <li class="s"><a href="#inside">Inside the model</a></li>
     <li class="s"><a href="#tech">Technical details</a></li>
     <li><a href="#pilot">The pilot</a></li>
     <li class="s"><a href="#progress">How it improved</a></li>
     <li class="s"><a href="#lessons">What it taught us</a></li>
-    <li><a href="#tests">Checkpoint tests</a></li>
     <li><a href="#next">What's next</a></li>
   </ul></nav>
 </aside>
@@ -49,13 +53,84 @@
 
   <header>
     <h1 class="title">open-<span class="pi">π1</span> · Live Run</h1>
-    <p class="lede">We build small, open robot models. This page shows the one we are training now, and the best one we have finished.</p>
+    <p class="lede">We build small, open robot models. This page shows the two we are training now, and the best one we have finished.</p>
   </header>
+
+  <!-- Card A and #ablation: jepa-ablation.json. Card B: jepa-metrics.json. Both filled in by ablation.js. -->
+  <section id="runs" class="part">
+    <h2 id="runs-h">Two live V&#8209;JEPA&nbsp;2 runs</h2>
+    <p>V&#8209;JEPA&nbsp;2 is a video model from Meta. Both runs teach our robot model to predict what V&#8209;JEPA&nbsp;2 will see next, and to use that when it plans its moves.</p>
+    <div class="runcards">
+      <article class="runcard">
+        <p id="a-tag" class="nowtag">Controlled test</p>
+        <h3><a href="#ablation">Controlled 1-to-1 test</a></h3>
+        <p>Does adding V&#8209;JEPA&nbsp;2 beat our old model on the same data and recipe?</p>
+        <div id="a-score" class="score"></div>
+        <p class="spec">Bridge data only (WidowX arm) · 64 image tokens · batch 256</p>
+        <div class="foot"><span id="a-step">The scores are in jepa-ablation.json.</span><div class="dbar sm"><i id="a-bar"></i></div></div>
+      </article>
+      <article class="runcard">
+        <p id="b-tag" class="nowtag">Real-arm run</p>
+        <h3><a href="#now">Two-robot real-arm run</a></h3>
+        <p>Training for friends' real SO&#8209;100 arms.</p>
+        <p class="more">It learns from two robots and gets a sharper view, so it is not a fair match for our old model. The 1-to-1 test is.</p>
+        <p class="spec">SO&#8209;100 and Bridge data · 256 image tokens · wrist camera</p>
+        <div class="foot"><span id="b-step">The numbers are in jepa-metrics.json.</span><div class="dbar sm"><i id="b-bar"></i></div></div>
+      </article>
+    </div>
+  </section>
+
+  <section id="ablation" class="part">
+    <p id="ab-tag" class="nowtag">Controlled test</p>
+    <h2>Controlled 1-to-1 test</h2>
+    <p>We train our old model, <a href="#pilot">the pilot</a> (v1), again with one change: it also predicts what V&#8209;JEPA&nbsp;2 will see next, and its actions can read that prediction. The data, the recipe and the number of steps stay the same. Then we test both in the same simulator.</p>
+    <p id="ab-none" class="fine">This part needs JavaScript. All the scores are also in <a href="jepa-ablation.json">jepa-ablation.json</a>, as plain text.</p>
+    <div id="ab-body" hidden>
+      <div class="chartbox">
+        <div class="where"><b id="ab-step"></b><span id="ab-when"></span></div>
+        <div class="dbar"><i id="ab-bar"></i></div>
+      </div>
+      <h3 class="subh">Tasks finished, by training step</h3>
+      <p class="sub2">Higher is better. EMA weights are a running average over training. Raw weights are the model exactly as it was at that step.</p>
+      <div class="chartbox">
+        <div class="key lines" id="ab-key"></div>
+        <div class="plot" id="ab-plot"></div>
+        <details><summary>See every point as a table</summary><div class="nums"><table id="ab-points"></table></div></details>
+      </div>
+      <p class="fine">Thin bars are 95% Wilson intervals for each score. Points at the same step sit side by side so they do not cover each other. We call a gap under <span id="ab-level"></span> points level.</p>
+
+      <div id="ab-tasks">
+        <h3 class="subh">Task by task</h3>
+        <p class="sub2">Tries won out of <span id="ab-each"></span>, at each step where both models have a score.</p>
+        <div class="chartbox"><div class="nums"><table id="ab-task-table" class="bytask"></table></div></div>
+      </div>
+
+      <div id="ab-gaps">
+        <h3 class="subh">How big is the gap?</h3>
+        <p class="sub2">The V&#8209;JEPA&nbsp;2 score minus the v1 score. Both models face the same tries, so we compare them try by try.</p>
+        <ol class="miles" id="ab-gap-list"></ol>
+      </div>
+
+      <div id="ab-uses">
+        <h3 class="subh">Does it use the prediction?</h3>
+        <p id="ab-uses-text"></p>
+      </div>
+
+      <h3 class="subh">What to keep in mind</h3>
+      <ul class="dots">
+        <li><b>One training run each.</b> A second run with another random seed could land higher or lower. The intervals do not include that luck.</li>
+        <li><b>Same test for both.</b> Both models get the same tries, with the same seeds and layouts, scored on one GPU in bf16.</li>
+        <li><b>No pictures are generated.</b> The V&#8209;JEPA&nbsp;2 rows are predicted inside the model. At test time nothing extra is decoded.</li>
+      </ul>
+    </div>
+  </section>
 
   <!-- The run that trains now. Its numbers come from jepa-metrics.json, filled in by jepa.js. -->
   <section id="now" class="part">
     <p id="live" class="nowtag">Our newest run</p>
-    <h2>Does a robot act better if it first predicts what will change?</h2>
+    <h2>Two-robot real-arm run</h2>
+    <p>This run trains on SO&#8209;100 and Bridge demos, with 256 image tokens and a wrist camera, so that our friends can try it on their real SO&#8209;100 arms.</p>
+    <h3 class="subh">Does a robot act better if it first predicts what will change?</h3>
     <p>One version of our first model, the pilot, also learned to predict what comes next, but it could not use the prediction when it planned its moves. The new model can. We want to know if that makes the robot better at its tasks.</p>
     <ol class="three">
       <li><img src="assets/jepa/step-see.webp?v=1" width="640" height="640" alt="A robot arm over a table with a stuffed dog, a pot and a lid"><b>1. It looks</b><span>The model gets a camera picture and an instruction: “put the stuffed dog inside the pot”.</span></li>
@@ -89,8 +164,24 @@
     </div>
   </section>
 
-  <section id="inside" class="part">
-    <h2>Inside the model</h2>
+  <section id="tests" class="part subpart">
+    <h3 class="subh">Checkpoint tests (steps 10k and 26k)</h3>
+    <p>We test copies of this model as it trains. The second copy, saved at step 25,908 of 112,000, is clearly better than the first on arms it trains on. On arms it has never seen it is not better yet.</p>
+    <div class="chartbox"><div class="nums"><table class="tests">
+      <thead><tr><th scope="col">Test</th><th scope="col">Step 10,055</th><th scope="col">Step 25,908</th></tr></thead>
+      <tbody>
+        <tr><td>Tasks in the WidowX simulator, 288 tries</td><td>14 (4.9%)</td><td><b>56 (19.4%).</b> The pilot finishes 115 (39.9%) on the same setup.</td></tr>
+        <tr><td>Tasks in the SO&#8209;101 simulator, 120 tries</td><td>0</td><td><b>0.</b> It grasps nothing yet. A scripted arm finishes 30 of 30, so the test itself works.</td></tr>
+        <tr><td>How well its moves match held-out demos from SO&#8209;100 sets it trains on (1 is a perfect match)</td><td>0.65</td><td><b>0.80</b></td></tr>
+        <tr><td>The same match on 30 SO&#8209;100 sets from owners it has never seen</td><td>0.51</td><td><b>0.49, no gain.</b> On these arms its error is about the same as holding still.</td></tr>
+        <tr><td>Gripper on new arms that open wider than most</td><td>capped at about 44 of 100</td><td><b>Fixed by a setting:</b> giving the arm's real range cuts the gripper error from 23.7 to 12.9.</td></tr>
+      </tbody>
+    </table></div></div>
+    <p style="margin-top:22px">About three quarters of the training is still to come. We will test the arms it has never seen again at about steps 50,000 and 80,000. If they are still flat, each friend will record a few demos on their own arm for a short extra training round before we try it there.</p>
+  </section>
+
+  <section id="inside" class="part subpart">
+    <h3 class="subh">Inside the model</h3>
     <p>In training, V-JEPA 2, a video model from Meta, looks at what really happened next, so we can check the prediction. The diagram shows the model in full, for readers who know transformers. It follows one real moment from a robot demo, with its real words, arm position and moves. Dashed parts are used only in training.</p>
     <figure class="diagram inside">
       <a href="assets/jepa/technical.png?v=2" aria-label="Open the detailed diagram at full size"><img src="assets/jepa/technical-1600.webp?v=2" srcset="assets/jepa/technical-1600.webp?v=2 1600w, assets/jepa/technical-3200.webp?v=2 3200w" sizes="(max-width: 928px) 880px, 880px" width="1600" height="2510" alt="Detailed diagram in six parts. 1: two past camera frames, the current frame, the instruction and the arm state become one row of tokens. 2: each of Qwen's 28 layers passes its keys and values, behind a stop-gradient, to the same layer of the action expert, which holds 8 noisy actions and 64 learned queries. Each query starts from its own cell of the current picture, taken from Qwen's first layer. The queries predict the future change after layer 21; the actions come out after layer 28. 3: the actions read the queries, but the queries never read the actions. 4: the 8 moves of the demo. 5: a frozen V-JEPA 2 turns the real later frames into the true change, which the loss compares with the prediction. 6: which part of the model each loss trains."></a>
@@ -121,7 +212,7 @@
         <thead><tr><th scope="col">How the robot moves</th><th scope="col" class="n">No video</th><th scope="col" class="n">With video</th></tr></thead>
         <tbody><tr><td>Follows its newest plan</td><td class="n">34%</td><td class="n">31%</td></tr><tr><td>Blends its last few plans</td><td class="n">32%</td><td class="n">38%</td></tr></tbody>
       </table></div></div>
-      <p style="margin-top:18px">We think the prediction did not help because the part that plans the moves could not read it. This is our guess, not something we have proven, and the new run tests it.</p>
+      <p style="margin-top:18px">We think the prediction did not help because the part that plans the moves could not read it. This is our guess, not something we have proven. The <a href="#ablation">1-to-1 test</a> checks it.</p>
     </details>
   </section>
 
@@ -163,26 +254,10 @@
     </ol>
   </section>
 
-  <section id="tests" class="part">
-    <h2>Checkpoint tests (steps 10k and 26k)</h2>
-    <p>We test copies of the model we are training now as it goes. The second copy, saved at step 25,908 of 112,000, is clearly better than the first on arms it trains on. On arms it has never seen it is not better yet.</p>
-    <div class="chartbox"><div class="nums"><table class="tests">
-      <thead><tr><th scope="col">Test</th><th scope="col">Step 10,055</th><th scope="col">Step 25,908</th></tr></thead>
-      <tbody>
-        <tr><td>Tasks in the WidowX simulator, 288 tries</td><td>14 (4.9%)</td><td><b>56 (19.4%).</b> The pilot finishes 115 (39.9%) on the same setup.</td></tr>
-        <tr><td>Tasks in the SO&#8209;101 simulator, 120 tries</td><td>0</td><td><b>0.</b> It grasps nothing yet. A scripted arm finishes 30 of 30, so the test itself works.</td></tr>
-        <tr><td>How well its moves match held-out demos from SO&#8209;100 sets it trains on (1 is a perfect match)</td><td>0.65</td><td><b>0.80</b></td></tr>
-        <tr><td>The same match on 30 SO&#8209;100 sets from owners it has never seen</td><td>0.51</td><td><b>0.49, no gain.</b> On these arms its error is about the same as holding still.</td></tr>
-        <tr><td>Gripper on new arms that open wider than most</td><td>capped at about 44 of 100</td><td><b>Fixed by a setting:</b> giving the arm's real range cuts the gripper error from 23.7 to 12.9.</td></tr>
-      </tbody>
-    </table></div></div>
-    <p style="margin-top:22px">About three quarters of the training is still to come. We will test the arms it has never seen again at about steps 50,000 and 80,000. If they are still flat, each friend will record a few demos on their own arm for a short extra training round before we try it there.</p>
-  </section>
-
   <section id="next" class="part">
     <h2>What's next</h2>
     <ol class="nexts">
-      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. Until then we train the smaller 1.7B model at the top of this page. It should end around 3 January, and then our friends will try it on their real SO-100 arms. <a href="index.html#main-small">See its steps.</a></p></div></li>
+      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. Until then we train the two smaller 1.7B models at the top of this page. The two-robot run should end around 3 January, and then our friends will try that model on their real SO-100 arms. <a href="index.html#main-small">See its steps.</a></p></div></li>
       <li><b class="when">Next</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
       <li><b class="when">Then</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>Short tests of the pilot on these low-cost arms did not yet beat simply holding the arm still, on demos from people it had not seen. v2 learns from about 220 hours of their community demos from the start. Then we will release a base model and a LeRobot kit for them on Hugging Face. A first version of the <a href="https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit">kit</a> is written, but it has not been tried on a real arm yet.</p></div></li>
     </ol>
@@ -205,6 +280,7 @@
     addEventListener("scroll", on, { passive: true }); new ResizeObserver(on).observe(document.body); on();
   })();
 </script>
+<script src="assets/js/ablation.js?v=1"></script>
 <script src="assets/js/jepa.js?v=7"></script>
 <script src="assets/js/run.js?v=13"></script>
 </body>

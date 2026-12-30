@@ -93,6 +93,49 @@
   .three span { font-size: 16px; }
 }
 
+/* the two run cards and the 1-to-1 test */
+.live h3.subh { font-family: var(--display); font-weight: 400; font-size: 27px; line-height: 1.25; margin: 48px 0 0; }
+.live h3.subh + p { margin-top: 8px; }
+.live section.subpart { padding-top: 8px; }
+.runcards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 28px; }
+.runcards .runcard { margin: 0; border: 0; position: relative; display: flex; flex-direction: column; background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); padding: 20px 24px 22px; font-size: 17px; line-height: 1.45; }
+.runcard h3 { font-family: var(--display); font-weight: 400; font-size: 27px; line-height: 1.2; margin: 0 0 8px; }
+.runcard h3 a { text-decoration: none; }
+.runcard h3 a::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+.runcard:hover h3 a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.runcard h3 a:focus-visible { outline: 0; }
+.runcard h3 a:focus-visible::after { outline: 2px solid #6f6846; outline-offset: 3px; }
+.runcard .more { color: #3a3a3a; margin-top: 10px; }
+.runcard .score p { margin-top: 14px; font-variant-numeric: tabular-nums; }
+.runcard .score b { display: block; font-weight: 600; font-size: 16px; }
+.runcard .score .latest b { font-family: var(--display); font-weight: 400; font-size: 32px; line-height: 1.15; }
+.runcard .score span { display: block; font-size: 16px; color: #3a3a3a; }
+.runcard .score .about, .runcard .spec { font-size: 15px; line-height: 1.4; color: #5f5a52; }
+.runcard .spec { margin-top: 14px; }
+.runcard .foot { margin-top: auto; padding-top: 16px; font-size: 15px; color: #3a3a3a; font-variant-numeric: tabular-nums; }
+.runcard .foot .dbar { margin-top: 6px; }
+.chartbox .key.lines span::before { content: none; }
+.chartbox .key.lines svg { display: inline-block; width: 34px; height: 12px; margin-right: 8px; vertical-align: -1px; }
+.chartbox svg text.lname { font-size: 14.5px; font-weight: 600; fill: #000; paint-order: stroke; stroke: #fff; stroke-width: 4px; }
+.chartbox table.bytask { table-layout: fixed; }
+.chartbox table.bytask thead tr:last-child th:first-child { width: 32%; }
+.chartbox table.bytask th.n, .chartbox table.bytask th.grp { text-align: right; }
+.chartbox table.bytask td.none { color: #5f5a52; }
+.chartbox table.bytask th.stephead { color: #000; font-size: 16px; padding-top: 18px; }
+.chartbox table.bytask .sum td { font-weight: 600; }
+.chartbox #ab-points { min-width: 540px; }
+#ab-gap-list li { grid-template-columns: 168px minmax(0, 1fr); font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .runcards { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .runcards .runcard { padding: 18px 18px 20px; }
+  .live h3.subh { font-size: 25px; margin-top: 40px; }
+  .live section.subpart { padding-top: 0; }
+  #ab-gap-list li { grid-template-columns: minmax(0, 1fr); }
+  .chartbox table.bytask { font-size: 15px; }
+  .chartbox table.bytask th, .chartbox table.bytask td { padding-right: 4px; }
+  .chartbox table.bytask thead tr:last-child th:first-child { width: 28%; }
+}
+
 /* the chart */
 .live .sub2 { font-size: 17px; color: #3a3a3a; margin-top: 8px; }
 .chartbox { background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); padding: 18px 22px 14px; margin-top: 22px; }
