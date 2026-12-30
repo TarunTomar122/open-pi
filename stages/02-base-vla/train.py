@@ -374,7 +374,8 @@ def groups_of(vla):
     """Optimiser groups. The word table is in none of them; the 4B's markers' own rows (a fresh start) are in "new"."""
     parts = vla.parts()
     new = (parts["projector"] + parts.get("markers", []) + parts.get("state", []) + parts.get("fast", []) + parts.get("expert", [])
-           + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []) + parts.get("jepa", []))
+           + parts.get("vit_head", []) + parts.get("video", []) + parts.get("value", []) + parts.get("quality", []) + parts.get("jepa", [])
+           + parts.get("jepa_lm", []))
     return dict(new=new, lm=parts["lm"], vision=parts["vision"]), parts["word_table"]
 
 
@@ -2227,7 +2228,10 @@ def practice_frames(a, norm, chunk_len, future, was_args):
 
 def check_resume_args(a, was_args):
     check_practice_args(a, was_args)
-    fixed, free = JF.check_resume(a, was_args)
+    try:
+        fixed, free = JF.check_resume(a, was_args)
+    except ValueError as e:
+        sys.exit(f"{e}, or use a new --run-id")
     if fixed:
         sys.exit(f"the checkpoint was made with {'; '.join(fixed)}; use a new --run-id")
     free += SA.check_resume(a, was_args)
@@ -2453,7 +2457,7 @@ def train(a, dist):
         vla.latent_encoder = venc      # validation's action passes need the clean latent too (v2.clean_ready)
     jenc = None
     if a.jepa_future:              # outside the model as well
-        jenc = JF.JepaEncoder(a.jepa_model, a.jepa_tokens, device, tiny=a.tiny)
+        jenc = JF.JepaEncoder(a.jepa_model, a.jepa_tokens, device, tiny=a.tiny, layer=a.jepa_target_layer, **(dict(chunk=160) if a.jepa_joint else {}))      # five clips of 32 samples at once
         vla.expert.checkpoint = not a.no_expert_checkpointing      # as with the video part
     step, ema_state, was_args = 0, None, None
     if resume and dist.on:
@@ -2462,6 +2466,10 @@ def train(a, dist):
         was_args = meta["args"]
         if JF.starts_again(a, was_args):
             sys.exit("--jepa-look 1 on a checkpoint without it is built for one GPU only; use a new --run-id")
+        if a.jepa_future:
+            ck, said = JF.fit_parts(ck, vla, opt, first["model"]["lm.hf.model.embed_tokens.weight"])
+            if said:
+                print(f"at step {meta['step']}, {said}", flush=True)
         MG.load_local(vla, {**{k: first["model"][k] for k in MG.table_keys(vla)}, **ck["model"]})
         MG.load_optimizer(opt, same_groups(ck["opt"], opt))
         gen.set_state(ck["gen"])
@@ -2488,6 +2496,10 @@ def train(a, dist):
             ck = JF.new_rows(ck, vla, opt)
             print(f"the rows that predict the future start again at step {ck['step']}, each from its own cell of the picture (--jepa-look 1); every other "
                   "weight, average and optimiser state goes on", flush=True)
+        if a.jepa_future:
+            ck, said = JF.fit_parts(ck, vla, opt)
+            if said:
+                print(f"at step {ck['step']}, {said}", flush=True)
         V.load_weights(vla, ck["model"])
         ema_state = ck.get("eval_ema")
         set_trainable(vla, groups, table, sched, ck["step"])
@@ -2509,6 +2521,10 @@ def train(a, dist):
         (out / "PRIVATE").write_text(S5.PRIVATE_NOTE)
     if a.jepa_future:              # the open share of the actions' route counts from here
         a.jepa_from = JF.first_step(a, was_args or {}, step)
+        if a.jepa_joint:           # and those of the parts that may come later
+            a.jepa_joint_from = JF.part_clock("jepa_joint", "jepa_joint_from", a, was_args or {}, step)
+        if a.jepa_lm_queries:
+            a.jepa_lm_from = JF.part_clock("jepa_lm_queries", "jepa_lm_from", a, was_args or {}, step)
     if (was_args is not None and a.freeze_backbone_at and sched.backbone(step) < 1
             and (was_args.get("freeze_backbone_at", 0), was_args.get("backbone_cool_steps", 0)) != (a.freeze_backbone_at, a.backbone_cool_steps)):
         print(f"WARNING the backbone's rates jump to {sched.backbone(step):.2f}x at this resume: its cool-down began at step "
@@ -2638,7 +2654,9 @@ def train(a, dist):
         if a.no_video_data:
             src, vsrc = (S5.NowOnly(s_, a.action_latent, a.video_augment) for s_ in (src, vsrc))
         if a.jepa_future:
-            src, vsrc = JF.as_frames(src), JF.as_frames(vsrc)
+            src, vsrc = (JF.as_frames(s_, JF.steps_of(a.jepa_steps)) for s_ in (src, vsrc))
+            if a.jepa_steps:
+                print(f"future, frames: the loader's are now {src.f.future} steps ahead, in validation {vsrc.f.future} (--jepa-steps)", flush=True)
         if a.vit_head_text:
             print(vit_text_report(src, vsrc, smoke=a.smoke) + f"; text dropout {a.vit_text_dropout:g} in training", flush=True)
         if hasattr(src, "quality_problems"):
@@ -3084,7 +3102,8 @@ def train(a, dist):
             for line in W.value_lines(res):
                 print(f"[val {at}] {line}", flush=True)
             if jenc is not None:
-                detail["jepa"] = JF.validate(vla, v2_source_loader, jenc, device, amp, share, steps=a.sample_steps, bidir=bool(a.jepa_bidir))
+                detail["jepa"] = JF.validate(vla, v2_source_loader, jenc, device, amp, share, steps=a.sample_steps, bidir=bool(a.jepa_bidir),
+                                             joint=JF.joint_share(a, at), clean=bool(a.jepa_clean_action), gradients=not dist.on)
                 if "jepa_fvu" in detail["jepa"]:
                     row["val"]["jepa"] = detail["jepa"]["jepa_fvu"]
                 for name, ps in [("all", {k: v for k, v in detail["jepa"].items() if k != "per_source"}), *detail["jepa"].get("per_source", {}).items()]:
@@ -3239,6 +3258,17 @@ def train(a, dist):
               f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_from + a.jepa_action_warm_steps}; "
               + (f"in {a.jepa_bidir:g} of the samples with actions the rows read the actions too (--jepa-bidir); " if a.jepa_bidir else "") + "no Wan encoder, "
               f"expert recomputed {'yes' if vla.expert.checkpoint else 'no'}", flush=True)
+        if a.jepa_joint:
+            print(f"future, joint target: a second head on these rows predicts now and each future frame encoded as one clip; {a.jepa_joint:g} of the weight, "
+                  f"in full from step {a.jepa_joint_from + a.jepa_action_warm_steps} (--jepa-joint)", flush=True)
+        if a.jepa_lm_queries:
+            print(f"future, LM: {vla.jepa_lm.tokens} rows behind the LM's sequence predict the same after its layer {vla.jepa_lm.layer} of {vla.lm.n_layers}, weight "
+                  f"{a.jepa_lm_queries:g}, in full from step {a.jepa_lm_from + a.jepa_lm_warmup}; {a.jepa_lm_hide_fast:g} of the samples hide their FAST tokens from them; no token "
+                  "and no expert reads them, and no server makes them (--jepa-lm-queries)", flush=True)
+        if a.jepa_clean_action:
+            print(f"future, clean actions: in {a.jepa_clean_action:g} of the samples with actions the rows read a clean copy of them and the actions read no row; "
+                  f"{a.jepa_blind_text:g} of those hide the instruction from the rows (--jepa-clean-action). After the warm-up {JF.OPEN:g} of the other samples' actions read "
+                  f"the rows, as without the flag, so {JF.OPEN * (1 - a.jepa_clean_action):.4g} of all samples with actions", flush=True)
 
     import step_profile as SP
     prof = SP.Off()
@@ -3294,7 +3324,8 @@ def train(a, dist):
                                       "n_reason_steps", "n_value_steps", "neg_n", "neg_gap", "instr_dropped", *VALUE_PARTS)})
         sums["n_plans"], plan = 0.0, plan_start(prompter)
     if jenc is not None:
-        sums.update({k: 0.0 for k in ("jepa", "n_jepa_steps", *JF.KEYS)})
+        jepa_keys = JF.keys(a)
+        sums.update({k: 0.0 for k in ("jepa", "n_jepa_steps", *jepa_keys)})
     v2acc, by_source = {}, {}
     n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
     cuts = [0, 0]                                    # CUTS since the last log line
@@ -3393,16 +3424,25 @@ def train(a, dist):
                     if a.sort_buckets:
                         rb = [v2t.ready(b) for b in rb]
                 if jenc is not None:
-                    n_jepa, jacc = dist.sum([JF.count(rb)])[0], dict.fromkeys(JF.KEYS, 0.0)
+                    joint, ask_lm = JF.joint_share(a, step), bool(a.jepa_lm_queries) and not frozen      # the LM stands still after --freeze-backbone-at
+                    n_jepa, *n_lm = dist.sum([JF.count(rb), *([JF.count(rb, JF.lm_ok)] if ask_lm else [])])
+                    jacc = dict.fromkeys(jepa_keys, 0.0)
+
+                def lm_future(b, o):
+                    """--jepa-lm-queries: what this micro-batch's rows behind the LM add to the loss. Their terms go into o, without a graph."""
+                    terms = JF.lm_terms(b, joint)
+                    o.update({k: v.detach() for k, v in terms.items()})
+                    return JF.lm_weight(a, step) * terms["jepa_lm_sum"] / max(n_lm[0], 1)
                 for k_b, b in enumerate(rb):
                     n_fast_dropped = int(b["fast_dropped"].sum())
-                    back = {}
+                    back, asked = {}, {}
                     if a.two_backward and not frozen:       # the LM's losses, as they stand in `loss` below, which then holds them without a gradient
 
                         def lm_back(o):
                             with prof.span("backward, rest"):
-                                (o["fast_sum"] / max(n_fast, 1) + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1)
-                                 + a.reason_weight * o["reason_sum"] / reason_denom).backward()
+                                first = (o["fast_sum"] / max(n_fast, 1) + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1)
+                                         + a.reason_weight * o["reason_sum"] / reason_denom)
+                                (first + lm_future(b, asked) if "jepa_lm" in b else first).backward()
                         back = dict(lm_back=lm_back)
                     if rb_gpu is not None:      # copied already; what the lines above added came later
                         b = {**{k: v for k, v in b.items() if k == "neg_ready"}, **rb_gpu[k_b]}
@@ -3415,9 +3455,13 @@ def train(a, dist):
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
-                        b = dict(JF.with_targets(b, jenc), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
+                        b = dict(JF.with_targets(b, jenc, joint=bool(a.jepa_joint)), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
                         if a.jepa_bidir:
                             b["jepa_bidir"] = JF.bidir_rows(b, step, a.jepa_bidir, a.seed)
+                        if a.jepa_clean_action:
+                            b.update(JF.clean_rows(b, step, a.jepa_clean_action, a.jepa_blind_text, a.seed))
+                        if ask_lm:
+                            b["jepa_lm"] = vla.jepa_lm.ask(b, vla.n_image, JF.hidden_fast(b, step, a.jepa_lm_hide_fast, a.seed), vla.expert.fast)
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
                     with amp:
@@ -3438,8 +3482,13 @@ def train(a, dist):
                         if "video_sum" in o:
                             vterm = o["video_sum"] + (a.self_flow_weight * o["selfflow_sum"] if "selfflow_sum" in o else 0)
                             loss = loss + a.video_weight * vterm / max(n_vid, 1)
-                        if "jepa_sum" in o:
+                        if "jepa_joint_sum" in o:
+                            loss = loss + a.jepa_weight * ((1 - joint) * o["jepa_sum"] + joint * o["jepa_joint_sum"]) / max(n_jepa, 1)
+                        elif "jepa_sum" in o:
                             loss = loss + a.jepa_weight * o["jepa_sum"] / max(n_jepa, 1)
+                        if "jepa_lm" in b and not back:
+                            loss = loss + lm_future(b, asked)
+                    o.update(asked)
                     with prof.span("backward, rest"):
                         loss.backward()
                     o.update({f"rows_{k}": v for k, v in b.get("rows", {}).items()})
@@ -3457,7 +3506,7 @@ def train(a, dist):
                         vbins[0] += o["video_bin_sum"]
                         vbins[1] += o["video_bin_n"]
                     if jenc is not None:
-                        jacc = {k: v + o[k] for k, v in jacc.items()}
+                        jacc = {k: v + (o[k] if k in o or not frozen else 0.0) for k, v in jacc.items()}      # frozen: no LM_KEYS
                     f_sum += o["fast_sum"]
                     fl_sum += o["flow_sum"]
                     v_sum += o["vit_sum"]
@@ -3474,7 +3523,7 @@ def train(a, dist):
                     v2acc.update(zip(v2k, got[7 + vbins.size:]))
                 losses_now.update(**({} if frozen else dict(fast=f_sum / max(n_fast, 1))), flow=fl_sum / max(n_flow, 1))
                 if jenc is not None:
-                    jacc = dict(zip(JF.KEYS, dist.sum([jacc[k] for k in JF.KEYS])))
+                    jacc = dict(zip(jepa_keys, dist.sum([jacc[k] for k in jepa_keys])))
                     for k, v in jacc.items():
                         sums[k] += v
                     if n_jepa:
@@ -3716,6 +3765,12 @@ def train(a, dist):
                     vbins[:] = 0
                 if jenc is not None:     # 1 is what a copy of the current frame scores
                     extra.update(JF.shares(sums), jepa_open=round(JF.open_share(step - 1 - a.jepa_from, a.jepa_action_warm_steps), 4))
+                    if a.jepa_clean_action:      # jepa_open is the share of the others; this one that of all samples with actions
+                        extra["jepa_open_all"] = round(JF.open_share(step - 1 - a.jepa_from, a.jepa_action_warm_steps) * (1 - a.jepa_clean_action), 4)
+                    if a.jepa_joint:
+                        extra["jepa_joint_share"] = round(JF.joint_share(a, step - 1), 5)
+                    if a.jepa_lm_queries:
+                        extra["jepa_lm_weight"] = 0.0 if frozen else round(JF.lm_weight(a, step - 1), 6)
                 if venc is not None:     # the encoder's share of the step (it runs before each forward pass)
                     extra.update(video_encode_s=round(venc.seconds / agg["n"], 4),
                                  video_encoded_frames=round(venc.frames / agg["n"], 1), video_fallbacks=venc.fallbacks)
@@ -3738,6 +3793,9 @@ def train(a, dist):
                       + (f" | future: {extra['jepa_fvu']:.4f} of the change unexplained (a copy: 1), {extra['jepa_fvu_moving']:.4f} where it moves; better than a copy on "
                          f"{extra['jepa_beat_copy']:.3f} of the frames; read by {extra['jepa_open']:.3f}" if "jepa_fvu" in extra else "")
                       + (f"; {extra['jepa_fvu_bidir']:.4f} unexplained where they read the action" if "jepa_fvu_bidir" in extra else "")
+                      + (f"; {extra['jepa_fvu_clean']:.4f} where they read the clean action" if "jepa_fvu_clean" in extra else "")
+                      + (f"; now and then as one clip: cosine {extra['jepa_joint_cos']:.4f} (now alone: {extra['jepa_joint_copy_cos']:.4f})" if "jepa_joint_cos" in extra else "")
+                      + (f"; from the LM: {extra['jepa_lm_fvu']:.4f} unexplained, weight {extra['jepa_lm_weight']:.4g}" if "jepa_lm_fvu" in extra else "")
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
                          if "video_encode_s" in extra else "")
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)

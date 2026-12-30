@@ -249,7 +249,7 @@ def test_off_is_before(go, kind):
     flags = ("--steps", "6", "--val-every", "3", "--text-ratio", "0.5", "--quality-start", "3", *KINDS[kind])
     was, now = go(f"off-old-{kind}", *flags, old=True), go(f"off-now-{kind}", *flags)
     assert log(was) == log(now) and same(was, now) and {"gen", "torch_rng", "model", "opt", "eval_ema", "v2"} <= now.ck.keys()
-    assert set(now.ck["args"]) - set(was.ck["args"]) == {"freeze_backbone_at", "backbone_cool_steps", "jepa_bidir"} and now.ck["args"]["freeze_backbone_at"] == 0
+    assert set(now.ck["args"]) - set(was.ck["args"]) == {"freeze_backbone_at", "backbone_cool_steps", "jepa_bidir"} | TJ.LATER and now.ck["args"]["freeze_backbone_at"] == 0
     go(f"off-half-{kind}", *flags, "--stop-at", "3", old=True)
     old, on = (go(f"off-on-{kind}-{x}", *flags, copy=f"off-half-{kind}", old=x) for x in (True, False))
     assert same(old, on) and gone_on(was, on)

@@ -589,8 +589,8 @@ def video_future(src) -> tuple:
 SAME = dict(lm=None, stage=None, tiny=False, video=False, no_video_context=False, action_adarms=False, history=0, history_tokens=None, value=0,
             value_width=None, value_mlp=None, quality=0, act_dim=V.ACT_DIM, expert_width=None, expert_mlp=None, state_clip=1.0, action_clip=1.0,
             action_scale="range", action_latent=0, wrist=0, vit_head_text=False, pad_mask=0, fast_scale=10.0, latent_stats="bridge",
-            jepa_future=0, jepa_tokens=None, jepa_model=None, jepa_look=0)
-ONLY_WITH = dict(jepa_tokens="jepa_future", jepa_model="jepa_future", jepa_look="jepa_future", history_tokens="history", value_width="value", value_mlp="value")
+            jepa_future=0, jepa_tokens=None, jepa_model=None, jepa_look=0, jepa_target_layer=0)
+ONLY_WITH = dict(jepa_tokens="jepa_future", jepa_model="jepa_future", jepa_look="jepa_future", jepa_target_layer="jepa_future", history_tokens="history", value_width="value", value_mlp="value")
 # train.py's settings that a round of a run-v2 checkpoint takes over by name (model_flags). The schedule is not among them.
 KEEP = ("history", "history_tokens", "history_dropout", "frame_dropout", "reasoning", "reason_weight", "corrupt_memory", "value", "value_width", "value_mlp",
         "value_step", "value_scale", "fail_penalty", "value_weight", "value_ema", "value_clip", "quality", "act_dim", "pad_mask", "expert_width", "expert_mlp", "state_clip",

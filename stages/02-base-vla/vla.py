@@ -38,7 +38,9 @@ Parts and how they connect:
                   never the other way round. See VideoParts below and docs/architecture.md, section 7.
   future rows     --jepa-future 1 (run v2, in the place of the video parts): learned rows in the action expert that predict what
                   changes in the next frames as V-JEPA 2 sees it, and that the action tokens read (jepa_future.py). With
-                  --jepa-bidir they read the action tokens too, on a share of the samples.
+                  --jepa-bidir they read the action tokens too, on a share of the samples; with --jepa-clean-action a clean copy of them.
+  LM queries      --jepa-lm-queries (training only): learned rows behind the LM's sequence that predict the same, so that this loss trains the
+                  LM and SigLIP 2. No token and no expert reads them (jepa_future.LmQueries).
 
 Knowledge insulation. The LM's keys and values are taken from inside its attention by forward
 hooks and detached before the action expert reads them, so the flow loss never reaches the LM,
@@ -301,9 +303,20 @@ class LanguageModel(nn.Module):
         lengths: the real tokens of each right-padded row, as numbers: the LM then computes those only
         (fast_lm.py) and gives them back in the padded layout, with zeros at the padding.
         reads (with lengths; read_places): the last output is needed at these tokens alone. The last layer then computes
-        nothing else after its attention, and the output holds zeros everywhere else; the keys and values are whole."""
+        nothing else after its attention, and the output holds zeros everywhere else; the keys and values are whole.
+        reads may have a third part (lm_reads): the rows of --jepa-lm-queries, which read the sequences in the same pass. What comes
+        back is the pass without them."""
+        ask = None
+        if reads is not None and len(reads) == 3:
+            *reads, ask = reads
+            reads = None if reads[0] is None else reads
+            if not self.flat:
+                raise RuntimeError("--jepa-lm-queries needs the packed LM (fast_lm.py), which this language model does not have")
+            lengths = attention_mask.sum(1).tolist() if lengths is None else lengths
         if lengths is not None and self.flat:
             f, L = FL.Flat(lengths, embeds.device), embeds.shape[1]
+            if ask is not None:
+                f.behind = ask.start(embeds, lengths)
             if reads is not None:
                 f.reads = reads[1]
             h, kv = self.hf.model(inputs_embeds=f.take(embeds), flat=f)
@@ -467,7 +480,11 @@ class ActionExpert(nn.Module):
         layers named in video["keep"]. video["stop_after"] ends the pass early (the self-flow
         teacher needs only its first layers).
         video["reads_actions"] [B] (--jepa-bidir; None: no sample): in these samples the n_clean rows also read version 1 of the
-        chunk, and versions 2 to K do not read the rows, or version 1 would reach them through the rows."""
+        chunk, and versions 2 to K do not read the rows, or version 1 would reach them through the rows.
+        video["reads_copy"] (--jepa-clean-action; with video["copy"], whose actions are the clean ones): dict(on [B], blind [B], pictures
+        [B, L]). In the samples of `on` the n_clean rows read the copy, and no version of the chunk reads the rows, or the clean actions
+        would reach the velocity through them. In those of `blind` the rows and the copy read the prefix's `pictures` alone. Nothing else
+        reads the copy, and the copy reads no row."""
         a = self.action_in(x_tau)
         B, A = act_pos.shape
         P = a.shape[1]                       # the policy's action rows: K times A
@@ -511,6 +528,13 @@ class ActionExpert(nn.Module):
             own = own.clone()
             own[:, :, V0:V0 + C, :A] |= two
             own[:, :, A:V0, V0:V0 + C] &= ~two
+        truth = (video or {}).get("reads_copy")
+        if truth is not None:
+            on = truth["on"].to(own.device, torch.bool)[:, None, None, None]
+            own = own.clone()
+            own[:, :, V0:V0 + C, P:V0] = on
+            own[:, :, :P, V0:V0 + C] &= ~on
+            own[:, :, P:V0, V0:V0 + C] = False
         if act_keys is not None:
             ak = act_keys.to(x.device, torch.bool)
             cols = torch.cat([ak] * (V0 // A) + [ak.new_ones(B, T - V0)], 1)
@@ -522,6 +546,9 @@ class ActionExpert(nn.Module):
             pre[:, :, V0:V0 + C] &= img[:, None, None]       # the clean frame never reads the task (C = 0: no row)
             if cp is not None:                                # blind samples: nor do the copy and the video
                 pre[:, :, P:] &= (img | ~cp["blind"][:, None])[:, None, None]
+        if truth is not None:
+            pre = pre.clone()
+            pre[:, :, P:] &= (truth["pictures"] | ~truth["blind"].to(rm.device, torch.bool)[:, None])[:, None, None]
         mask = torch.cat([pre, own], dim=-1)
         if self.fast:                        # the rows that read the same keys: actions (each draw), their copy, clean frame, the rest
             mask = FL.unmask(mask, [n for n in (*[A] * K, V0 - P, C, T - V0 - C) if n])
@@ -805,7 +832,7 @@ class VLA(nn.Module):
         self.skip_clean_latent = False
         self.video = None
         self.v2 = None
-        self.jepa = None
+        self.jepa = self.jepa_lm = None
         self.jepa_two_way = False   # sim_server.py --jepa-bidir-serve 1: the future rows read the actions where a batch does not say
         # v2 pads actions and state to a shared size; v1 keeps Bridge's 7 (the same shapes, so the
         # same random draws as before).
@@ -834,10 +861,9 @@ class VLA(nn.Module):
             if jepa is not None:
                 if video is not None:
                     raise ValueError("the rows that predict V-JEPA 2's features take the place of the video parts: not both")
-                from jepa_future import JepaRows       # here, not at the top: only a run with the flag needs it
-                with torch.random.fork_rng(devices=[]):
-                    torch.manual_seed(2468)
-                    self.jepa = JepaRows(expert_width, lm.n_layers, look_dim=lm.kv_heads * lm.head_dim, **jepa)
+                from jepa_future import make_parts     # here, not at the top: only a run with the flag needs it
+                self.jepa_args = dict(jepa, width=expert_width, n_layers=lm.n_layers, look_dim=lm.kv_heads * lm.head_dim, lm_width=lm.width)
+                self.jepa, self.jepa_lm = make_parts(**self.jepa_args)
 
     # -- parameter groups
     def parts(self) -> dict:
@@ -859,6 +885,8 @@ class VLA(nn.Module):
             d["video"] = list(self.video.parameters())
         if self.jepa is not None:
             d["jepa"] = list(self.jepa.parameters())
+        if self.jepa_lm is not None:
+            d["jepa_lm"] = list(self.jepa_lm.parameters())
         if self.v2 is not None:
             d.update(self.v2.groups())
         n_all = sum(1 for _ in self.parameters())
@@ -889,6 +917,8 @@ class VLA(nn.Module):
             nn.init.zeros_(self.fast_head.bias)
         if self.v2 is not None:
             self.v2.word_rms.fill_(rms)       # the scale of the history time embedding (no random draws)
+        if self.jepa_lm is not None:
+            self.jepa_lm.set_size(rms)        # no random draws either
         return rms
 
     # -- the LM's input
@@ -1032,6 +1062,9 @@ class VLA(nn.Module):
             out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
             if "jepa_delta" in b:            # the one place where a future frame meets the model: the loss of the finished prediction
                 out.update(self.jepa.terms(self.jepa.predict(feats), b, (err.detach() * mask).sum(1), mask.sum(1)))
+                if "jepa_both" in b:         # --jepa-joint
+                    from jepa_future import joint_terms
+                    out.update(joint_terms(self.jepa.predict_joint(feats), b, b["jepa_ok"]))
             return out
         iv = None
         if bool(has.all()):
@@ -1070,7 +1103,9 @@ class VLA(nn.Module):
         """--jepa-future: the actions' velocity beside the rows that predict the future, in training, validation and serving alike,
         and the rows' states after the layers of keep (default: the one the prediction is read from). b["jepa_open"] [B]: the
         samples whose actions read the rows (without it: all). b["jepa_bidir"] [B] (--jepa-bidir): those whose rows read the first
-        noise draw's actions, and whose other draws then read no row (without it: none, or all with jepa_two_way). With --jepa-look 1 each row starts from its own cell of the current picture, as the
+        noise draw's actions, and whose other draws then read no row (without it: none, or all with jepa_two_way). b["jepa_clean"] [B]
+        (--jepa-clean-action; only training and validation have it): those whose rows read a clean copy of the chunk (b["jepa_copy"], else b["actions"])
+        and whose actions then read no row; b["jepa_blind"] [B]: those of them whose rows and copy read the pictures alone. With --jepa-look 1 each row starts from its own cell of the current picture, as the
         LM's first layer holds it (behind the stop-gradient, as all that the expert reads). Nothing here looks at a target."""
         cells = None
         if self.jepa.look is not None:
@@ -1081,6 +1116,13 @@ class VLA(nn.Module):
         if two is None and self.jepa_two_way:
             two = torch.ones(len(b["act_pos"]), dtype=torch.bool, device=b["act_pos"].device)
         rows = self.jepa.rows(b["act_pos"], b.get("jepa_open"), keep=keep, given=b.get("jepa_given"), cells=cells, two_way=two)
+        if "jepa_clean" in b:
+            if two is not None:
+                raise ValueError("--jepa-clean-action with --jepa-bidir: the rows read a clean copy of the actions or the noisy ones, not both")
+            on, clean = b["jepa_clean"].bool(), b.get("jepa_copy", b["actions"]).to(x_tau.dtype)
+            # zeros where no row reads the copy; its noise time is 0 everywhere
+            rows["copy"] = dict(x=mask_dims(clean * on[:, None, None], b), tau=torch.zeros(len(on), device=clean.device, dtype=tau.dtype))
+            rows["reads_copy"] = dict(on=on, blind=b["jepa_blind"].bool() & on, pictures=self.pictures(b))
         v, extra = self.expert(ctx, mask_dims(x_tau, b), tau, b["state"], b["act_pos"], self.lm.rope, video=rows, act_keys=b.get("action_valid"))
         return v, extra["feats"]
 
@@ -1131,8 +1173,11 @@ class VLA(nn.Module):
     def picture_mask(self, b):
         """[B, L] the prefix up to the last picture token (causal, so its keys and values hold no word of the
         task and no state); None unless --video-blind-text."""
-        if not self.video.blind_p:
-            return None
+        return self.pictures(b) if self.video.blind_p else None
+
+    @staticmethod
+    def pictures(b):
+        """[B, L] the prefix up to the last picture token."""
         is_img = (b["kind"] == KIND_IMAGE).long()
         return is_img.flip(1).cummax(1).values.flip(1).bool() & b["read_mask"].bool()
 
@@ -1387,8 +1432,10 @@ def read_places(b, lengths):
 
 
 def lm_reads(b):
-    """The pair LanguageModel.forward takes, or None: the whole last output."""
-    return (b["reads_at"], b["reads_in"]) if "reads_at" in b else None
+    """The pair LanguageModel.forward takes, or None: the whole last output. With b["jepa_lm"] (--jepa-lm-queries; training and
+    validation) its rows are a third part."""
+    pair = (b["reads_at"], b["reads_in"]) if "reads_at" in b else None
+    return (*(pair or (None, None)), b["jepa_lm"]) if "jepa_lm" in b else pair
 
 
 def on_cpu(b):

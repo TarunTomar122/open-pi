@@ -12,6 +12,9 @@ and its layers a second way through forward, taken when a Flat is handed over. E
 Two options on top (V2.md section 6e). --varlen-lm: the attention takes the list of tokens as it is, with each sequence's
 first place in it, so nothing goes back to [B, L] (varlen()). --sparse-last-lm: the last layer computes what comes after
 its attention, and the final norm, only where a loss reads them (Flat.reads).
+
+Rows behind the sequences (Behind; train.py --jepa-lm-queries): learned rows that stand after each sequence's last token and read it, layer
+by layer, through the LM's own weights (lm_behind). No token reads them, so every number of the pass above is the one without them.
 """
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ class Flat:
         self.at, self.pos = put(at), put(pos)            # each token's place in the padded batch, and in its sequence
         self.room = torch.empty((), device=device).expand(self.B, self.L)       # only its size matters
         self.reads = None        # --sparse-last-lm: which of the T tokens the last layer's output is needed at
+        self.behind = None       # --jepa-lm-queries: rows that read the sequences and that no token reads (Behind)
         self.cu = put(np.concatenate([[0], np.cumsum(n)]).astype(np.int32)) if VARLEN else None      # --varlen-lm
 
     def take(self, x):
@@ -123,6 +127,39 @@ def lm_layer(x, cos, sin, at, room, w, shape, cu=None, reads=None):
 def lm_layer_more(x, cos, sin, at, room, cu, reads, w, shape):
     """lm_layer with --varlen-lm or --sparse-last-lm: a function of its own, so that a run without them compiles what it did."""
     return lm_layer(x, cos, sin, at, room, w, shape, cu, reads)
+
+
+class Behind:
+    """R rows a sequence that stand behind its last token: x [B, R, width], at the places n, n + 1, ... of a sequence of n tokens (lengths). They read
+    the tokens of `sees` [B, L] and each other, both ways. They run through the first `layers` layers; out: their states after those. fast:
+    no mask tensor (unmask), so that FlashAttention takes the call."""
+
+    def __init__(self, x, lengths, sees, layers, fast=False):
+        (B, R), L = x.shape[:2], int(max(lengths))
+        self.x, self.layers, self.out = x, int(layers), None
+        self.places = torch.as_tensor(np.asarray(lengths, np.int64)[:, None] + np.arange(R)).to(x.device)
+        real = torch.arange(L)[None] < torch.as_tensor(np.asarray(lengths, np.int64))[:, None]
+        sees = torch.cat([sees[:, :L].to(x.device, torch.bool) & real.to(x.device), torch.ones(B, R, dtype=torch.bool, device=x.device)], 1)
+        self.mask = sees[:, None, None].expand(B, 1, R, L + R)
+        if fast:
+            self.mask = unmask(self.mask, [R])
+        self.rope = None                  # the angles at their places (attach)
+
+
+def lm_behind(x, k, v, cos, sin, at, room, own_cos, own_sin, mask, w, shape):
+    """The same Qwen3 layer on the rows of a Behind, x [B, R, width]. k, v: what lm_layer gave for the T tokens, [T, kv heads, dim], with their
+    gradient. The rows read them and their own keys and values under `mask` (attend). Nothing of x goes back to a token."""
+    (B, L), (eps, heads, kv_heads, dim, dt) = room.shape, shape
+    n1, wq, wk, wv, qn, kn, wo, n2, wg, wu, wd = w
+    h = rms(x, n1, eps).to(dt)
+    split = lambda t, n: t.unflatten(-1, (n, dim)).transpose(1, 2)
+    q = turn(rms(split(F.linear(h, wq.to(dt)), heads), qn, eps), own_cos, own_sin).to(dt)
+    mine = turn(rms(split(F.linear(h, wk.to(dt)), kv_heads), kn, eps), own_cos, own_sin).to(dt)
+    grid = lambda t: Put.apply(t.to(dt), at, B * L).unflatten(0, (B, L)).transpose(1, 2)
+    a = attend(q, torch.cat([grid(turn(k, cos, sin)), mine], 2), torch.cat([grid(v), split(F.linear(h, wv.to(dt)), kv_heads)], 2), mask, heads != kv_heads)
+    x = x + F.linear(a.transpose(1, 2).flatten(2), wo.to(dt))
+    h = rms(x, n2, eps).to(dt)
+    return x + F.linear(F.silu(F.linear(h, wg.to(dt))) * F.linear(h, wu.to(dt)), wd.to(dt))
 
 
 def layer_weights(m):
@@ -334,10 +371,18 @@ def attach(hf):
     heads, kv_heads = c.num_attention_heads, c.num_key_value_heads
     dim = getattr(c, "head_dim", None) or c.hidden_size // heads
 
-    def layer_forward(m, old, x, *a, flat=None, rope=None, recompute=False, reads=None, **k):
+    def layer_forward(m, old, x, *a, flat=None, rope=None, recompute=False, reads=None, behind=None, **k):
         if flat is None:
             return old(x, *a, **k)
         dt = mult_dtype(x)
+        if behind is not None:           # in this same call, so that a sharded layer (FSDP) holds its weights once for both
+            got, b = layer_forward(m, old, x, flat=flat, rope=rope, recompute=recompute, reads=reads), flat.behind
+            if lm_layer in COMPILED:
+                COMPILED.setdefault(lm_behind, {})
+            with torch.autocast(x.device.type, enabled=False):
+                return (*got, call(lm_behind, (behind, got[1], got[2], *rope, flat.at, flat.room, *b.rope, b.mask, layer_weights(m)),
+                                   (c.rms_norm_eps, heads, kv_heads, dim, dt), [(t, 0) for t in (behind, got[1], got[2], *rope, flat.at, *b.rope)]
+                                   + [(flat.room, (0, 1)), mask_sizes(b.mask)], recompute))
         with torch.autocast(x.device.type, enabled=False):
             if flat.cu is None and reads is None:
                 return call(lm_layer, (x, *rope, flat.at, flat.room, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
@@ -354,17 +399,25 @@ def attach(hf):
         x = inputs_embeds
         cos, sin = m.rotary_emb(x, flat.pos[None])
         rope, kv = (cos[0][:, None], sin[0][:, None]), []
+        b, rows = flat.behind, None
+        if b is not None:
+            rows, b.rope = b.x, tuple(t[:, None] for t in m.rotary_emb(x, b.places))
         for i, layer in enumerate(m.layers):
             ck = bool(COMPILED) and layer.training and torch.is_grad_enabled() and getattr(layer, "gradient_checkpointing", False)
             if ck:           # transformers' own checkpoint around the layer steps aside for the one in call()
                 layer.gradient_checkpointing = False
             try:
-                x, key, val = layer(x, flat=flat, rope=rope, recompute=ck, **(
-                    dict(reads=flat.reads) if flat.reads is not None and i == len(m.layers) - 1 else {}))
+                x, key, val, *more = layer(x, flat=flat, rope=rope, recompute=ck, **(
+                    dict(reads=flat.reads) if flat.reads is not None and i == len(m.layers) - 1 else {}),
+                    **(dict(behind=rows) if b is not None and i < b.layers else {}))
             finally:
                 if ck:
                     layer.gradient_checkpointing = True
             kv.append((key, val))
+            if more:
+                rows, = more
+        if b is not None:
+            b.out = rows
         return m.norm(x), kv
 
     for layer in hf.model.layers:

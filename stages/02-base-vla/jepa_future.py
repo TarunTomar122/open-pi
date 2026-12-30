@@ -8,7 +8,8 @@ the current one, and the action tokens read those rows, in training and on the r
                   patch features of width 1,024 are normalised per patch (LayerNorm without weights) and averaged to --jepa-tokens (64:
                   8 x 8). The target is z(future) - z(now), so predicting 0 is copying the current frame. Only the training step and
                   validation run the encoder. The policy server never loads it, and it is never an input of the model: the pictures
-                  reach the model through SigLIP 2 alone.
+                  reach the model through SigLIP 2 alone. --jepa-target-layer 12 takes z from an earlier layer, --jepa-steps 4,8 sets how
+                  far ahead the two frames are on --v2-data bridge.
   rows            one learned query, a learned place in the grid and (--jepa-look 1) what the LM sees now in the row's own cell of the current
                   picture (JepaRows.look), in the slot of the clean Wan latent (vla.ActionExpert, n_clean). Without that look all 64 rows start
                   as the same vector but for a place of size 0.02, read the same average of the prefix and stay copies of each other (a mean
@@ -28,13 +29,23 @@ the current one, and the action tokens read those rows, in training and on the r
                   2 to K of --flow-draws read no row, as with a closed route: the first draw's actions would reach them through the rows.
                   The other samples stay as above, and the server serves that way unless --jepa-bidir-serve 1 asks for both.
 
+Three more, each off by default (V2.md, section 5p). None of them adds anything to what the policy server runs.
+  joint target    --jepa-joint s: a second head on the same rows predicts V-JEPA 2's features of [now, future] encoded together as one clip of two
+                  frames, one clip for each future frame. The loss is (1 - s) x the change's + s x this one's (joint_terms).
+  LM queries      --jepa-lm-queries w: rows of their own behind the LM's sequence predict the same targets from a middle-to-late LM layer, so this
+                  loss trains the LM, the projector and SigLIP 2, which the rows in the expert cannot (LmQueries). The LM's tokens and the
+                  experts never read them.
+  clean actions   --jepa-clean-action p: in a share p of the samples with actions, the rows read a clean copy of the actions, and the actions read
+                  no row (in place of --jepa-bidir's noisy ones). In --jepa-blind-text of those, the rows and the copy see no instruction.
+
 Nothing of a future frame can reach an action: the rows are a function of the LM's prefix (current and past pictures, instruction,
-state) and, with --jepa-bidir, of the noisy actions that read them; the targets enter in VLA.flow_terms only, after the expert's pass,
-for the loss.
+state) and, with --jepa-bidir, of the noisy actions that read them; with --jepa-clean-action also of the clean ones, in samples whose
+actions read no row. The targets enter in VLA.flow_terms and lm_terms only, after the passes, for the loss.
 """
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 
 import numpy as np
 import torch
@@ -51,9 +62,13 @@ MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)       # its video proce
 OPEN = 0.85                               # the share of the samples whose actions read the rows, after the warm-up
 N_FUTURE = 2                              # the loader's future frames (load_options: 0.8 and 1.6 s; human video 0.6 and 1.2 s)
 TINY_DIM = 48
+LAYERS = 24                               # the encoder's
 KEYS = ("jepa_sum", *(f"jepa_{k}{f}" for k in ("num", "den", "num_moving", "den_moving") for f in range(N_FUTURE)), "jepa_cells", "jepa_frames", "jepa_beat",
         "jepa_flow_open", "jepa_n_open", "jepa_flow_closed", "jepa_n_closed", *(f"jepa_{k}_bidir{f}" for k in ("num", "den") for f in range(N_FUTURE)),
         "jepa_flow_bidir", "jepa_n_bidir")          # what terms() adds up
+JOINT_KEYS = ("jepa_joint_sum", "jepa_joint_n", "jepa_joint_cos", "jepa_joint_copy_cos")                 # joint_terms()
+CLEAN_KEYS = tuple(f"jepa_{k}_clean{f}" for k in ("num", "den") for f in range(N_FUTURE))                  # terms(), with --jepa-clean-action
+LM_KEYS = ("jepa_lm_sum", "jepa_lm_n", "jepa_lm_frames", *(f"jepa_lm_{k}{m}{f}" for k in ("num", "den") for m in ("", "_moving", "_hidden", "_seen") for f in range(N_FUTURE)))    # lm_terms()
 
 
 def check_tokens(n) -> int:
@@ -64,6 +79,11 @@ def check_tokens(n) -> int:
     return g
 
 
+def keys(a) -> tuple:
+    """What a step of the run a adds up for the log."""
+    return KEYS + (JOINT_KEYS if a.jepa_joint else ()) + (CLEAN_KEYS if a.jepa_clean_action else ()) + (LM_KEYS if a.jepa_lm_queries else ())
+
+
 def settings(a) -> dict | None:
     """What shapes the model, from train.py's arguments or a checkpoint's "args"; None without the future predictor (also every
     checkpoint from before it)."""
@@ -71,13 +91,15 @@ def settings(a) -> dict | None:
     if not a.get("jepa_future"):
         return None
     return dict(tokens=int(a.get("jepa_tokens") or OFF["jepa_tokens"]), dim=TINY_DIM if a.get("tiny") else MODELS[a["jepa_model"]]["dim"],
-                look=bool(a.get("jepa_look")))          # none: a checkpoint from before 29 Dec (evening), whose rows are blind
+                look=bool(a.get("jepa_look")),          # none: a checkpoint from before 29 Dec (evening), whose rows are blind
+                **(dict(joint=True) if a.get("jepa_joint") else {}),
+                **(dict(lm=dict(layer=int(a.get("jepa_lm_layer") or OFF["jepa_lm_layer"]))) if a.get("jepa_lm_queries") else {}))
 
 
 # ---------- The frozen target encoder ----------
-def tiny_config():
+def tiny_config(layers=2):
     from transformers import VJEPA2Config
-    return VJEPA2Config(hidden_size=TINY_DIM, num_attention_heads=2, num_hidden_layers=2, mlp_ratio=2, crop_size=SIDE, patch_size=SIDE // GRID,
+    return VJEPA2Config(hidden_size=TINY_DIM, num_attention_heads=2, num_hidden_layers=layers, mlp_ratio=2, crop_size=SIDE, patch_size=SIDE // GRID,
                         tubelet_size=2, frames_per_clip=2, pred_hidden_size=24, pred_num_attention_heads=2, pred_num_hidden_layers=1)
 
 
@@ -87,17 +109,20 @@ def fetch(model):
 
 
 class JepaEncoder:
-    """encoder(frames) -> [N, tokens, dim] float32: z. frames: uint8 [N, 256, 256, 3]. A plain object and no module, so no weight of
-    it is the model's, is trained or gets into a checkpoint. bfloat16 on a GPU (what V-JEPA 2 was trained in), float32 on the CPU."""
+    """encoder(frames) -> [N, tokens, dim] float32: z. frames: uint8 [N, 256, 256, 3], each given twice, or clips of two [N, 2, 256, 256, 3]
+    (--jepa-joint). A plain object and no module, so no weight of
+    it is the model's, is trained or gets into a checkpoint. bfloat16 on a GPU (what V-JEPA 2 was trained in), float32 on the CPU.
+    layer (--jepa-target-layer): the features after that many of the encoder's layers, in every kind of clip alike; the later layers and the last
+    norm are dropped, so they cost no time and no GPU memory. 0: after all of them and the last norm."""
 
-    def __init__(self, model, tokens, device, tiny=False, chunk=64):
+    def __init__(self, model, tokens, device, tiny=False, chunk=64, layer=0):
         from transformers import VJEPA2Model
         self.grid, self.device, self.chunk = check_tokens(tokens), torch.device(device), int(chunk)
         self.dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
         if tiny:                          # fixed random weights, whatever the run's seed
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(77)
-                net = VJEPA2Model._from_config(tiny_config(), attn_implementation="sdpa")
+                net = VJEPA2Model._from_config(tiny_config(**(dict(layers=LAYERS) if layer else {})), attn_implementation="sdpa")
             self.name = "a tiny random V-JEPA 2"
         else:
             rev = MODELS[model]["revision"]
@@ -109,6 +134,12 @@ class JepaEncoder:
         c = net.config
         if (c.crop_size, c.crop_size // c.patch_size, c.tubelet_size) != (SIDE, GRID, 2):
             raise RuntimeError(f"{self.name}: pictures of {c.crop_size}, patches of {c.patch_size}, tubelets of {c.tubelet_size}, not 256, 16 and 2")
+        if layer:                         # no last norm: it belongs to the last layer, and __call__ gives every patch its own
+            n = len(net.encoder.layer)
+            if not 0 < layer < n:
+                raise ValueError(f"--jepa-target-layer {layer}: 1 to {n - 1}, or 0 for the last of the {n}")
+            net.encoder.layer, net.encoder.layernorm = net.encoder.layer[:layer], nn.Identity()
+            self.name += f", layer {layer} of {n}"
         self.net = net.encoder.to(self.device, self.dtype).eval().requires_grad_(False)
         self.dim, self.params = c.hidden_size, sum(p.numel() for p in self.net.parameters())
 
@@ -118,13 +149,13 @@ class JepaEncoder:
 
     @torch.no_grad()
     def features(self, frames):
-        """V-JEPA 2's own output for one chunk: [N, 256, dim]."""
-        if frames.dtype != torch.uint8 or tuple(frames.shape[1:]) != (SIDE, SIDE, 3):
+        """V-JEPA 2's own output for one chunk, or what its --jepa-target-layer gives: [N, 256, dim]."""
+        if frames.dtype != torch.uint8 or tuple(frames.shape[-3:]) != (SIDE, SIDE, 3) or frames.dim() not in (4, 5) or frames.dim() == 5 and frames.shape[1] != 2:
             raise ValueError(f"V-JEPA 2 takes uint8 frames of {SIDE} x {SIDE} x 3, got {tuple(frames.shape)} {frames.dtype}")
-        x = frames.to(self.device).permute(0, 3, 1, 2).float() / 255
-        x = (x - x.new_tensor(MEAN)[:, None, None]) / x.new_tensor(STD)[:, None, None]
+        x = frames.to(self.device).movedim(-1, -3).float() / 255
+        x = ((x - x.new_tensor(MEAN)[:, None, None]) / x.new_tensor(STD)[:, None, None]).to(self.dtype)
         with torch.autocast(self.device.type, enabled=False):
-            return self.net(pixel_values_videos=x.to(self.dtype)[:, None].expand(-1, 2, -1, -1, -1)).last_hidden_state
+            return self.net(pixel_values_videos=x if x.dim() == 5 else x[:, None].expand(-1, 2, -1, -1, -1)).last_hidden_state
 
     @torch.no_grad()
     def __call__(self, frames):
@@ -145,10 +176,24 @@ class FrameTargets:
         return False
 
 
-def as_frames(src):
-    """Bridge on its own (--v2-data bridge) reads its future frames too, with the crop and jitter of the model's picture."""
+def steps_of(text) -> tuple:
+    """--jepa-steps as numbers: () for none, else N_FUTURE growing steps."""
+    try:
+        steps = tuple(int(x) for x in text.split(",")) if text else ()
+    except ValueError:
+        steps = (0,)
+    if steps and (len(steps) != N_FUTURE or steps[0] < 1 or any(x >= y for x, y in zip(steps, steps[1:]))):
+        raise ValueError(f"--jepa-steps {text}: {N_FUTURE} growing whole numbers of steps, such as 4,8")
+    return steps
+
+
+def as_frames(src, steps=()):
+    """Bridge on its own (--v2-data bridge) reads its future frames too, with the crop and jitter of the model's picture. steps (--jepa-steps): how
+    many steps ahead; none: the loader's own 5 and 10."""
     if type(src).__name__ == "BridgeV2Source":
         src.video = "frames"
+        if steps:
+            src.f.future = tuple(steps)
     return src
 
 
@@ -161,14 +206,25 @@ def frame_ok(b):
     return has & b["video_valid"].bool() if "video_valid" in b else has
 
 
-def count(bs) -> float:
-    """The ratios that a step's loss is the mean of: one for each micro-batch and future frame with a target."""
-    return float(sum(int(frame_ok(b).any(0).sum()) for b in bs))
+def lm_ok(b):
+    """[B, frames] the same for --jepa-lm-queries. A wrong instruction has no target there either (frame_ok), and here it is looked up once
+    more: this loss trains the LM."""
+    return frame_ok(b) & ~b["v_neg"].bool()[:, None] if "v_neg" in b else frame_ok(b)
 
 
-def with_targets(b, enc) -> dict:
+def count(bs, ok=frame_ok) -> float:
+    """The ratios that a step's loss is the mean of: one for each micro-batch and future frame with a target (ok: lm_ok for the LM's)."""
+    return float(sum(int(ok(b).any(0).sum()) for b in bs))
+
+
+CLIPS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2))          # --jepa-joint: every frame twice, as without it, then now with each future frame
+
+
+def with_targets(b, enc, joint=False) -> dict:
     """The batch with jepa_delta [B, frames, tokens, dim], each future frame's z minus the current frame's (the model's own picture, under the
-    same crop and jitter), and jepa_ok (frame_ok), in the place of its frames. No graph."""
+    same crop and jitter), and jepa_ok (frame_ok), in the place of its frames. No graph. joint (--jepa-joint): also jepa_both [B, frames,
+    tokens, dim], the z of the two-frame clips [now, future frame], and jepa_now [B, 1, tokens, dim], the current frame's own; the encoder
+    takes the five clips of every sample in one call."""
     b = dict(b)
     frames, rows = b.pop("video_frames", None), b.pop("video_rows", None)
     for k in ("latents", "video_stats"):
@@ -179,10 +235,18 @@ def with_targets(b, enc) -> dict:
         n, k = frames.shape[:2]
         if k != 1 + N_FUTURE:
             raise ValueError(f"--jepa-future predicts {N_FUTURE} future frames, the loader brings {k - 1}")
-        z = enc(frames.flatten(0, 1)).unflatten(0, (n, k))
-        delta[rows.to(delta.device)] = z[:, 1:] - z[:, :1]
+        if joint:
+            z = enc(frames[:, torch.tensor(CLIPS, device=frames.device)].flatten(0, 1)).unflatten(0, (n, len(CLIPS)))
+        else:
+            z = enc(frames.flatten(0, 1)).unflatten(0, (n, k))
+        delta[rows.to(delta.device)] = z[:, 1:k] - z[:, :1]
     elif bool(ok.any()):
         raise RuntimeError("--jepa-future: samples with a video target and no frames")
+    if joint:
+        both, now = torch.zeros_like(delta), torch.zeros_like(delta[:, :1])
+        if frames is not None:
+            both[rows.to(delta.device)], now[rows.to(delta.device)] = z[:, k:], z[:, :1]
+        b = dict(b, jepa_both=both, jepa_now=now)
     return dict(b, jepa_delta=delta, jepa_ok=ok)
 
 
@@ -206,6 +270,39 @@ def bidir_rows(b, step, share, seed):
     return torch.tensor([x < share for x in u], device=b["ids"].device) & b["action_mask"].bool().any(1)
 
 
+def clean_rows(b, step, share, blind, seed) -> dict:
+    """--jepa-clean-action: jepa_clean [B], which samples' rows read the clean copy of their actions at this step, a share of those that have
+    actions; jepa_blind [B], which of them hide the instruction from the rows and the copy; and jepa_open without them: their actions read no
+    row. Drawn as open_rows, from a stream of its own. So the other samples read the rows as often as without the flag, OPEN of them, and all the
+    samples with actions together (1 - share) x OPEN."""
+    index, dev = b.get("host", b)["index"].tolist(), b["ids"].device
+    u = np.array([np.random.default_rng((seed, 5029, step, int(i))).random(2) for i in index]).reshape(-1, 2)
+    on = torch.tensor(u[:, 0] < share, device=dev) & b["action_mask"].bool().any(1)
+    return dict(jepa_clean=on, jepa_blind=on & torch.tensor(u[:, 1] < blind, device=dev), jepa_open=b["jepa_open"] & ~on)
+
+
+def hidden_fast(b, step, share, seed):
+    """[B] the samples whose LM queries do not read the FAST tokens at this step (--jepa-lm-hide-fast)."""
+    index = b.get("host", b)["index"].tolist()
+    u = [np.random.default_rng((seed, 5027, step, int(i))).random() for i in index]
+    return torch.tensor([x < share for x in u], device=b["ids"].device)
+
+
+def ramp(step, start, warm) -> float:
+    """From 1 / warm at step `start` to 1."""
+    return min(1.0, (step - start + 1) / warm) if warm else 1.0
+
+
+def joint_share(a, step) -> float:
+    """--jepa-joint at this step: it grows from 0 over --jepa-action-warm-steps, from step 0 or from the resume that added the head."""
+    return a.jepa_joint * ramp(step, a.jepa_joint_from, a.jepa_action_warm_steps) if a.jepa_joint else 0.0
+
+
+def lm_weight(a, step) -> float:
+    """--jepa-lm-queries at this step: it grows from 0 over --jepa-lm-warmup, from step 0 or from the resume that added the queries."""
+    return a.jepa_lm_queries * ramp(step, a.jepa_lm_from, a.jepa_lm_warmup) if a.jepa_lm_queries else 0.0
+
+
 # ---------- The part that trains ----------
 def explained(num, den, cells):
     """num / den for each future frame, 0 where nothing counts. The floor keeps a batch of frames that stand still from dividing by 0."""
@@ -225,7 +322,7 @@ def own_cells(v, is_img, n_image, grid):
 
 
 class JepaRows(nn.Module):
-    def __init__(self, width, n_layers, tokens=64, dim=1024, look=False, look_dim=None):
+    def __init__(self, width, n_layers, tokens=64, dim=1024, look=False, look_dim=None, joint=False):
         super().__init__()
         check_tokens(tokens)
         self.tokens, self.dim, self.layer = int(tokens), int(dim), max(1, round(0.75 * n_layers))
@@ -242,6 +339,12 @@ class JepaRows(nn.Module):
             self.look = nn.Linear(look_dim, width)
             nn.init.normal_(self.look.weight, std=look_dim ** -0.5)
             nn.init.zeros_(self.look.bias)
+        self.joint = None
+        if joint:                              # after all the others, for the same reason. Its last layer does not start at zero: a cosine has no slope there
+            self.joint = nn.Sequential(nn.RMSNorm(width, eps=1e-6), nn.Linear(width, 2 * width), nn.SiLU(), nn.Linear(2 * width, N_FUTURE * self.dim))
+            for m in (self.joint[1], self.joint[3]):
+                nn.init.normal_(m.weight, std=0.02)
+                nn.init.zeros_(m.bias)
 
     def rows(self, act_pos, is_open=None, keep=None, given=None, cells=None, two_way=None) -> dict:
         """What ActionExpert.forward takes as `video`: these rows in the clean frame's slot, all at the place after the last action. cells: own_cells
@@ -257,11 +360,16 @@ class JepaRows(nn.Module):
         """[B, frames, tokens, dim] the predicted change, from the rows' states."""
         return self.head(self.norm(feats[self.layer])).float().unflatten(-1, (N_FUTURE, self.dim)).transpose(1, 2)
 
+    def predict_joint(self, feats):
+        """[B, frames, tokens, dim] what V-JEPA 2 makes of now and each future frame as one clip (--jepa-joint)."""
+        return self.joint(feats[self.layer]).float().unflatten(-1, (N_FUTURE, self.dim)).transpose(1, 2)
+
     def terms(self, pred, b, flow=None, flow_n=None) -> dict:
         """jepa_sum: the micro-batch's FVU, added over the frames with a target (count() is their number). For the log: the squared errors and
         the changes behind it, for all cells and for the fifth of each frame's cells that changes most (moving); the frames predicted better
         than a copy (beat); and the action loss (flow, flow_n [B]) apart for the samples whose actions read the rows and the others. The
-        two-way samples of --jepa-bidir have both apart (bidir), and are in neither of the last two."""
+        two-way samples of --jepa-bidir have both apart (bidir), and are in neither of the last two. Those of --jepa-clean-action have their
+        prediction apart (clean); their actions read no row, so their action loss is with the others' (closed)."""
         ok, delta = b["jepa_ok"], b["jepa_delta"].float()
         w = ok[..., None].float()
         err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w                  # [B, frames, tokens]
@@ -281,15 +389,184 @@ class JepaRows(nn.Module):
                        jepa_flow_bidir=(flow * two).sum(), jepa_n_bidir=(flow_n * two).sum())
             for k, x in dict(num=err, den=size).items():
                 out.update({f"jepa_{k}_bidir{f}": (x[:, f] * two[:, None]).sum() for f in range(N_FUTURE)})
+                if "jepa_clean" in b:
+                    out.update({f"jepa_{k}_clean{f}": (x[:, f] * b["jepa_clean"][:, None]).sum() for f in range(N_FUTURE)})
         return out
 
 
+def joint_terms(pred, b, ok) -> dict:
+    """--jepa-joint: the loss of a prediction [B, frames, tokens, dim] of V-JEPA 2's features of [now, future frame] as one clip, over the
+    frames of ok. For each of the two future frames, half 1 - cosine, averaged over the cells, and half the smooth L1 error over that of a
+    prediction of 0. Each half is 1 for a prediction that says nothing, so the sum is on the scale of terms()'s FVU, and as there it is added
+    over the frames with a target (jepa_joint_n: their number). The features are of unit size (LayerNorm), so smooth L1's knee is at 1. For the
+    log: the cosine, and the one that the current frame's own features, [now, now], would score (copy). Most of a scene stands still,
+    so a high cosine says little without the other."""
+    z = b["jepa_both"].float()
+    w = ok[..., None].float()
+    n = ok.sum(0).float() * z.shape[2]                                    # the cells that count, for each of the two frames
+    cos = F.cosine_similarity(pred, z, dim=-1, eps=1e-6) * w
+    err, size = ((F.smooth_l1_loss(x, z, reduction="none").sum(-1) * w).sum((0, 2)) for x in (pred, torch.zeros_like(z)))
+    loss = (0.5 * (n - cos.sum((0, 2))) / n.clamp(min=1) + 0.5 * explained(err, size, n * z.shape[3])).sum()
+    with torch.no_grad():
+        copy = F.cosine_similarity(b["jepa_now"].float().expand_as(z), z, dim=-1, eps=1e-6) * w
+        return dict(jepa_joint_sum=loss, jepa_joint_n=(n > 0).sum().float(), jepa_joint_cos=cos.mean(2).sum(), jepa_joint_copy_cos=copy.mean(2).sum())
+
+
+# ---------- The same loss in the LM (--jepa-lm-queries) ----------
+def lm_depth(layer, n_layers) -> int:
+    """--jepa-lm-layer as a number of layers: below 0 it counts from the last one. A small test model has too few: its first, then."""
+    return max(1, min(n_layers, n_layers + layer if layer < 0 else layer))
+
+
+class LmQueries(nn.Module):
+    """tokens rows (8 x 8) behind each sequence of the LM, in training alone, that predict what JepaRows does. They stand after the last token,
+    where the causal mask hides them from all of them, and run through the LM's own first `layer` layers (fast_lm.Behind), so this loss trains
+    those layers, the projector and SigLIP 2. The flow loss still does not: the experts read the LM's tokens, detached, and these rows are none.
+
+    What a row reads: every token of its sequence (pictures, instruction, state, memory, the written plan) but, in the samples of `hide`, the FAST
+    tokens, and all the rows. The FAST tokens are the recorded actions, so where they are in sight the rows learn what the actions do,
+    and where they are not, what usually comes next. Human video has none. A row starts as a learned vector and (look) what the LM reads in the row's own
+    cell of the current picture, at the size of a word vector: rows that all start alike learn next to nothing (JepaRows)."""
+
+    def __init__(self, width, n_layers, tokens=64, dim=1024, look=True, joint=False, layer=-6):
+        super().__init__()
+        self.tokens, self.dim, self.grid, self.layer = int(tokens), int(dim), check_tokens(tokens), lm_depth(layer, n_layers)
+        self.query = nn.Parameter(torch.randn(self.tokens, width))
+        self.look = nn.Parameter(torch.ones(width)) if look else None
+        self.norm = nn.RMSNorm(width, eps=1e-6)
+        self.trunk = nn.Linear(width, width)
+        self.change = nn.Linear(width, N_FUTURE * self.dim)
+        self.joint = nn.Linear(width, N_FUTURE * self.dim) if joint else None
+        for m in (self.trunk, self.joint):
+            if m is not None:
+                nn.init.normal_(m.weight, std=0.02 if m is self.joint else width ** -0.5)
+                nn.init.zeros_(m.bias)
+        nn.init.zeros_(self.change.weight)          # as the rows': it starts as a copy of now
+        nn.init.zeros_(self.change.bias)
+
+    @torch.no_grad()
+    def set_size(self, rms):
+        """Start at the size of the LM's word vectors."""
+        self.query.mul_(rms / self.query.pow(2).mean().sqrt())
+        if self.look is not None:
+            self.look.fill_(rms)
+
+    def ask(self, b, n_image, hide=None, fast=False):
+        """The request that goes with a batch as b["jepa_lm"] (vla.lm_reads). hide [B]: the samples whose rows do not read the FAST tokens (None: all)."""
+        return Ask(self, b["kind"], n_image, torch.ones(len(b["kind"]), dtype=torch.bool, device=b["kind"].device) if hide is None else hide, fast)
+
+
+class Ask:
+    """One batch's rows: start() is called by the LM's forward pass, take() gives their states after it, once."""
+
+    def __init__(self, part, kind, n_image, hide, fast):
+        import vla as V
+        self.part, self.n_image, self.hide, self.fast, self.rows = part, n_image, hide.bool(), fast, None
+        self.is_img, self.is_fast = kind == V.KIND_IMAGE, kind == V.KIND_FAST
+
+    def start(self, embeds, lengths):
+        import fast_lm
+        p = self.part
+        x = p.query.expand(len(embeds), -1, -1)
+        if p.look is not None:
+            x = x + p.look * own_cells(embeds[:, :, None], self.is_img, self.n_image, p.grid)
+        self.rows = fast_lm.Behind(x.to(embeds.dtype), lengths, ~(self.hide[:, None] & self.is_fast), p.layer, self.fast)
+        return self.rows
+
+    def take(self):
+        if self.rows is None or self.rows.out is None:
+            raise RuntimeError("--jepa-lm-queries: the LM has not run on this batch (vla.lm_reads)")
+        out, self.rows = self.rows.out, None
+        return out
+
+
+def lm_terms(b, share=0.0) -> dict:
+    """--jepa-lm-queries: the loss of the prediction from b["jepa_lm"]'s states, after the LM's pass: (1 - share) x the FVU of the change + share x
+    joint_terms', added over the frames of lm_ok (jepa_lm_n: their number). In float32, whatever the caller's autocast. For the log: the
+    change's squared errors and sizes, of all cells, of the fifth that changes most, and apart for the samples whose rows do not read their
+    FAST tokens (hidden) and those that do (seen)."""
+    ask, ok = b["jepa_lm"], lm_ok(b)
+    p, x, delta, w = ask.part, ask.take(), b["jepa_delta"].float(), ok[..., None].float()
+    with torch.autocast(x.device.type, enabled=False):
+        h = F.silu(p.trunk(p.norm(x.float())))
+        shaped = lambda t: t.unflatten(-1, (N_FUTURE, p.dim)).transpose(1, 2)
+        pred, err_joint = shaped(p.change(h)), None
+        if p.joint is not None and "jepa_both" in b:
+            err_joint = joint_terms(shaped(p.joint(h)), b, ok)["jepa_joint_sum"]
+    err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w
+    total = explained(err.sum((0, 2)), size.sum((0, 2)), ok.sum(0).float() * p.tokens * p.dim).sum()
+    out = dict(jepa_lm_sum=total if err_joint is None else (1 - share) * total + share * err_joint)
+    with torch.no_grad():
+        top = torch.zeros_like(size).scatter_(2, size.topk(max(1, round(0.2 * p.tokens)), dim=2).indices, 1.0)
+        coded = ask.is_fast.any(1)
+        for m, k in {"": torch.ones_like(size), "_moving": top, "_hidden": (coded & ask.hide)[:, None, None], "_seen": (coded & ~ask.hide)[:, None, None]}.items():
+            for name, t in dict(num=err * k, den=size * k).items():
+                out.update({f"jepa_lm_{name}{m}{f}": t[:, f].sum() for f in range(N_FUTURE)})
+        out.update(jepa_lm_n=ok.any(0).sum().float(), jepa_lm_frames=ok.sum().float())
+    return out
+
+
+def make_parts(width, n_layers, look_dim, lm_width, joint=False, lm=None, **s):
+    """(JepaRows, LmQueries or None) for settings(): each from a random stream of its own, so nothing else in the model starts differently with
+    them, and the rows start alike with and without the later flags. width, n_layers: the expert's; look_dim, lm_width: the LM's."""
+    def made(seed, make):
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(seed)
+            return make()
+    return (made(2468, lambda: JepaRows(width, n_layers, look_dim=look_dim, joint=joint, **s)),
+            None if lm is None else made(8642, lambda: LmQueries(lm_width, n_layers, joint=joint, **s, **lm)))
+
+
+@contextmanager
+def plain_layers():
+    """The LM's layers without torch.compile, for a few samples: they are not worth a compiled version of their own."""
+    import fast_lm
+    kept = dict(fast_lm.COMPILED)
+    fast_lm.COMPILED.clear()
+    try:
+        yield
+    finally:
+        fast_lm.COMPILED.update(kept)
+
+
+def lm_gradients(vla, b, share=0.0, n=2):
+    """How the future's gradient on the LM lies to the FAST tokens': (their cosine, the future's norm over FAST's), each loss at weight 1, over the
+    attention's and the MLP's last matrix of three layers that the queries run through, on the first n samples of a batch with targets
+    (with_targets). The queries read the FAST tokens here as in training half the time: the first sample's do, the second's do not. None when these samples have
+    no FAST token or no target, or the LM stands still. Nothing is added to a .grad."""
+    import v2 as W
+    import vla as V
+    b = W.head(b, n)
+    layers = vla.lm.hf.model.layers
+    at = sorted({max(0, round(vla.jepa_lm.layer * x) - 1) for x in (1 / 3, 2 / 3, 1)})
+    ps = [p for i in at for p in (layers[i].self_attn.o_proj.weight, layers[i].mlp.down_proj.weight)]
+    if not all(p.requires_grad for p in ps) or not bool((b["fast_tgt"] >= 0).any()) or not bool(lm_ok(b).any()):
+        return None
+    hide = torch.arange(len(b["ids"]), device=b["ids"].device) % 2 == 1
+    with torch.enable_grad(), plain_layers():
+        b = dict(b, jepa_lm=vla.jepa_lm.ask(b, vla.n_image, hide, vla.expert.fast))
+        _, img = W.image_tokens(vla, b, False)
+        emb = W.lm_inputs(vla, b, img, torch.zeros(len(b["ids"])) if vla.v2.quality is not None else None)
+        h, _ = W.policy_lm(vla, b, emb)
+        hs, tgt, _ = V.chosen(h, b, "fast")
+        with torch.autocast(h.device.type, enabled=False):
+            words, future = F.cross_entropy(vla.fast_head(hs.float()).float(), tgt), lm_terms(b, share)
+            g_fast = torch.autograd.grad(words, ps, retain_graph=True)
+            g_future = torch.autograd.grad(future["jepa_lm_sum"] / future["jepa_lm_n"], ps)
+    x, y = (torch.cat([g.float().flatten() for g in gs]) for gs in (g_future, g_fast))
+    if not (float(x.norm()) > 0 and float(y.norm()) > 0):
+        return None                         # the prediction's last layer has not left its zeros
+    return float(F.cosine_similarity(x, y, dim=0)), float(x.norm() / y.norm())
+
+
 # ---------- train.py ----------
-OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1, jepa_bidir=0.0)       # train.py's defaults
+OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1, jepa_bidir=0.0,
+           jepa_joint=0.0, jepa_lm_queries=0.0, jepa_lm_warmup=1000, jepa_lm_layer=-6, jepa_lm_hide_fast=0.5, jepa_clean_action=0.0, jepa_blind_text=0.5,
+           jepa_target_layer=0, jepa_steps="")       # train.py's defaults
 
 
 def add_arguments(ap):
-    g = ap.add_argument_group("what changes next, in one pass (stage 2b, run v2; jepa_future.py, V2.md section 5n)")
+    g = ap.add_argument_group("what changes next, in one pass (stage 2b, run v2; jepa_future.py, V2.md sections 5n and 5p)")
     g.add_argument("--jepa-future", type=int, default=OFF["jepa_future"], choices=[0, 1],
                    help="1: rows in the action expert predict how a frozen V-JEPA 2 sees the two future frames differ from the current one, in one pass and "
                         "without noise, and the action tokens read them, in training and serving alike. Needs --no-video: no Wan encoder is loaded")
@@ -305,6 +582,30 @@ def add_arguments(ap):
                    help="the share of the samples with actions, 0 to 1, whose rows also read the actions (the first of --flow-draws, whose other draws then read "
                         "no row), so that they predict what this action changes. 0: the rows never read an action. The server serves without it "
                         "unless --jepa-bidir-serve 1")
+    g.add_argument("--jepa-joint", type=float, default=OFF["jepa_joint"],
+                   help="0 to 1, the share of --jepa-weight (0.5: half) that goes to a second target on the same rows: V-JEPA 2's features of now and each "
+                        "future frame encoded together as one clip. The rest stays on the change. 0: the change alone, and no second head. The share "
+                        "grows from 0 over --jepa-action-warm-steps, from step 0 or from the resume that adds it")
+    g.add_argument("--jepa-lm-queries", type=float, default=OFF["jepa_lm_queries"],
+                   help="weight (try 0.1) of the same prediction made by 64 learned rows behind the LM's sequence, in training only, so that it trains the LM "
+                        "and SigLIP 2. No token and no expert reads them, and the policy server never makes them. 0: no such rows")
+    g.add_argument("--jepa-lm-warmup", type=int, default=OFF["jepa_lm_warmup"],
+                   help="that weight grows linearly from 0 over so many steps, from step 0 or from the resume that adds the rows")
+    g.add_argument("--jepa-lm-layer", type=int, default=OFF["jepa_lm_layer"],
+                   help="the LM layer whose output the prediction is read from; below 0 it counts from the last (-6: layer 22 of 28, 30 of 36). The rows stop there")
+    g.add_argument("--jepa-lm-hide-fast", type=float, default=OFF["jepa_lm_hide_fast"],
+                   help="the share of the samples whose LM rows do not read the FAST tokens, which are the recorded actions. Human video has none")
+    g.add_argument("--jepa-clean-action", type=float, default=OFF["jepa_clean_action"],
+                   help="the share (try 0.25) of the samples with actions whose rows in the action expert read a clean copy of the actions; the actions of "
+                        "these samples read no row. Not with --jepa-bidir")
+    g.add_argument("--jepa-blind-text", type=float, default=OFF["jepa_blind_text"],
+                   help="with --jepa-clean-action: the share of those samples whose rows, and their copy of the actions, see the pictures alone and not the instruction")
+    g.add_argument("--jepa-target-layer", type=int, default=OFF["jepa_target_layer"],
+                   help=f"the V-JEPA 2 layer that every target is taken from, --jepa-joint's too (try 12); 0: the last of {LAYERS}. On Bridge about half of the last "
+                        "layer's change is its reaction to pixel noise, at layer 12 under a third, and the encoder stops there. A run keeps its layer")
+    g.add_argument("--jepa-steps", default=OFF["jepa_steps"],
+                   help="--v2-data bridge only: how many steps ahead the two future frames are, such as 4,8 (0.8 and 1.6 s, inside the action chunk, as in the mix). "
+                        "None: the loader's 5,10. The mix takes OPI_V2_VIDEO_SECONDS")
 
 
 def settle_arguments(a, error):
@@ -313,6 +614,29 @@ def settle_arguments(a, error):
         error(f"--jepa-bidir {a.jepa_bidir}: a share of the samples, 0 to 1")
     if a.jepa_bidir and not a.jepa_future:
         error("--jepa-bidir needs --jepa-future 1")
+    for k in ("jepa_joint", "jepa_lm_hide_fast", "jepa_clean_action", "jepa_blind_text"):
+        if not 0 <= getattr(a, k) <= 1:
+            error(f"--{k.replace('_', '-')} {getattr(a, k)}: a share, 0 to 1")
+    if not (math.isfinite(a.jepa_lm_queries) and a.jepa_lm_queries >= 0) or a.jepa_lm_warmup < 0 or not a.jepa_lm_layer:
+        error("--jepa-lm-queries and --jepa-lm-warmup must be 0 or more, and --jepa-lm-layer a layer's number, or below 0 to count from the last")
+    for k in ("jepa_joint", "jepa_lm_queries", "jepa_clean_action"):
+        if getattr(a, k) and not a.jepa_future:
+            error(f"--{k.replace('_', '-')} needs --jepa-future 1")
+    for k in ("jepa_target_layer", "jepa_steps"):
+        if getattr(a, k) and not a.jepa_future:
+            error(f"--{k.replace('_', '-')} needs --jepa-future 1")
+    if not 0 <= a.jepa_target_layer < LAYERS:
+        error(f"--jepa-target-layer {a.jepa_target_layer}: 1 to {LAYERS - 1}, or 0 for the last")
+    try:
+        a.jepa_steps = ",".join(map(str, steps_of(a.jepa_steps)))
+    except ValueError as e:
+        error(str(e))
+    if a.jepa_steps and a.v2_data != "bridge":
+        error("--jepa-steps is for --v2-data bridge; the mix takes its future frames from OPI_V2_VIDEO_SECONDS (0.8,1.6)")
+    if a.jepa_clean_action and a.jepa_bidir:
+        error("--jepa-clean-action with --jepa-bidir: the rows read a clean copy of the actions or the noisy ones, not both; set one of them to 0")
+    if a.jepa_lm_queries and not str(a.lm).startswith("qwen3"):
+        error(f"--jepa-lm-queries needs a Qwen3 LM (fast_lm.py), not --lm {a.lm}")
     if not a.jepa_future:
         return
     if a.stage != "2b" or a.recipe != "v2" and not any((a.history, a.reasoning, a.value, a.quality)):
@@ -336,20 +660,40 @@ def settle_arguments(a, error):
             error("--jepa-future 1 needs the loader's future frames: not --video-all 0 or --video-augment 0")
 
 
+SWITCHES = ("jepa_joint", "jepa_lm_queries", "jepa_clean_action")
+WITH = dict(jepa_joint=(), jepa_lm_queries=("jepa_lm_warmup", "jepa_lm_layer", "jepa_lm_hide_fast"), jepa_clean_action=("jepa_blind_text",))
+
+
 def check_resume(a, was: dict):
-    """(what a resume may never change, what it may with --allow-resume-changes). A checkpoint without these settings had them off."""
+    """(what a resume may never change, what it may with --allow-resume-changes). A checkpoint without these settings had them off. Another target layer
+    is a ValueError that says why."""
     on = int(was.get("jepa_future") or 0)
     if on != a.jepa_future:
         return [f"jepa_future={on}, not {a.jepa_future}"], []
     if not on:
         return [], []
+    layer = int(was.get("jepa_target_layer") or 0)          # none: a checkpoint from before the flag, whose targets are the last layer's
+    if layer != a.jepa_target_layer:
+        name = lambda x: f"{x} ({f'layer {x}' if x else 'the last layer'} of V-JEPA 2)"
+        raise ValueError(f"the checkpoint was made with jepa_target_layer={name(layer)}, not {name(a.jepa_target_layer)}: its rows learned to predict that layer's "
+                         "features, and another layer's changes have another size and meaning, so its heads would start far off and the FVU would not be comparable; "
+                         f"go on with --jepa-target-layer {layer}")
     differ = lambda ks: [f"{k}={was.get(k)}, not {getattr(a, k)}" for k in ks if was.get(k) != getattr(a, k)]
     fixed, free = differ(("jepa_tokens", "jepa_model", "video_all")), differ(("jepa_weight", "jepa_action_warm_steps"))
     share = float(was.get("jepa_bidir") or 0)          # none: a checkpoint from before the flag
     if share != a.jepa_bidir:
         free.append(f"jepa_bidir={share:g}, not {a.jepa_bidir:g}")
+    for k in SWITCHES:                                      # none: a checkpoint from before 30 Dec (evening), without them
+        old, now = float(was.get(k) or 0), getattr(a, k)
+        if old != now:
+            free.append(f"{k}={old:g}, not {now:g}" + (", which starts here" if not old else ", which ends here" if not now else ""))
+        free += differ([x for x in WITH[k] if x in was]) if old and now else []
+    if (was.get("jepa_steps") or "") != a.jepa_steps:
+        free.append(f"jepa_steps={was.get('jepa_steps') or 'none'}, not {a.jepa_steps or 'none'}")
     if starts_again(a, was):
         free.append("jepa_look=0, not 1: the rows that predict the future start again, every other weight goes on")
+        if a.jepa_joint or a.jepa_lm_queries:
+            fixed.append("jepa_look=0: go on with --jepa-look 1 alone first, and add --jepa-joint and --jepa-lm-queries at a later resume")
     elif int(was.get("jepa_look") or 0) != a.jepa_look:
         fixed.append(f"jepa_look={was.get('jepa_look') or 0}, not {a.jepa_look}")
     return fixed, free
@@ -399,9 +743,74 @@ def new_rows(ck: dict, vla, opt) -> dict:
     return out
 
 
-def fvu(s: dict, more="") -> float:
+# ---------- A checkpoint without the joint head or the LM's queries goes on with them, or the other way round ----------
+LATER = ("jepa.joint.", "jepa_lm.")
+
+
+def part_clock(flag, start, a, was: dict, step) -> int:
+    """The step that a part's own warm-up counts from: the resume that switched it on, else what the checkpoint says (0 in a new run)."""
+    return int(step if not was.get(flag) else was.get(start) or 0)
+
+
+def fit_parts(ck: dict, vla, opt, table=None) -> tuple[dict, str]:
+    """(ck for this model and optimiser, what was done or ""). The parts of LATER that the checkpoint lacks start new: the weights that a new run gives
+    them (make_parts; the queries at the size of the checkpoint's word vectors, table), also in the evaluation EMA, and AdamW knows
+    nothing of them yet. Those that the model lacks are dropped. Everything else is the checkpoint's to the last bit. With the
+    same parts on both sides ck comes back as it is. On several GPUs each does this to its own file: these parts are whole on every one."""
+    has, own = ck["model"], dict(vla.named_parameters())
+    later = lambda ks: [k for k in ks if k.startswith(LATER)]
+    new, gone = [k for k in later(own) if k not in has], [k for k in later(has) if k not in own]
+    if not new and not gone:
+        return ck, ""
+    rows, asks = make_parts(**vla.jepa_args)
+    if asks is not None:
+        table = has["lm.hf.model.embed_tokens.weight"] if table is None else table
+        asks.set_size(table.float().pow(2).mean().sqrt().item())
+    fresh = {f"{at}.{n}": p.detach().float().cpu() for at, m in (("jepa", rows), ("jepa_lm", asks)) if m is not None for n, p in m.named_parameters()}
+    fit = lambda d: {**{k: v for k, v in d.items() if k not in gone}, **{k: fresh[k].clone() for k in new}}
+    out = dict(ck, model=fit(has))
+    if ck.get("eval_ema"):
+        out["eval_ema"] = dict(ck["eval_ema"], shadow=fit(ck["eval_ema"]["shadow"]))
+    # AdamW numbers its weights group by group. In every run the rows' weights and then the queries' end the groups they are in
+    # (train.groups_of), in the order of the state dict; with weight decay the matrices of the linear layers are in a group of their own.
+    name = {id(p): n for n, p in own.items()}
+    order = lambda ks: [k for at in ("jepa.", "jepa_lm.") for k in ks if k.startswith(at)]
+    matrix = lambda k: k.endswith(".weight") and (has[k] if k in has else own[k]).dim() == 2
+    groups = [[name[id(p)] for p in g["params"]] for g in opt.param_groups]
+    mine = [bool(order(g)) for g in groups]
+    before = []
+    for g, m in zip(groups, mine):
+        rest = [k for k in g if k not in set(order(g))]
+        alike = order(has) if sum(mine) == 1 else [k for k in order(has) if matrix(k) == matrix(order(g)[0])] if m else []
+        before.append((rest + alike) if m else rest)
+    was = [(i, g) for g in ck["opt"]["param_groups"] for i in g["params"]]
+    at = {k: x for k, x in zip([k for g in before for k in g], was)}
+    if len(was) != sum(map(len, before)) or len(at) != len(was):
+        raise SystemExit(f"the checkpoint's optimiser holds {len(was)} weights, not the {sum(map(len, before))} of its model")
+    state, param_groups, n = {}, [], 0
+    for g, now in zip(groups, opt.param_groups):
+        for i, k in enumerate(g):
+            if k in at and at[k][0] in ck["opt"]["state"]:
+                state[n + i] = ck["opt"]["state"][at[k][0]]
+                if state[n + i]["exp_avg"].shape != local(own[k]).shape:
+                    raise SystemExit(f"the checkpoint's optimiser is not in this model's order: {k}")
+        kept = next(k for k in g if k in at)
+        param_groups.append(dict(at[kept][1], params=list(range(n, n + len(g))), name=now["name"]))
+        n += len(g)
+    out["opt"] = dict(ck["opt"], state=state, param_groups=param_groups)
+    what = lambda ks: " and ".join(["the joint target's head"] * any(".joint." in k for k in ks) + ["the LM's queries"] * ("jepa_lm.query" in ks))
+    said = "; ".join(f"{what(ks)} {does} ({len(ks)} weights)" for ks, does in ((new, "start new"), (gone, "end here")) if ks)
+    return out, said + "; every other weight, average and optimiser state goes on"
+
+
+def local(p):
+    """This GPU's piece of a sharded weight, or the weight."""
+    return p.to_local() if hasattr(p, "to_local") else p
+
+
+def fvu(s: dict, more="", of="jepa_") -> float:
     """The fraction of the change left unexplained, from sums of terms(): the mean over the future frames that have a target."""
-    r = [s[f"jepa_num{more}{f}"] / s[f"jepa_den{more}{f}"] for f in range(N_FUTURE) if s[f"jepa_den{more}{f}"] > 0]
+    r = [s[f"{of}num{more}{f}"] / s[f"{of}den{more}{f}"] for f in range(N_FUTURE) if s[f"{of}den{more}{f}"] > 0]
     return sum(r) / len(r) if r else float("nan")
 
 
@@ -416,12 +825,26 @@ def shares(s: dict) -> dict:
             out.update(jepa_fvu_bidir=fvu(s, "_bidir"))
             if all(rest[f"jepa_den{f}"] > 1e-6 * s[f"jepa_den{f}"] for f in range(N_FUTURE)):
                 out.update(jepa_fvu_oneway=fvu(rest))
+        if any(s.get(k, 0) > 0 for k in CLEAN_KEYS if "den" in k):          # --jepa-clean-action: likewise
+            rest = {f"jepa_{k}{f}": s[f"jepa_{k}{f}"] - s[f"jepa_{k}_clean{f}"] for k in ("num", "den") for f in range(N_FUTURE)}
+            out.update(jepa_fvu_clean=fvu(s, "_clean"))
+            if all(rest[f"jepa_den{f}"] > 1e-6 * s[f"jepa_den{f}"] for f in range(N_FUTURE)):
+                out.update(jepa_fvu_no_action=fvu(rest))
+        if s.get("jepa_joint_n"):
+            out.update(jepa_joint_loss=s["jepa_joint_sum"] / s["jepa_joint_n"], jepa_joint_cos=s["jepa_joint_cos"] / s["jepa_frames"],
+                       jepa_joint_copy_cos=s["jepa_joint_copy_cos"] / s["jepa_frames"])
+    if s.get("jepa_lm_n"):
+        out.update(jepa_lm_loss=s["jepa_lm_sum"] / s["jepa_lm_n"])
+        out.update({f"jepa_lm_fvu{m}": fvu(s, m, "jepa_lm_") for m in ("", "_moving", "_hidden", "_seen") if any(s[f"jepa_lm_den{m}{f}"] > 0 for f in range(N_FUTURE))})
     out.update({f"flow_jepa_{k}": s[f"jepa_flow_{k}"] / s[f"jepa_n_{k}"] for k in ("open", "closed", "bidir") if s[f"jepa_n_{k}"]})
     return {k: round(float(v), 5) for k, v in out.items()}
 
 
+GRADIENTS = 8          # validate: the first so many batches are asked for lm_gradients, two samples of each
+
+
 @torch.no_grad()
-def validate(vla, loader, enc, device, amp, share, steps=10, bidir=False) -> dict:
+def validate(vla, loader, enc, device, amp, share, steps=10, bidir=False, joint=0.0, clean=False, gradients=False) -> dict:
     """The rows on held-out frames with fixed draws, over all of them and by source. The rows read no action here, as the server serves by default:
       jepa_fvu, jepa_fvu_moving, ...  shares(); jepa_fvu_0 and _1: each future frame alone
       jepa_pair_gap      the prediction's FVU against the change in another sample of its robot, minus that against its own: 0 for a model
@@ -434,7 +857,18 @@ def validate(vla, loader, enc, device, amp, share, steps=10, bidir=False) -> dic
                          another sample of its robot. Clean is noise time 0 here (1 is pure noise), given as the least one training draws. Both
                          over the same samples, and over the steps that both chunks have
       jepa_action_cond_gap            other - own. Above 0: the prediction follows the action it is given
-      jepa_mae_bidir, jepa_use_bidir  the sampled chunk's error under --jepa-bidir-serve 1, and bidir / real - 1. Below 0: serving both ways is better"""
+      jepa_mae_bidir, jepa_use_bidir  the sampled chunk's error under --jepa-bidir-serve 1, and bidir / real - 1. Below 0: serving both ways is better
+    joint (this step's --jepa-joint share, above 0):
+      jepa_joint_loss, _cos           joint_terms: the loss, and the cosine with the features of [now, future] as one clip
+      jepa_joint_copy_cos, _swap_cos  the cosine that [now, now] scores as the guess, and that of the prediction with the same target of another sample of
+                         its robot. A prediction that knows this scene's future is above both
+    clean (--jepa-clean-action above 0), as bidir's own, other and gap but through the clean copy:
+      jepa_fvu_clean_own, _other, jepa_action_cond_gap; jepa_action_cond_share, that gap over 1 - own, the change that is explained at all;
+      jepa_fvu_blind_own, _other, jepa_action_cond_gap_blind      the same with the instruction hidden from the rows
+    a model with --jepa-lm-queries:
+      jepa_lm_loss, jepa_lm_fvu, _moving   lm_terms, where no query reads a FAST token
+      jepa_lm_grad_cos, jepa_lm_grad_ratio (gradients: on one GPU, over the first GRADIENTS batches that have both) lm_gradients: near or above 0
+                         the two losses do not work against each other in the LM; clearly below 0 they do"""
     import v2 as W
     from batches import to_device
     tot: dict = {}
@@ -443,10 +877,16 @@ def validate(vla, loader, enc, device, amp, share, steps=10, bidir=False) -> dic
         b = to_device(b, device)
         gen, got = torch.Generator().manual_seed(40_000 + i), {}
         with amp:
-            b = with_targets(b, enc)
+            b = with_targets(b, enc, **(dict(joint=True) if joint > 0 else {}))
             _, img = W.image_tokens(vla, b, False)
             emb = W.lm_inputs(vla, b, img, torch.zeros(len(b["ids"])) if vla.v2.quality is not None else None)
-            _, kv = vla.lm(emb, b["attn"], b["pos"], capture=True)
+            asked = b if vla.jepa_lm is None else dict(b, jepa_lm=vla.jepa_lm.ask(b, vla.n_image, fast=vla.expert.fast))
+            _, kv = vla.lm(emb, b["attn"], b["pos"], capture=True, **({} if asked is b else dict(reads=V.lm_reads(asked))))
+            if asked is not b:
+                got.update({k: float(v) for k, v in lm_terms(asked, joint).items()})
+                g = lm_gradients(vla, b, joint) if gradients and i < GRADIENTS else None
+                if g is not None:
+                    got.update(grad_cos=g[0], grad_ratio=g[1], grad_n=1.0)
             ctx = vla.expert.context(kv, b["pos"], b["read_mask"], vla.lm.rope)
             noise, one = torch.randn(b["actions"].shape, generator=gen).to(device), torch.ones(len(b["ids"]), device=device)
             _, feats = vla.jepa_pass(ctx, noise, one, b, keep=tuple(range(1, len(vla.expert.layers) + 1)))
@@ -457,16 +897,25 @@ def validate(vla, loader, enc, device, amp, share, steps=10, bidir=False) -> dic
             for name, delta in (("own", b["jepa_delta"]), ("other", b["jepa_delta"][q])):
                 t = vla.jepa.terms(pred, dict(jepa_ok=(p >= 0)[:, None].expand(-1, N_FUTURE), jepa_delta=delta))
                 got.update({f"{name}_{k}": float(v) for k, v in t.items()})
+            if joint > 0:
+                both = vla.jepa.predict_joint(feats)
+                got.update({k: float(v) for k, v in joint_terms(both, b, b["jepa_ok"]).items()})
+                cos = F.cosine_similarity(both, b["jepa_both"][q], dim=-1, eps=1e-6).mean(2) * (p >= 0)[:, None]
+                got.update(swap_cos=float(cos.sum()), swap_n=float((p >= 0).sum() * N_FUTURE))
             acts = b["action_mask"].any(1)
             p = torch.tensor(W.same_robot(b, b["jepa_ok"].all(1) & acts), device=device)
-            if bidir and bool((p >= 0).any()):
-                q, clean, more = p.clamp(min=0), torch.full_like(one, V.S1.TAU_MIN), dict(jepa_bidir=p >= 0)
+            if (bidir or clean) and bool((p >= 0).any()):
+                q, least, more = p.clamp(min=0), torch.full_like(one, V.S1.TAU_MIN), dict(jepa_bidir=p >= 0) if bidir else dict(jepa_clean=p >= 0)
                 if "action_valid" in b:
                     more["action_valid"] = b["action_valid"].bool() & b["action_valid"].bool()[q]
                 for name, x in (("own", b["actions"]), ("other", b["actions"][q])):
-                    _, f = vla.jepa_pass(ctx, x, clean, dict(b, **more))
-                    t = vla.jepa.terms(vla.jepa.predict(f), dict(jepa_ok=(p >= 0)[:, None].expand(-1, N_FUTURE), jepa_delta=b["jepa_delta"]))
-                    got.update({f"with_{name}_{k}": float(v) for k, v in t.items()})
+                    for way in ("with",) if bidir else ("with", "blind"):
+                        if bidir:
+                            _, f = vla.jepa_pass(ctx, x, least, dict(b, **more))
+                        else:
+                            _, f = vla.jepa_pass(ctx, noise, one, dict(b, **more, jepa_copy=x, jepa_blind=(p >= 0) & (way == "blind")))
+                        t = vla.jepa.terms(vla.jepa.predict(f), dict(jepa_ok=(p >= 0)[:, None].expand(-1, N_FUTURE), jepa_delta=b["jepa_delta"]))
+                        got.update({f"{way}_{name}_{k}": float(v) for k, v in t.items()})
             p = torch.tensor(W.same_robot(b, acts), device=device)
             if bool((p >= 0).any()):
                 q, m = p.clamp(min=0), b["action_mask"].float() * (p >= 0)[:, None]
@@ -500,6 +949,16 @@ def validate(vla, loader, enc, device, amp, share, steps=10, bidir=False) -> dic
                 out.update(jepa_mae_bidir=t["mae_bidir"] / t["mae_n"], jepa_use_bidir=t["mae_bidir"] / t["mae_real"] - 1)
         if part("with_own_"):
             own, other = fvu(part("with_own_")), fvu(part("with_other_"))
-            out.update(jepa_fvu_bidir_own=own, jepa_fvu_bidir_other=other, jepa_action_cond_gap=other - own)
+            out.update(jepa_fvu_bidir_own=own, jepa_fvu_bidir_other=other, jepa_action_cond_gap=other - own) if bidir else out.update(
+                jepa_fvu_clean_own=own, jepa_fvu_clean_other=other, jepa_action_cond_gap=other - own)
+            if not bidir and own < 1:
+                out.update(jepa_action_cond_share=(other - own) / (1 - own))
+        if part("blind_own_"):
+            own, other = fvu(part("blind_own_")), fvu(part("blind_other_"))
+            out.update(jepa_fvu_blind_own=own, jepa_fvu_blind_other=other, jepa_action_cond_gap_blind=other - own)
+        if t.get("swap_n"):
+            out.update(jepa_joint_swap_cos=t["swap_cos"] / t["swap_n"])
+        if t.get("grad_n"):
+            out.update(jepa_lm_grad_cos=t["grad_cos"] / t["grad_n"], jepa_lm_grad_ratio=t["grad_ratio"] / t["grad_n"])
         return {**{k: round(v, 5) for k, v in out.items() if v == v}, "jepa_frames": int(t["jepa_frames"])}
     return dict(line(tot.pop("")), per_source={k: line(t) for k, t in sorted(tot.items())}) if tot else {}

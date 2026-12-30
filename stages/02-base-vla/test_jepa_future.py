@@ -583,6 +583,8 @@ def differs(x, y, at=""):
 
 
 SMALL = ("--steps", "4", "--val-every", "2", "--quality-start", "2", "--text-ratio", "0.25")
+LATER = {"jepa_joint", "jepa_lm_queries", "jepa_lm_warmup", "jepa_lm_layer", "jepa_lm_hide_fast", "jepa_clean_action", "jepa_blind_text",
+         "jepa_target_layer", "jepa_steps"}          # after all three
 
 
 @parametrize("video", [True, False])
@@ -596,7 +598,8 @@ def test_off_is_before(runs, request, video, ref):
     assert [without(r) for r in was] == [without(r) for r in now] and not any("jepa" in k for k in new["model"])
     assert {"gen", "torch_rng", "model", "opt"} <= old.keys() and differs(old, new) == []
     had = set(J.OFF) & set(old["args"])
-    assert {k: v for k, v in new["args"].items() if k in J.OFF} == J.OFF and had == dict(before=set(), blind=set(J.OFF) - {"jepa_look", "jepa_bidir"}, oneway=set(J.OFF) - {"jepa_bidir"})[ref]
+    assert {k: v for k, v in new["args"].items() if k in J.OFF} == J.OFF and had == dict(
+        before=set(), blind=set(J.OFF) - LATER - {"jepa_look", "jepa_bidir"}, oneway=set(J.OFF) - LATER - {"jepa_bidir"})[ref]
 
 
 @parametrize("draws", [1, 4])
