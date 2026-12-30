@@ -98,6 +98,11 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                                      (so100_arm in the checkpoint). With --robot so100 or so101. A
                                      checkpoint that reads the clean latent also needs --robot-store
                                      <so100_v3>, only for its meta/latent_stats.json
+                --so100-gripper S,O  with --so100-arm: what this arm's gripper reads shut and as wide open as the
+                                     task needs, in 0 ... 100 after the client's signs and offsets, in place of the typical arm's range, for
+                                     the state and the target. The model says how open as a share of that range,
+                                     so without the option the jaws cannot be told to open past the typical
+                                     arm's upper end (about 44 of 100). The five joints are scaled as without it
                 --so100-relative     arm targets relative to the state, as OPI_V2_SO100_RELATIVE trained
                                      (only for a checkpoint that does not say; the scale is the checkpoint's)
                 --so100-calib FILE   so100_calib.py's verdicts, for a community SO-100 store: a set the
@@ -194,11 +199,22 @@ def video_settings(a: dict):
 RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quality=True, act_dim=32, pad_mask=1,
                  state_clip=5.0, action_clip=2.0, action_scale="symmetric")
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
-                robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, clean_latent=None)
+                robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, so100_gripper=None, clean_latent=None)
 SO100_ARMS = ("degrees", "percent", "old")
 NO_DEGREES = ("the checkpoint does not say how many degrees a unit of a joint counted in -100 ... 100 was in its run (so100_degrees), "
               "and by another number the arm would move too far or not far enough")
 SO100_DEGREES_BEFORE = np.degrees([1.91986, 1.74533, 1.69, 1.65806, 2.79253]) / 100      # v2_frames.SO100_DEGREES until 26 December: the SO-101 description's limits
+
+
+def gripper_ends(text) -> tuple[float, float]:
+    """--so100-gripper SHUT,OPEN as two numbers."""
+    try:
+        lo, hi = (float(x) for x in str(text).split(","))
+    except ValueError:
+        lo, hi = np.nan, np.nan
+    if not (0 <= lo and lo + 5 <= hi <= 100):                 # also false for nan
+        raise SystemExit(f"--so100-gripper {text}: two numbers, shut and open, such as 0,80: within 0 ... 100, the second at least 5 above the first")
+    return lo, hi
 
 
 class RobotNorm:
@@ -213,6 +229,7 @@ class RobotNorm:
     action_clip: the checkpoint's --state-clip and --action-clip (None: the v2 loader's). action_scale: the checkpoint's
     OPI_V2_ACTION_SCALE."""
     new = False                            # new_arm: an arm the run never saw
+    gripper = None                         # and its --so100-gripper
 
     def __init__(self, store, key=None, relative=False, calib=None, state_clip=None, action_clip=None, scale="range",
                  action_scale="range", scales=None, degrees=None):
@@ -266,13 +283,14 @@ class RobotNorm:
         self.a_lo, self.a_hi = self.n.a_lo, self.n.a_hi
 
     @classmethod
-    def new_arm(cls, units, arm, scale, state_clip=None, action_clip=None, action_scale="symmetric", store=None, degrees=None):
+    def new_arm(cls, units, arm, scale, state_clip=None, action_clip=None, action_scale="symmetric", store=None, degrees=None, gripper=None):
         """An SO-100/101 that the run never saw, without statistics of its own. units: how it counts its joints (SO100_ARMS).
         scale: the run's five degrees, the same on every arm, so the chunk needs nothing else. arm: the checkpoint's so100_arm
         (v2_frames.so100_arm), the typical range of the training arms of the same calibration, for the state and the
         gripper. shoulder_lift counts the other way under the present calibration, so it is turned over, as in training.
         degrees: for an arm in percent, what a unit was in the run (trained_degrees).
-        store: a packed SO-100 store, only for the statistics of its picture latents."""
+        store: a packed SO-100 store, only for the statistics of its picture latents. gripper: this arm's own (shut, open) in place of
+        the typical gripper range, for the state and the target."""
         sys.path.insert(0, str(HERE.parent / "06-v2-data"))
         import v2_frames as VF
         from convert import DIM_MASK
@@ -287,7 +305,7 @@ class RobotNorm:
         if units == "percent" and degrees is None:
             raise SystemExit(f"--so100-arm percent: {NO_DEGREES}. An arm that counts in degrees can be served (--so100-arm degrees)")
         per = np.asarray(degrees, np.float64) if units == "percent" else np.ones(5)
-        ends = lambda d, j: [*(np.array(arm[kind]["state"][j]) / per).tolist(), 0.0, float(arm[kind][f"gripper_{d}"][j])]
+        ends = lambda d, j: [*(np.array(arm[kind]["state"][j]) / per).tolist(), 0.0, float(gripper[j] if gripper else arm[kind][f"gripper_{d}"][j])]
         self = cls.__new__(cls)
         self.new, self.key, self.source, self.embodiment = True, f"new arm, {units}", "so100_v3", "so100"
         stats = dict(source=self.source, state_angles=[], gripper_state="minmax", gripper_action="minmax",
@@ -296,10 +314,11 @@ class RobotNorm:
                                VF.ACTION_CLIP if action_clip is None else action_clip, action_scale)
         VF.use_scale(self.n, np.array([float(x) for x in scale.split(",")]) / per)
         self.stats_file = Path(store) / "meta" / "stats.json" if store else None
-        self.stats_sha = hashlib.sha256(json.dumps([units, arm[kind]], sort_keys=True).encode()).hexdigest()
+        self.stats_sha = hashlib.sha256(json.dumps([units, arm[kind], *([list(gripper)] if gripper else [])], sort_keys=True).encode()).hexdigest()
         self.action_stats = self.key_stats = None
         self.two_wrists, self.robots, self.rate, self.horizon = False, [], 5.0, VF.CHUNK
         self.turn, self.community, self.calib, self.relative = self.n.turn, False, "", True
+        self.gripper = gripper
         self.dim_mask = np.array(DIM_MASK["so100"], bool)
         self.a_lo, self.a_hi = self.n.a_lo, self.n.a_hi
         return self
@@ -516,9 +535,11 @@ class Policy:
         allow = bool(getattr(args, "allow_mismatch", False))
         if getattr(args, "robot_store", None) or getattr(args, "so100_arm", None):      # another robot's v2 store, or a new SO-100 (setup_v2 checks it is a v2 checkpoint)
             self.norm = self.robot_norm(getattr(args, "robot_store", None), getattr(args, "stats_key", None), getattr(args, "so100_arm", None),
-                                        getattr(args, "so100_relative", None), getattr(args, "so100_calib", None), allow)
+                                        getattr(args, "so100_relative", None), getattr(args, "so100_calib", None), allow, getattr(args, "so100_gripper", None))
             stats_file = self.norm.stats_file
         else:
+            if getattr(args, "so100_gripper", None) is not None:
+                raise SystemExit("--so100-gripper needs --so100-arm")
             if any(getattr(args, k, None) for k in ("stats_key", "so100_relative", "so100_calib")):
                 raise SystemExit("--stats-key, --so100-relative and --so100-calib need --robot-store")
             stats_file = Path(args.stats) if args.stats else Paths(args.data_root).store_meta / "stats.json"
@@ -616,22 +637,24 @@ class Policy:
             self.flow.forget()
         return np.float32(took)
 
-    def robot_norm(self, store=None, key=None, arm=None, asked=None, calib=None, allow=False) -> RobotNorm:
+    def robot_norm(self, store=None, key=None, arm=None, asked=None, calib=None, allow=False, gripper=None) -> RobotNorm:
         """The RobotNorm of a robot under this checkpoint: its clips, its action scale and, for the SO-100 family, its own relative targets
         and their scale. store and key: a packed store and its statistics entry; arm: a new SO-100/101 instead
-        (RobotNorm.new_arm). asked: --so100-relative. A setting that is not the run's stops the server, or with allow
+        (RobotNorm.new_arm), gripper: its --so100-gripper. asked: --so100-relative. A setting that is not the run's stops the server, or with allow
         only warns; the chunk is scaled back by the checkpoint's numbers either way. suite_server.py calls this too."""
         i, trained = self.info, self.info.get("so100_relative")       # trained None: the run does not say
         if trained is None and self.so100_scales is not None:
             trained = bool(self.so100_scales)
         if asked and trained is False:
             raise SystemExit("--so100-relative: this checkpoint trained on absolute SO-100 targets")
+        if gripper is not None and not arm:
+            raise SystemExit("--so100-gripper needs --so100-arm: a recorded set has a gripper range of its own")
         clips = dict(state_clip=i["state_clip"], action_clip=i["action_clip"], action_scale=i["action_scale"])
         if arm:
             if key or asked or calib:
                 raise SystemExit("--so100-arm is an arm the run never saw: no --stats-key, --so100-relative or --so100-calib")
             norm, so100 = RobotNorm.new_arm(arm, self.so100_arm, i.get("so100_scale") if trained else None, store=store,
-                                            degrees=i.get("so100_degrees"), **clips), True
+                                            degrees=i.get("so100_degrees"), gripper=gripper_ends(gripper) if gripper is not None else None, **clips), True
         else:
             so100 = json.loads((Path(store) / "meta" / "info.json").read_text())["embodiment"] == "so100"
             norm = RobotNorm(store, key, relative=bool(asked or (trained and so100)), calib=calib, scale=i.get("so100_scale") or "range",
@@ -688,6 +711,8 @@ class Policy:
                                dim_mask=self.dim_mask.tolist(), relative=bool(rn is not None and rn.relative),
                                arm_scale=np.round(rn.n.rel_m, 4).tolist() if rn is not None and rn.n.rel_m is not None else None,      # the store's units
                                turned_slots=list(rn.turn) if rn is not None else [])
+        if rn is not None and rn.gripper:
+            self.info["v2"]["gripper_range"] = list(rn.gripper)
 
         self.setup_latent(args, given.get("clean_latent", "auto"))
 
@@ -708,7 +733,8 @@ class Policy:
         name = rn.source if rn is not None else "bridge"
         keys = (self.info.get("key_stats") or {}).get(name)
         if rn is not None and rn.new:                 # no statistics of its own: nothing to compare
-            print(f"{rn.key}: chunks scaled by the run's {self.info.get('so100_scale')} degrees; its state and gripper by the training arms' typical range", flush=True)
+            print(f"{rn.key}: chunks scaled by the run's {self.info.get('so100_scale')} degrees; its state and gripper by the training arms' typical range"
+                  + (f", but the gripper by this arm's own {rn.gripper[0]:g} to {rn.gripper[1]:g}" if rn.gripper else ""), flush=True)
         elif rn is not None and keys:                   # by entry: the store may have gained sets since
             if rn.key not in keys:
                 print(f"WARNING the run had no set {rn.key} of {name}: its scaling is new to the checkpoint", flush=True)
@@ -1111,6 +1137,8 @@ def main():
     g2.add_argument("--so100-arm", default=None, choices=SO100_ARMS,
                     help="an SO-100/101 the run never saw, without statistics of its own: how it counts its joints (LeRobot's present "
                          "calibration in degrees or in percent of the range, or the old one)")
+    g2.add_argument("--so100-gripper", default=None, metavar="SHUT,OPEN",
+                    help="with --so100-arm: this arm's own gripper range in 0 ... 100 after the client's --joint-signs and --joint-offsets, such as 0,80 (default: the typical arm's, which ends at about 44)")
     g2.add_argument("--allow-mismatch", action="store_true",
                     help="serve although the robot tag, the statistics, --quality, OPI_V2_SO100_RELATIVE and _SCALE or how the run took this "
                          "SO-100 set are not what it trained with (a warning instead of a refusal)")

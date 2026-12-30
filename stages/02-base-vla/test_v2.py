@@ -95,6 +95,7 @@ Tests:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import math
@@ -4957,6 +4958,17 @@ def test_serve_new_arm():
                     lo, hi = np.array(took["so100_arm"]["new"]["state"])
                     assert np.allclose(o["state_norm"][:5], np.clip(sign * (2 * (st[:5] * unit - lo) / (hi - lo) - 1), -5, 5), atol=1e-4)
             assert worst < 1e-5, worst
+            # --so100-gripper: this arm's own jaws, in and out; the five joints are the same to the last bit, and without it nothing is new
+            st, g = np.array([3, -40, 60, 50, -20, 0, 24], np.float32), np.linspace(-0.2, 1.2, 8).astype(np.float32)
+            chunk = np.c_[np.tile(np.linspace(-1, 1, 6), (8, 1)), g].astype(np.float32)
+            plain, wide = (_policy(path, robot="so101", so100_arm="degrees", **kw) for kw in ({}, dict(so100_gripper="10,80")))
+            a, b = answer(plain, chunk, st), answer(wide, chunk, st)
+            lo, hi = took["so100_arm"]["new"]["gripper_state"]
+            assert np.isclose(a["state_norm"][6], np.clip((24 - lo) / (hi - lo), 0, 1)) and np.isclose(b["state_norm"][6], 0.2)
+            assert np.array_equal(a["state_norm"][:6], b["state_norm"][:6]) and np.array_equal(a["chunk_raw"][:, :6], b["chunk_raw"][:, :6])
+            assert np.allclose(b["chunk_raw"][:, 6], 10 + 70 * np.clip(g, 0, 1), atol=1e-4) and a["chunk_raw"][:, 6].max() <= took["so100_arm"]["new"]["gripper_action"][1] + 1e-4
+            assert "gripper_range" not in plain.info["v2"] and wide.info["v2"]["gripper_range"] == [10, 80] and plain.info["stats_sha256"] != wide.info["stats_sha256"]
+            assert plain.info["stats_sha256"] == hashlib.sha256(json.dumps(["degrees", took["so100_arm"]["new"]], sort_keys=True).encode()).hexdigest()      # as before the option
             # a setting here that is not the checkpoint's
             new = dict(robot="so100", so100_arm="degrees")
             old = dict(robot="so100", robot_store=str(root / "so100_v1"), stats_key="so100_v1/a/old", so100_calib=str(calib))
@@ -4995,7 +5007,9 @@ def test_serve_new_arm():
                                     (dict(so100_scale="symmetric", fast_settings=None), new, "one scale in degrees"), (dict(so100_arm=None), new, "no typical range"),
                                     (dict(so100_arm=dict(old=took["so100_arm"]["old"])), new, "no typical range"), ({}, dict(new, stats_key="x"), "no --stats-key"),
                                     (dict(so100_degrees=None), arm, "--so100-arm degrees"), (dict(so100_degrees=None), kept, "does not say how many degrees"),
-                                    ({}, dict(so100_arm="degrees"), "so100 or so101")):
+                                    ({}, dict(so100_arm="degrees"), "so100 or so101"), ({}, dict(so100_gripper="0,80"), "needs --so100-arm"),
+                                    ({}, dict(kept, so100_gripper="0,80"), "needs --so100-arm"), *(({}, dict(new, so100_gripper=g), "shut and open")
+                                                                                                   for g in ("80,0", "0", "0,101", "-1,50", "x,y", "nan,50", "10,12"))):
                 save(**change)
                 got, _ = _said(_policy, path, **kw)
                 assert why in got, (change, kw, got)

@@ -22,6 +22,7 @@ uv run stages/02-base-vla/sim_server.py --ckpt final.pt --ema --port 8000 \
 
 - Use `final.pt`. Do not use `--ema` with `ckpt/latest.pt`.
 - Keep `--robot so101 --so100-arm degrees` for an SO-100 too, with or without a wrist camera.
+- **Must the jaws open well past 44 of 100, say to 60 or more?** By default they cannot: the model opens them as a share of what the training arms used, which ends at about 44. Add `--so100-gripper 0,80` to the command: what the gripper reads shut, and as wide open as your task needs. To find the second number, open the limp jaws by hand around the object, with a little room, and read the gripper's `now` in a dry run (section 4). If you use `--joint-signs` or `--joint-offsets` for the gripper, convert first: with sign 1 it is `now` + offset, with sign -1 it is 100 - `now` + offset; shut is then the smaller number, near 0. Use 0 for shut unless the closed jaws read clearly above it, and never read it with an object between them. Then restart the server. Do not simply give `0,100`: on recordings of 30 new arms the gripper's error was then a third higher than without the option. For smaller openings leave it out.
 - `so100_v3` is a folder that holds one small file from us, `so100_v3/meta/latent_stats.json`. Keep the folder's name. The model also reads each picture through the Wan video encoder. Fetch that once with `uv run stages/00-set-the-table/data/p8_latents.py --fetch`. Without the two, replace `--robot-store so100_v3` with `--clean-latent skip`.
 - Wait for `serving on http://127.0.0.1:8000`. Several clients can be connected, and the model answers one call at a time. With `--reasoning on` use one arm: a second one would switch its motors on and then get no chunk until the first one disconnects.
 - Is the arm on another computer? Run `ssh -N -L 8000:127.0.0.1:8000 <gpu computer>` there and leave it open.
@@ -85,7 +86,7 @@ No arm at hand? `uv run tools/so100_kit/so100_client.py --mock-robot --seconds 1
 uv run tools/so100_kit/replay_check.py --server http://127.0.0.1:8000 --data <your LeRobot dataset folder> --out replay.json
 ```
 
-It sends recorded episodes through the server and compares the targets with what the person did. Look for an error below "standing still" and a "correlation of the move" clearly above 0. A joint far below 0 probably counts the other way. A packed store works too, such as `--data datasets/v2/so100_v3`, whose held-out episodes it takes.
+It sends recorded episodes through the server and compares the targets with what the person did. Look at the "correlation of the move" of the whole chunks first: it should be clearly above 0. An error below "standing still" is good too, but an error near it says little: it hardly grows when the model is given a wrong position. A joint far below 0 probably counts the other way. A packed store works too, such as `--data datasets/v2/so100_v3`, whose held-out episodes it takes.
 
 ## When something is wrong
 
@@ -95,6 +96,7 @@ It sends recorded episodes through the server and compares the targets with what
 | "far outside where the training arms worked" | Usually the calibration. Otherwise start from a more ordinary pose |
 | `clamped` on many lines | The model wants to move faster than allowed. In the first seconds that is the slow start. Later, and only if the direction is right and the runs so far were calm, raise `--max-step-deg` in small steps (5 is the default, 18 the most) |
 | The arm hesitates, or "slow network" | Answers should take under 0.2 s, and past 1.6 s the arm holds. Add `--compress`, or `--blend-k 0 --exec-steps 4` for fewer requests |
+| The jaws do not open wide enough | Start the server with `--so100-gripper` (section 1) |
 | Sluggish or late at the grasp | `--blend-k 0` follows the newest chunk alone (see below) |
 | Shaky | `--blend-k 0.01` is smoother (see below). More light, a firmer camera |
 | "calibration looks wrong, so the arm does not move" | Calibrate again and move each joint to both ends. `--allow-odd-range` only if the range is right for your arm |

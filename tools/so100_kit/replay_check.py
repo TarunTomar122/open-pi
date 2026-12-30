@@ -21,10 +21,12 @@ What comes out (degrees; the gripper in 0 ... 100), also as JSON with --out:
   blended    what blending.py would send at each step, for each --blend-k; 0 is the newest chunk alone, a new one every --exec-steps
     mae, hold_mae, corr   per joint: mean error, the error of standing still, and the correlation of the two trajectories
     corr_move             the same of target minus the position the chunk started from: corr is high for any policy that starts from the right
-                          place, corr_move only for one that moves the right way
+                          place, corr_move only for one that moves the right way. Averaged chunks started from several places, so theirs is
+                          the average of these places by the same weights. Whole chunks have it too, and that is the number to judge an
+                          arm by that the run never saw: an error near "standing still" can hide that the policy moves the wrong way
     gripper               shut or open (the middle of the recorded range), accuracy and the F1 score of "shut"
     jerk, true_jerk       smoothness, the mean third derivative (degrees a second cubed)
-    clamped               share of targets that the client's safety guard would have changed
+    clamped, true_clamped share of targets that the client's safety guard would have changed, and of the person's own commands
   disagree   how far two chunks, made one step apart, differ on the steps they share
 
 The server may have been started for a new arm (--so100-arm degrees: the test nearest to a friend's arm) or for one recorded set (--robot-store,
@@ -107,6 +109,7 @@ def store_units(store: Path, keys, calib: str | None) -> dict[str, str]:
     it, else measured on the store now (the tables only)."""
     import so100_calib as K
     import v2_frames as F
+    from load_options import LoadOptions
     from sources import SOURCES
     source = json.loads((store / "meta" / "info.json").read_text())["source"]
     if SOURCES[source].embodiment != "so100":
@@ -114,7 +117,7 @@ def store_units(store: Path, keys, calib: str | None) -> dict[str, str]:
     if SOURCES[source].kind != "community":                 # ArmnetBench: LeRobot's present calibration, in degrees
         return {k: "degrees" for k in keys}
     stats = json.loads((store / "meta" / "stats.json").read_text())
-    found = store.resolve().parents[1] / "derived" / "v2-quality" / "so100_calib.json"
+    found = Path(LoadOptions.from_env().resolved(store.resolve().parent).calib or "none")      # as the loader: OPI_V2_SO100_CALIB, else <data root>/derived/...
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(calib) if calib else found
         if not file.exists():
@@ -210,23 +213,35 @@ def replay(ep: Episode, server, scale, seconds, wrist_on: bool, max_steps: int |
 
 
 def through_blender(r: dict, k: float, every: int, horizon: int, guard: SafetyGuard):
-    """(the target blending.py gives at each step [n, 6], the position the newest chunk started from [n, 6], how many targets the guard changed): the
-    client's loop with answers that take no time."""
-    b, out, base, changed = ChunkBlender(k), [], [], 0
+    """(the target blending.py gives at each step [n, 6], the position the newest chunk started from [n, 6], the positions that the blended chunks started
+    from, blended alike [n, 6]: what a policy that stands still would be sent, how many targets the guard changed): the client's loop with
+    answers that take no time."""
+    b, still, out, base, start, changed = ChunkBlender(k), ChunkBlender(k), [], [], [], 0
     guard.reset(r["state"][0])
     for i in range(len(r["chunks"])):
         if i % every == 0:
             b.add(r["chunks"][i][:horizon], i)
+            still.add(np.tile(r["state"][i], (horizon, 1)), i)
         x = b.get(i)
         changed += bool(guard.filter(x, r["state"][i], i)[1].any())
         out.append(x)
         base.append(r["state"][i - i % every])
-    return np.stack(out), np.stack(base), changed
+        start.append(still.get(i))
+    return np.stack(out), np.stack(base), np.stack(start), changed
 
 
-def corr(parts) -> list:
-    """Per joint, the correlation over (prediction, truth) pairs [n, 6], each episode's mean taken out; None for a joint that does not move."""
+def person_clamped(r: dict, guard: SafetyGuard) -> int:
+    """How many of the person's own commands the guard would have changed."""
+    guard.reset(r["state"][0])
+    return sum(bool(guard.filter(r["action"][i], r["state"][i], i)[1].any()) for i in range(len(r["chunks"])))
+
+
+def corr(parts, pool=False) -> list:
+    """Per joint, the correlation over (prediction, truth) pairs [n, 6], each episode's mean taken out; None for a joint that does not move.
+    pool: one number for all joints together."""
     a, b = (np.concatenate([p[k] - p[k].mean(0) for p in parts]) for k in (0, 1))
+    if pool:
+        a, b = a.reshape(-1, 1), b.reshape(-1, 1)
     d = np.sqrt((a * a).sum(0) * (b * b).sum(0))
     return [round(float(x), 4) if s > 1e-9 else None for x, s in zip((a * b).sum(0) / np.maximum(d, 1e-12), d)]
 
@@ -253,7 +268,7 @@ def gripper_scores(pred, true, hold) -> dict | None:
 def score(runs: list[dict], ks, exec_steps: int, horizon: int, rate: float, most, limits, deg) -> dict:
     """The report's numbers over all episodes. deg: from the server's units to degrees."""
     d = np.r_[deg, 1.0]
-    err, hold, dis = [], [], []
+    err, hold, dis, moves = [], [], [], []
     for r in runs:
         n = len(r["chunks"])
         at = np.arange(n)[:, None] + np.arange(horizon)
@@ -261,24 +276,27 @@ def score(runs: list[dict], ks, exec_steps: int, horizon: int, rate: float, most
         true = r["action"][np.minimum(at, len(r["action"]) - 1)]
         err.append((np.abs(r["chunks"][:, :horizon] - true) * d)[ok])
         hold.append((np.abs(r["state"][:, None] - true) * d)[ok])
+        moves.append(tuple(((x - r["state"][:, None]) * d)[ok] for x in (r["chunks"][:, :horizon], true)))
         if n > 1:
             dis.append((np.abs(r["chunks"][:-1, 1:horizon] - r["chunks"][1:, :horizon - 1]) * d).reshape(-1, N))
     mae, still = np.concatenate(err).mean(0), np.concatenate(hold).mean(0)
-    out = dict(chunk=dict(mae=named(mae), hold_mae=named(still), arm_mae=round(float(mae[:5].mean()), 3), arm_hold_mae=round(float(still[:5].mean()), 3)),
+    out = dict(chunk=dict(mae=named(mae), hold_mae=named(still), arm_mae=round(float(mae[:5].mean()), 3), arm_hold_mae=round(float(still[:5].mean()), 3),
+                          corr_move=named_corr(corr(moves)), arm_corr_move=corr([(p[:, :5], t[:, :5]) for p, t in moves], pool=True)[0]),
                disagree=named(np.concatenate(dis).mean(0)) if dis else None, blended={})
     for k in ks:
         every = 1 if k else exec_steps
         got = [(through_blender(r, k, every, horizon, SafetyGuard(most, *limits)), r) for r in runs]
         pred = [x[0] * d for x, _ in got]
-        base = [x[1] * d for x, _ in got]
+        base, start = ([x[j] * d for x, _ in got] for j in (1, 2))
         true = [r["action"][:len(r["chunks"])] * d for _, r in got]
         P, B, A = (np.concatenate(x) for x in (pred, base, true))
         e, h = np.abs(P - A).mean(0), np.abs(B - A).mean(0)
         smooth = lambda x: named(np.nanmean([jerk(y, rate) for y in x], 0) if any(len(y) > 3 for y in x) else np.full(N, np.nan), 1)
         out["blended"][f"{k:g}"] = dict(new_chunk_every=every, mae=named(e), hold_mae=named(h), arm_mae=round(float(e[:5].mean()), 3), arm_hold_mae=round(float(h[:5].mean()), 3),
                                         beats_standing_still={j: bool(x < y) for j, x, y in zip(JOINTS, e, h)}, corr=named_corr(corr(list(zip(pred, true)))),
-                                        corr_move=named_corr(corr([(p - b, t - b) for p, b, t in zip(pred, base, true)])), gripper=gripper_scores(P[:, 5], A[:, 5], B[:, 5]),
-                                        jerk=smooth(pred), true_jerk=smooth(true), clamped=round(sum(x[2] for x, _ in got) / len(P), 4))
+                                        corr_move=named_corr(corr([(p - b, t - b) for p, b, t in zip(pred, start, true)])), gripper=gripper_scores(P[:, 5], A[:, 5], B[:, 5]),
+                                        jerk=smooth(pred), true_jerk=smooth(true), clamped=round(sum(x[3] for x, _ in got) / len(P), 4),
+                                        true_clamped=round(sum(person_clamped(r, SafetyGuard(most, *limits)) for r in runs) / len(P), 4))
     return out
 
 
@@ -292,14 +310,15 @@ def table(doc: dict) -> str:
     lines = [f"== {doc['episodes']} episodes of {len(doc['sets'])} sets, {doc['steps']} steps | {doc['server']['ckpt']} step {doc['server']['step']} | wrist view on {100 * doc['wrist_share']:.0f}% of steps "
              f"| answer {1000 * doc['answer_seconds']['median']:.0f} ms (95%: {1000 * doc['answer_seconds']['p95']:.0f})", " " * 28 + " ".join(f"{j[-7:]:>7}" for j in JOINTS)]
     c = doc["chunk"]
-    lines += ["whole chunks (degrees; gripper 0 ... 100)", row("error", c["mae"]), row("standing still", c["hold_mae"])]
+    lines += ["whole chunks (degrees; gripper 0 ... 100)", row("error", c["mae"]), row("standing still", c["hold_mae"]), row("correlation of the move", c["corr_move"])]
     for k, b in doc["blended"].items():
         lines += [f"sent to the arm with --blend-k {k} (a new chunk every {b['new_chunk_every']})", row("error", b["mae"]), row("standing still", b["hold_mae"]), row("correlation", b["corr"]),
                   row("correlation of the move", b["corr_move"]), row("jerk", b["jerk"], 0), row("the person's jerk", b["true_jerk"], 0)]
         if b["gripper"]:
             g = b["gripper"]
             lines.append(f"  gripper shut or open: accuracy {g['accuracy']:.2f}, F1 {g['f1_shut']:.2f} (standing still {g['hold_f1_shut']:.2f})")
-        lines.append(f"  better than standing still on {sum(b['beats_standing_still'].values())} of {N} joints; the safety guard would change {100 * b['clamped']:.1f}% of targets")
+        lines.append(f"  better than standing still on {sum(b['beats_standing_still'].values())} of {N} joints; the safety guard would change {100 * b['clamped']:.1f}% of targets "
+                     f"({100 * b['true_clamped']:.1f}% of the person's own commands)")
     return "\n".join(x for x in lines if x)
 
 

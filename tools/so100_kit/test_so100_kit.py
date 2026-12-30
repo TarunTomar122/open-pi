@@ -133,6 +133,40 @@ def test_blend_receding_horizon():
         raises(ValueError, lambda: b.add(bad, 0))
 
 
+def test_blend_move_correlation():
+    """The replay's corr_move of averaged chunks counts from where these chunks started. A policy that stands still scores None, one that moves half as far as
+    the person 1, whatever k is; counted from the newest position alone, both would come out negative, for the average of older places lies behind a moving arm.
+    A chunk's first target belongs to the step it was asked at: one step early or late is seen."""
+    n = 80
+    t = np.arange(n + 8)[:, None] * 0.2
+    path = 40 * np.sin(t * np.array([0.5, 0.6, 0.7, 0.8, 0.9, 1.0]))
+    state, action = path[:n], path[1:]                              # the command of a step is where the arm is at the next one
+    ahead = np.stack([action[i:i + 8] for i in range(n)][:n - 1])
+    at = np.arange(n - 1)[:, None] + np.arange(8)
+    run = lambda chunks: dict(state=state[:n - 1], action=action, chunks=chunks)
+    wide = (100, -1e4, 1e4)
+
+    def moved(chunks, k):
+        got = R.score([run(chunks)], (k,), 4, 8, 5.0, wide[0], wide[1:], np.ones(5))
+        return got["blended"][f"{k:g}"]["corr_move"]["elbow_flex"], got["chunk"]
+    now = state[:n - 1, None]
+    still, half = np.repeat(now, 8, 1), now + 0.5 * (ahead - now)
+    for k in (-0.3, 0.01, 0.0):
+        assert moved(still, k)[0] is None and moved(half, k)[0] > 0.9999 and moved(ahead, k)[0] > 0.9999, k
+        assert moved(now - (ahead - now), k)[0] < -0.9999
+    for chunks in (still, half):                                    # the measure as it was: from the newest chunk's position
+        out, newest, _, _ = R.through_blender(run(chunks), 0.01, 1, 8, B.SafetyGuard(*wide))
+        assert R.corr([(out - newest, action[:n - 1] - newest)])[2] < -0.3
+    c = moved(half, 0.0)[1]
+    assert c["corr_move"]["elbow_flex"] > 0.9999 < c["arm_corr_move"] and moved(still, 0.0)[1]["arm_corr_move"] is None
+    out = lambda chunks: R.through_blender(run(chunks), -0.3, 1, 8, B.SafetyGuard(*wide))[0]
+    assert np.abs(out(ahead) - action[:n - 1]).max() < 1e-9
+    for by in (-1, 1):
+        assert np.abs(out(path[np.clip(1 + at + by, 0, n + 7)]) - action[:n - 1])[10:].max() > 1
+    r = run(ahead)
+    assert R.person_clamped(r, B.SafetyGuard(*wide)) == 0 < R.person_clamped(r, B.SafetyGuard(1, -1e4, 1e4))
+
+
 def test_guard_step_and_limits():
     """No target passes max_step from the step before, the joint limits or max_lead from the measured arm, whatever comes in; a second
     target in one step gets no second allowance; numbers that are not finite hold the arm."""
@@ -1190,10 +1224,19 @@ def test_replay_store():
     for key in ("new arm, old", "so100_v1/a/old"):
         with StubServer(key=key) as s:
             assert replay(s.url, "--data", root / "so100_v1", "--max-steps", 5)[0]["sets"] == ["so100_v1/a/old"]
+    # the verdict file is read from <data root>/derived, where the loader has it, and nothing is measured then
+    from load_options import LoadOptions
+    with TF.clean_env():
+        calib = Path(LoadOptions.from_env().resolved(root).calib)
+    assert calib.is_file() and calib == root.parents[1] / "derived" / "v2-quality" / "so100_calib.json"
+    want = {"so100_v1/a/old": "old", "so100_v1/c/new": "percent"}
+    got, said = quiet(R.store_units, root / "so100_v1", list(want), None)
+    assert got == want and "measuring" not in said
     # without the verdict file it measures the sets itself; with a set nobody has it says so
     other = TMP / "elsewhere" / "datasets" / "v2"
     shutil.copytree(root / "so100_v1", other / "so100_v1")
-    assert R.store_units(other / "so100_v1", ["so100_v1/a/old", "so100_v1/c/new"], None) == {"so100_v1/a/old": "old", "so100_v1/c/new": "percent"}
+    got, said = quiet(R.store_units, other / "so100_v1", list(want), None)
+    assert got == want and "measuring" in said
     with StubServer() as s:
         raises(SystemExit, lambda: replay(s.url, "--data", root / "so100_v1", "--sets", "nobody/x"), "no episode")
         raises(SystemExit, lambda: replay(s.url, "--data", TMP), "neither")
@@ -1358,9 +1401,9 @@ def test_real_server():
                             "per_episode"}, sorted(doc)
         assert doc["steps"] == 40 and doc["wrist_share"] == 0.975 and doc["server"]["v2"]["stats_key"] == "new arm, degrees" and doc["rate"] == 5
         for b in doc["blended"].values():
-            assert set(b) == {"new_chunk_every", "mae", "hold_mae", "arm_mae", "arm_hold_mae", "beats_standing_still", "corr", "corr_move", "gripper", "jerk", "true_jerk", "clamped"}
+            assert set(b) == {"new_chunk_every", "mae", "hold_mae", "arm_mae", "arm_hold_mae", "beats_standing_still", "corr", "corr_move", "gripper", "jerk", "true_jerk", "clamped", "true_clamped"}
             assert all(0 < b["mae"][j] < 120 for j in B.JOINTS) and all(set(b[k]) == set(B.JOINTS) for k in ("mae", "corr", "jerk"))
-        assert "whole chunks" in out
+        assert "whole chunks" in out and set(doc["chunk"]["corr_move"]) == set(B.JOINTS) and -1 <= doc["chunk"]["arm_corr_move"] <= 1
         assert R.main.__name__ and json.loads(program_info(url))["calls"] > 40        # the server is free again and counted the calls
     return dict(arm_mae=doc["chunk"]["arm_mae"], hold=doc["chunk"]["arm_hold_mae"])
 
@@ -1378,8 +1421,8 @@ def test_real_server_recorded_sets():
         doc, _ = replay(url, "--data", root / "so100_v1", "--max-steps", 10)
         assert doc["sets"] == ["so100_v1/c/new"] and doc["server"]["v2"]["turned_slots"] == [1] and "a/old" in " ".join(doc["left_out"])
         raises(SystemExit, lambda: client_only(url), "--units")
-    with sim_server("--robot", "so101", "--so100-arm", "percent", "--clean-latent", "skip") as (url, said):
-        assert "clean latent skipped" in said
+    with sim_server("--robot", "so101", "--so100-arm", "percent", "--so100-gripper", "0,95", "--clean-latent", "skip") as (url, said):
+        assert "clean latent skipped" in said and "own 0 to 95" in said and json.loads(program_info(url))["v2"]["gripper_range"] == [0, 95]
         log = TMP / "pct.json"
         program("so100_client.py", "--mock-robot", "--server", url, "--seconds", "1.6", "--log", log)
         x = json.loads(log.read_text())
@@ -1390,7 +1433,7 @@ def client_only(url):
     quiet(C.main, ["--mock-robot", "--dry-run", "--server", url, "--seconds", "1"])
 
 
-TESTS = [test_blend_math, test_blend_gripper_and_default, test_blend_receding_horizon, test_guard_step_and_limits, test_ramp, test_pace, test_joint_map, test_same_numbers_as_training, test_history, test_limits, test_check_rest,
+TESTS = [test_blend_math, test_blend_gripper_and_default, test_blend_receding_horizon, test_blend_move_correlation, test_guard_step_and_limits, test_ramp, test_pace, test_joint_map, test_same_numbers_as_training, test_history, test_limits, test_check_rest,
          test_check_calib, test_lerobot_arm, test_client_requests, test_client_dry_run_and_live, test_client_slow_start, test_speed_caps, test_true_degrees, test_go_back, test_go_back_held_object, test_lost_reads_and_early_stop, test_client_cameras,
          test_client_lost_arm_and_range, test_client_slow_and_broken, test_client_ctrl_c, test_client_hang_up, test_replay_store, test_replay_lerobot,
          test_real_server, test_real_server_recorded_sets]
