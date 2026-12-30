@@ -35,7 +35,7 @@
         "text": "old pilot, about 40%"
       },
       "notes": {
-        "50k": "It grasps more (137 tries against 90 at 26k) but finishes no more. Spoon went up (25 against 16), eggplant fell (9 against 34)."
+        "50k": "Raw weights grasp more (137 tries against 90 at 26k) but finish no more. The smoothed (EMA) weights at step 54,179 finish 75 of 288 (26%), clearly better than raw (48), and eggplant recovers to 21 of 72."
       }
     },
     {
