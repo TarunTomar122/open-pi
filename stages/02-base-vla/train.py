@@ -2457,7 +2457,8 @@ def train(a, dist):
         vla.latent_encoder = venc      # validation's action passes need the clean latent too (v2.clean_ready)
     jenc = None
     if a.jepa_future:              # outside the model as well
-        jenc = JF.JepaEncoder(a.jepa_model, a.jepa_tokens, device, tiny=a.tiny, layer=a.jepa_target_layer, **(dict(chunk=160) if a.jepa_joint else {}))      # five clips of 32 samples at once
+        jenc = JF.JepaEncoder(a.jepa_model, a.jepa_tokens, device, tiny=a.tiny, layer=a.jepa_target_layer, side=a.jepa_side, compiled=bool(a.jepa_compile), **(dict(chunk=160) if a.jepa_joint else {}))      # five clips of 32 samples at once
+        jepa_beside = JF.beside(a, device)
         vla.expert.checkpoint = not a.no_expert_checkpointing      # as with the video part
     step, ema_state, was_args = 0, None, None
     if resume and dist.on:
@@ -3257,7 +3258,7 @@ def train(a, dist):
         print(f"future: {a.jepa_tokens} rows in the action expert, {'each from its own cell of the current picture,' if a.jepa_look else 'all alike at the start (--jepa-look 0),'} predict the change of {JF.N_FUTURE} frames after its layer {vla.jepa.layer} of {len(vla.expert.layers)}, against {jenc.describe()}, "
               f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_from + a.jepa_action_warm_steps}; "
               + (f"in {a.jepa_bidir:g} of the samples with actions the rows read the actions too (--jepa-bidir); " if a.jepa_bidir else "") + "no Wan encoder, "
-              f"expert recomputed {'yes' if vla.expert.checkpoint else 'no'}", flush=True)
+              f"expert recomputed {'yes' if vla.expert.checkpoint else 'no'}" + ("; the frozen encoder runs on a CUDA stream of its own (--jepa-async-stream)" if jepa_beside else ""), flush=True)
         if a.jepa_joint:
             print(f"future, joint target: a second head on these rows predicts now and each future frame encoded as one clip; {a.jepa_joint:g} of the weight, "
                   f"in full from step {a.jepa_joint_from + a.jepa_action_warm_steps} (--jepa-joint)", flush=True)
@@ -3455,7 +3456,7 @@ def train(a, dist):
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
-                        b = dict(JF.with_targets(b, jenc, joint=bool(a.jepa_joint)), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
+                        b = dict(JF.with_targets(b, jenc, joint=bool(a.jepa_joint), stream=jepa_beside), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
                         if a.jepa_bidir:
                             b["jepa_bidir"] = JF.bidir_rows(b, step, a.jepa_bidir, a.seed)
                         if a.jepa_clean_action:

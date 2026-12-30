@@ -9,7 +9,8 @@ the current one, and the action tokens read those rows, in training and on the r
                   8 x 8). The target is z(future) - z(now), so predicting 0 is copying the current frame. Only the training step and
                   validation run the encoder. The policy server never loads it, and it is never an input of the model: the pictures
                   reach the model through SigLIP 2 alone. --jepa-target-layer 12 takes z from an earlier layer, --jepa-steps 4,8 sets how
-                  far ahead the two frames are on --v2-data bridge.
+                  far ahead the two frames are on --v2-data bridge. --jepa-model apiantonio/vjepa2.1-vit-large-384 takes V-JEPA 2.1 in its place
+                  (vjepa21.py), --jepa-compile and --jepa-async-stream only change how the encoder runs (V2.md, section 5q).
   rows            one learned query, a learned place in the grid and (--jepa-look 1) what the LM sees now in the row's own cell of the current
                   picture (JepaRows.look), in the slot of the clean Wan latent (vla.ActionExpert, n_clean). Without that look all 64 rows start
                   as the same vector but for a place of size 0.02, read the same average of the prefix and stay copies of each other (a mean
@@ -55,7 +56,10 @@ import torch.nn.functional as F
 # The encoders we have checked: the pinned revision, the feature width, the licence on the Hub (read 29 December 2026).
 # ViT-L: 325,971,328 weights in the file, 303,885,312 of them the encoder's (0.61 GB in bfloat16); the rest is V-JEPA's own
 # predictor, which we do not load onto the GPU.
-MODELS = {"facebook/vjepa2-vitl-fpc64-256": dict(revision="b3c1679b7c34d3255ef3547f27c7b226aefab26f", dim=1024, licence="mit")}
+# side: the encoder's picture (none: SIDE). V-JEPA 2.1 (vjepa21.py): Meta publishes it as a 5.2 GB training checkpoint alone; this file is a copy of its encoder in
+# safetensors, 303,886,336 weights (0.61 GB), checked against Meta's own (V2.md, section 5q; licence read 30 December 2026).
+MODELS = {"facebook/vjepa2-vitl-fpc64-256": dict(revision="b3c1679b7c34d3255ef3547f27c7b226aefab26f", dim=1024, licence="mit"),
+          "apiantonio/vjepa2.1-vit-large-384": dict(revision="d6cfdbdd818754f22eaa72e5320d97724765f099", dim=1024, licence="mit", version="2.1", side=384)}
 DEFAULT_MODEL = "facebook/vjepa2-vitl-fpc64-256"
 SIDE, GRID = 256, 16                      # the picture, and V-JEPA 2's grid of patches on it
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)       # its video processor's
@@ -71,9 +75,20 @@ CLEAN_KEYS = tuple(f"jepa_{k}_clean{f}" for k in ("num", "den") for f in range(N
 LM_KEYS = ("jepa_lm_sum", "jepa_lm_n", "jepa_lm_frames", *(f"jepa_lm_{k}{m}{f}" for k in ("num", "den") for m in ("", "_moving", "_hidden", "_seen") for f in range(N_FUTURE)))    # lm_terms()
 
 
-def check_tokens(n) -> int:
-    """The side of the grid of n tokens a frame."""
+def side_of(model, side=0) -> int:
+    """The picture that the encoder gets: side (--jepa-side), or the size it was published for."""
+    own = MODELS.get(model, {}).get("side", SIDE)
+    if side and side != own and (own == SIDE or side != SIDE):
+        raise ValueError(f"--jepa-side {side}: {model} takes pictures of {own}" + (f" or {SIDE}" if own != SIDE else " alone"))
+    return side or own
+
+
+def check_tokens(n, model=None, side=0) -> int:
+    """The side of the grid of n tokens a frame. model, side: also one that divides this encoder's own grid (V-JEPA 2.1's 24 x 24 at 384: not 256)."""
+    own = side_of(model, side) // (SIDE // GRID)
     g = math.isqrt(int(n)) if int(n) > 0 else 0
+    if g and g * g == int(n) and not GRID % g and own % g:
+        raise ValueError(f"--jepa-tokens {n}: 1, 4, 16 or 64 with {model}, whose grid is {own} x {own} at {side_of(model, side)} pixels")
     if g * g != int(n) or not g or GRID % g:
         raise ValueError(f"--jepa-tokens {n}: 1, 4, 16, 64 or 256, a square grid that divides V-JEPA 2's {GRID} x {GRID}")
     return g
@@ -113,13 +128,30 @@ class JepaEncoder:
     (--jepa-joint). A plain object and no module, so no weight of
     it is the model's, is trained or gets into a checkpoint. bfloat16 on a GPU (what V-JEPA 2 was trained in), float32 on the CPU.
     layer (--jepa-target-layer): the features after that many of the encoder's layers, in every kind of clip alike; the later layers and the last
-    norm are dropped, so they cost no time and no GPU memory. 0: after all of them and the last norm."""
+    norm are dropped, so they cost no time and no GPU memory. 0: after all of them and the last norm.
+    side (--jepa-side): the encoder's picture, to which every frame is scaled; its patches are averaged to the same tokens. 0: the size it was published for.
+    compiled (--jepa-compile): through torch.compile, if that works here and agrees with the plain encoder; else the plain one, with a line that says so."""
 
-    def __init__(self, model, tokens, device, tiny=False, chunk=64, layer=0):
+    def __init__(self, model, tokens, device, tiny=False, chunk=64, layer=0, side=0, compiled=False):
         from transformers import VJEPA2Model
-        self.grid, self.device, self.chunk = check_tokens(tokens), torch.device(device), int(chunk)
+        new = MODELS.get(model, {}).get("version") == "2.1"
+        self.grid, self.device, self.chunk = check_tokens(tokens, model, side), torch.device(device), int(chunk)
         self.dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
-        if tiny:                          # fixed random weights, whatever the run's seed
+        self.side = side_of(model, side)
+        self.patches = self.side // (SIDE // GRID)
+        if new:
+            import vjepa21
+            if tiny:
+                with torch.random.fork_rng(devices=[]):
+                    torch.manual_seed(77)
+                    net = vjepa21.Encoder(TINY_DIM, 2, LAYERS if layer else 2, 2)
+                    nn.init.normal_(net.kind, std=0.02)
+                self.name = "a tiny random V-JEPA 2.1"
+            else:
+                rev = MODELS[model]["revision"]
+                net, self.name = vjepa21.load(model, rev, self.dtype, **MODELS[model].get("shape", {})), f"{model} @ {rev[:8]}"
+            self.name += f", pictures of {self.side}"
+        elif tiny:                        # fixed random weights, whatever the run's seed
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(77)
                 net = VJEPA2Model._from_config(tiny_config(**(dict(layers=LAYERS) if layer else {})), attn_implementation="sdpa")
@@ -131,17 +163,58 @@ class JepaEncoder:
             if bad:
                 raise RuntimeError(f"{model} did not load cleanly: {bad}")
             self.name = f"{model} @ {rev[:8]}"
-        c = net.config
-        if (c.crop_size, c.crop_size // c.patch_size, c.tubelet_size) != (SIDE, GRID, 2):
-            raise RuntimeError(f"{self.name}: pictures of {c.crop_size}, patches of {c.patch_size}, tubelets of {c.tubelet_size}, not 256, 16 and 2")
+        if not new:
+            c = net.config
+            if (c.crop_size, c.crop_size // c.patch_size, c.tubelet_size) != (SIDE, GRID, 2):
+                raise RuntimeError(f"{self.name}: pictures of {c.crop_size}, patches of {c.patch_size}, tubelets of {c.tubelet_size}, not 256, 16 and 2")
+            net = net.encoder
         if layer:                         # no last norm: it belongs to the last layer, and __call__ gives every patch its own
-            n = len(net.encoder.layer)
+            n = len(net.layer)
             if not 0 < layer < n:
                 raise ValueError(f"--jepa-target-layer {layer}: 1 to {n - 1}, or 0 for the last of the {n}")
-            net.encoder.layer, net.encoder.layernorm = net.encoder.layer[:layer], nn.Identity()
+            net.layer, net.layernorm = net.layer[:layer], nn.Identity()
             self.name += f", layer {layer} of {n}"
-        self.net = net.encoder.to(self.device, self.dtype).eval().requires_grad_(False)
-        self.dim, self.params = c.hidden_size, sum(p.numel() for p in self.net.parameters())
+        self.net = net.to(self.device, self.dtype).eval().requires_grad_(False)
+        self.dim, self.params = self.net.dim if new else c.hidden_size, sum(p.numel() for p in self.net.parameters())
+        self.fast = None                  # the compiled encoder
+        if compiled:
+            self.turn_on_compile()
+
+    def turn_on_compile(self):
+        """--jepa-compile: the encoder through torch.compile, checked here on made-up pictures, so that a run meets the wait and any trouble at its start.
+        Compiled code joins operations and so rounds otherwise. In bfloat16 the encoder itself is a few percent off float32, so the check is that the compiled one is no
+        further off than the plain one, but for a margin."""
+        g = torch.Generator().manual_seed(0)
+        x = F.interpolate(torch.randn(6, 3, 16, 16, generator=g), size=(self.side, self.side), mode="bilinear").unflatten(0, (3, 2)).to(self.device)
+        with torch.no_grad(), torch.autocast(self.device.type, enabled=False):
+            exact = self.net.float()(pixel_values_videos=x).last_hidden_state
+            self.net.to(self.dtype)       # the same weights again: float32 holds every bfloat16 number
+            x = x.to(self.dtype)
+            far = lambda got, n: float((got.float() - exact[:n]).norm() / exact[:n].norm())
+            plain = far(self.run(x), 3)
+            self.fast = torch.compile(self.net, mode="default", dynamic=True)
+            for n in (3, 2, 1):           # the first size alone, then any size, then a single clip: no other graph is made later
+                off = far(self.run(x[:n].clone()), n)
+                if self.fast is not None and not off <= 1.5 * plain + 1e-3:
+                    self.give_up(f"its features are {off:.3g} off the float32 encoder's, the plain one's {plain:.3g}")
+                if self.fast is None:
+                    return
+        self.name += ", compiled"
+
+    def give_up(self, why):
+        self.fast = None
+        self.name = self.name.removesuffix(", compiled")
+        print(f"--jepa-compile: {why}; the plain encoder runs from here", flush=True)
+
+    def run(self, x):
+        if self.fast is not None:
+            try:
+                return self.fast(pixel_values_videos=x.contiguous()).last_hidden_state      # one layout in memory, or each would be compiled anew
+            except torch.OutOfMemoryError:
+                raise
+            except Exception as e:        # a shape that does not compile, a missing compiler
+                self.give_up(f"{type(e).__name__}: {(str(e).splitlines() or ['no message'])[0]}")
+        return self.net(pixel_values_videos=x).last_hidden_state
 
     def describe(self) -> str:
         return (f"{self.name} ({self.params / 1e6:.0f}M frozen weights, {self.params * (2 if self.dtype == torch.bfloat16 else 4) / 1e9:.2f} GB, "
@@ -149,22 +222,69 @@ class JepaEncoder:
 
     @torch.no_grad()
     def features(self, frames):
-        """V-JEPA 2's own output for one chunk, or what its --jepa-target-layer gives: [N, 256, dim]."""
+        """The encoder's own output for one chunk, or what its --jepa-target-layer gives: [N, patches, dim], 256 of them, or 576 from V-JEPA 2.1 at 384."""
         if frames.dtype != torch.uint8 or tuple(frames.shape[-3:]) != (SIDE, SIDE, 3) or frames.dim() not in (4, 5) or frames.dim() == 5 and frames.shape[1] != 2:
             raise ValueError(f"V-JEPA 2 takes uint8 frames of {SIDE} x {SIDE} x 3, got {tuple(frames.shape)} {frames.dtype}")
         x = frames.to(self.device).movedim(-1, -3).float() / 255
+        if self.side != SIDE:             # the loader's frames are 256 x 256 (Meta's own evaluations scale bilinearly too)
+            x = F.interpolate(x.flatten(0, -4), size=(self.side, self.side), mode="bilinear", align_corners=False).unflatten(0, x.shape[:-3])
         x = ((x - x.new_tensor(MEAN)[:, None, None]) / x.new_tensor(STD)[:, None, None]).to(self.dtype)
         with torch.autocast(self.device.type, enabled=False):
-            return self.net(pixel_values_videos=x if x.dim() == 5 else x[:, None].expand(-1, 2, -1, -1, -1)).last_hidden_state
+            return self.run(x if x.dim() == 5 else x[:, None].expand(-1, 2, -1, -1, -1))
 
     @torch.no_grad()
     def __call__(self, frames):
         out = []
         for part in frames.split(self.chunk):
             z = self.features(part).float()
-            z = F.layer_norm(z, (z.shape[-1],)).transpose(1, 2).unflatten(2, (GRID, GRID))
-            out.append(F.avg_pool2d(z, GRID // self.grid).flatten(2).transpose(1, 2))
+            z = F.layer_norm(z, (z.shape[-1],)).transpose(1, 2).unflatten(2, (self.patches, self.patches))
+            out.append(F.avg_pool2d(z, self.patches // self.grid).flatten(2).transpose(1, 2))
         return torch.cat(out)
+
+
+# ---------- The encoder beside the step (--jepa-async-stream) ----------
+class Awaited:
+    """A tensor that another CUDA stream is still making. It goes into the batch in the tensor's place and is no tensor itself, so code that would read it too early
+    fails instead of reading half of it. ready() gives the tensor."""
+
+    def __init__(self, x, event):
+        self.x, self.event = x, event
+
+    def take(self):
+        here = torch.cuda.current_stream(self.x.device)
+        here.wait_event(self.event)           # the GPU waits, not the CPU
+        self.x.record_stream(here)            # its memory is free again only after this stream's work on it
+        return self.x
+
+
+def ready(x):
+    """A target of the batch, for the kernels that follow on this stream."""
+    return x.take() if isinstance(x, Awaited) else x
+
+
+class Beside:
+    """A CUDA stream of its own for the frozen encoder. It starts once the step's stream has done what it was given (the frames are there), and runs beside what the step is
+    given next; the loss waits for it (ready). The kernels and their inputs are the same, so the numbers are too."""
+
+    def __init__(self, device):
+        self.device = torch.device(device)
+        self.stream = torch.cuda.Stream(self.device)
+
+    def __call__(self, make, *reads):
+        """make() -> tensors, on this stream, as Awaited ones. reads: the tensors of the step's stream that it reads."""
+        self.stream.wait_stream(torch.cuda.current_stream(self.device))
+        with torch.cuda.stream(self.stream):
+            out = make()
+        for x in reads:
+            if x.is_cuda:
+                x.record_stream(self.stream)
+        event = self.stream.record_event()
+        return [None if x is None else Awaited(x, event) for x in out]
+
+
+def beside(a, device):
+    """The stream of --jepa-async-stream 1, None without it or without a GPU."""
+    return Beside(device) if a.jepa_async_stream and torch.device(device).type == "cuda" else None
 
 
 # ---------- The batch ----------
@@ -220,34 +340,45 @@ def count(bs, ok=frame_ok) -> float:
 CLIPS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2))          # --jepa-joint: every frame twice, as without it, then now with each future frame
 
 
-def with_targets(b, enc, joint=False) -> dict:
+def targets(frames, rows, n, enc, joint=False):
+    """What with_targets puts into a batch of n samples, from its frames [samples with frames, 1 + N_FUTURE, ...] and the samples they belong to: jepa_delta and, with
+    joint, jepa_both and jepa_now (else None)."""
+    m, k = frames.shape[:2]
+    rows = rows.to(enc.device)
+    if joint:
+        z = enc(frames[:, torch.tensor(CLIPS, device=frames.device)].flatten(0, 1)).unflatten(0, (m, len(CLIPS)))
+    else:
+        z = enc(frames.flatten(0, 1)).unflatten(0, (m, k))
+    delta = torch.zeros(n, N_FUTURE, enc.grid ** 2, enc.dim, device=enc.device)
+    delta[rows] = z[:, 1:k] - z[:, :1]
+    if not joint:
+        return delta, None, None
+    both, now = torch.zeros_like(delta), torch.zeros_like(delta[:, :1])
+    both[rows], now[rows] = z[:, k:], z[:, :1]
+    return delta, both, now
+
+
+def with_targets(b, enc, joint=False, stream=None) -> dict:
     """The batch with jepa_delta [B, frames, tokens, dim], each future frame's z minus the current frame's (the model's own picture, under the
     same crop and jitter), and jepa_ok (frame_ok), in the place of its frames. No graph. joint (--jepa-joint): also jepa_both [B, frames,
     tokens, dim], the z of the two-frame clips [now, future frame], and jepa_now [B, 1, tokens, dim], the current frame's own; the encoder
-    takes the five clips of every sample in one call."""
+    takes the five clips of every sample in one call. stream (Beside): the encoder runs there, and the three are Awaited."""
     b = dict(b)
     frames, rows = b.pop("video_frames", None), b.pop("video_rows", None)
     for k in ("latents", "video_stats"):
         b.pop(k, None)
-    ok = frame_ok(b)
-    delta = torch.zeros(len(b["ids"]), N_FUTURE, enc.grid ** 2, enc.dim, device=enc.device)
+    ok, n = frame_ok(b), len(b["ids"])
     if frames is not None:
-        n, k = frames.shape[:2]
-        if k != 1 + N_FUTURE:
-            raise ValueError(f"--jepa-future predicts {N_FUTURE} future frames, the loader brings {k - 1}")
-        if joint:
-            z = enc(frames[:, torch.tensor(CLIPS, device=frames.device)].flatten(0, 1)).unflatten(0, (n, len(CLIPS)))
-        else:
-            z = enc(frames.flatten(0, 1)).unflatten(0, (n, k))
-        delta[rows.to(delta.device)] = z[:, 1:k] - z[:, :1]
+        if frames.shape[1] != 1 + N_FUTURE:
+            raise ValueError(f"--jepa-future predicts {N_FUTURE} future frames, the loader brings {frames.shape[1] - 1}")
+        make = lambda: targets(frames, rows, n, enc, joint)
+        delta, both, now = make() if stream is None else stream(make, frames, rows)
     elif bool(ok.any()):
         raise RuntimeError("--jepa-future: samples with a video target and no frames")
-    if joint:
-        both, now = torch.zeros_like(delta), torch.zeros_like(delta[:, :1])
-        if frames is not None:
-            both[rows.to(delta.device)], now[rows.to(delta.device)] = z[:, k:], z[:, :1]
-        b = dict(b, jepa_both=both, jepa_now=now)
-    return dict(b, jepa_delta=delta, jepa_ok=ok)
+    else:
+        delta = torch.zeros(n, N_FUTURE, enc.grid ** 2, enc.dim, device=enc.device)
+        both, now = (torch.zeros_like(delta), torch.zeros_like(delta[:, :1])) if joint else (None, None)
+    return dict(b, jepa_delta=delta, jepa_ok=ok, **(dict(jepa_both=both, jepa_now=now) if joint else {}))
 
 
 def open_share(step, warm) -> float:
@@ -370,7 +501,7 @@ class JepaRows(nn.Module):
         than a copy (beat); and the action loss (flow, flow_n [B]) apart for the samples whose actions read the rows and the others. The
         two-way samples of --jepa-bidir have both apart (bidir), and are in neither of the last two. Those of --jepa-clean-action have their
         prediction apart (clean); their actions read no row, so their action loss is with the others' (closed)."""
-        ok, delta = b["jepa_ok"], b["jepa_delta"].float()
+        ok, delta = b["jepa_ok"], ready(b["jepa_delta"]).float()
         w = ok[..., None].float()
         err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w                  # [B, frames, tokens]
         cells = ok.sum(0).float() * self.tokens * self.dim
@@ -401,14 +532,14 @@ def joint_terms(pred, b, ok) -> dict:
     over the frames with a target (jepa_joint_n: their number). The features are of unit size (LayerNorm), so smooth L1's knee is at 1. For the
     log: the cosine, and the one that the current frame's own features, [now, now], would score (copy). Most of a scene stands still,
     so a high cosine says little without the other."""
-    z = b["jepa_both"].float()
+    z = ready(b["jepa_both"]).float()
     w = ok[..., None].float()
     n = ok.sum(0).float() * z.shape[2]                                    # the cells that count, for each of the two frames
     cos = F.cosine_similarity(pred, z, dim=-1, eps=1e-6) * w
     err, size = ((F.smooth_l1_loss(x, z, reduction="none").sum(-1) * w).sum((0, 2)) for x in (pred, torch.zeros_like(z)))
     loss = (0.5 * (n - cos.sum((0, 2))) / n.clamp(min=1) + 0.5 * explained(err, size, n * z.shape[3])).sum()
     with torch.no_grad():
-        copy = F.cosine_similarity(b["jepa_now"].float().expand_as(z), z, dim=-1, eps=1e-6) * w
+        copy = F.cosine_similarity(ready(b["jepa_now"]).float().expand_as(z), z, dim=-1, eps=1e-6) * w
         return dict(jepa_joint_sum=loss, jepa_joint_n=(n > 0).sum().float(), jepa_joint_cos=cos.mean(2).sum(), jepa_joint_copy_cos=copy.mean(2).sum())
 
 
@@ -486,7 +617,7 @@ def lm_terms(b, share=0.0) -> dict:
     change's squared errors and sizes, of all cells, of the fifth that changes most, and apart for the samples whose rows do not read their
     FAST tokens (hidden) and those that do (seen)."""
     ask, ok = b["jepa_lm"], lm_ok(b)
-    p, x, delta, w = ask.part, ask.take(), b["jepa_delta"].float(), ok[..., None].float()
+    p, x, delta, w = ask.part, ask.take(), ready(b["jepa_delta"]).float(), ok[..., None].float()
     with torch.autocast(x.device.type, enabled=False):
         h = F.silu(p.trunk(p.norm(x.float())))
         shaped = lambda t: t.unflatten(-1, (N_FUTURE, p.dim)).transpose(1, 2)
@@ -562,7 +693,7 @@ def lm_gradients(vla, b, share=0.0, n=2):
 # ---------- train.py ----------
 OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1, jepa_bidir=0.0,
            jepa_joint=0.0, jepa_lm_queries=0.0, jepa_lm_warmup=1000, jepa_lm_layer=-6, jepa_lm_hide_fast=0.5, jepa_clean_action=0.0, jepa_blind_text=0.5,
-           jepa_target_layer=0, jepa_steps="")       # train.py's defaults
+           jepa_target_layer=0, jepa_steps="", jepa_side=0, jepa_compile=0, jepa_async_stream=0)       # train.py's defaults
 
 
 def add_arguments(ap):
@@ -570,7 +701,8 @@ def add_arguments(ap):
     g.add_argument("--jepa-future", type=int, default=OFF["jepa_future"], choices=[0, 1],
                    help="1: rows in the action expert predict how a frozen V-JEPA 2 sees the two future frames differ from the current one, in one pass and "
                         "without noise, and the action tokens read them, in training and serving alike. Needs --no-video: no Wan encoder is loaded")
-    g.add_argument("--jepa-model", default=OFF["jepa_model"], help="the frozen encoder of the targets (jepa_future.MODELS); --smoke takes a tiny random one")
+    g.add_argument("--jepa-model", default=OFF["jepa_model"], help="the frozen encoder of the targets: V-JEPA 2 ViT-L at 256 pixels (the default), or apiantonio/vjepa2.1-vit-large-384, Meta's "
+                        "V-JEPA 2.1 ViT-L at 384, which has 2.25 times the patches. Both are pinned (jepa_future.MODELS). A run keeps its encoder. --smoke takes a tiny random one")
     g.add_argument("--jepa-weight", type=float, default=OFF["jepa_weight"], help="weight of the prediction's loss against the action loss")
     g.add_argument("--jepa-tokens", type=int, default=OFF["jepa_tokens"], help="rows, a square grid over the picture: 64 is 8 x 8; each predicts both frames")
     g.add_argument("--jepa-look", type=int, default=OFF["jepa_look"], choices=[0, 1],
@@ -606,6 +738,13 @@ def add_arguments(ap):
     g.add_argument("--jepa-steps", default=OFF["jepa_steps"],
                    help="--v2-data bridge only: how many steps ahead the two future frames are, such as 4,8 (0.8 and 1.6 s, inside the action chunk, as in the mix). "
                         "None: the loader's 5,10. The mix takes OPI_V2_VIDEO_SECONDS")
+    g.add_argument("--jepa-side", type=int, default=OFF["jepa_side"],
+                   help="the size in pixels of the picture that V-JEPA 2.1 gets: 384, which it was published for (0, the default), or 256, the size of our frames, with "
+                        "the cost of V-JEPA 2. A run keeps its size")
+    g.add_argument("--jepa-compile", type=int, default=OFF["jepa_compile"], choices=[0, 1],
+                   help="1: the frozen encoder through torch.compile. The targets are the same up to rounding. If it does not compile, or is off, the plain one runs")
+    g.add_argument("--jepa-async-stream", type=int, default=OFF["jepa_async_stream"], choices=[0, 1],
+                   help="1: the frozen encoder on a CUDA stream of its own, beside SigLIP 2 and the LM; the loss waits for it. The same numbers. Nothing changes on the CPU")
 
 
 def settle_arguments(a, error):
@@ -622,7 +761,7 @@ def settle_arguments(a, error):
     for k in ("jepa_joint", "jepa_lm_queries", "jepa_clean_action"):
         if getattr(a, k) and not a.jepa_future:
             error(f"--{k.replace('_', '-')} needs --jepa-future 1")
-    for k in ("jepa_target_layer", "jepa_steps"):
+    for k in ("jepa_target_layer", "jepa_steps", "jepa_side", "jepa_compile", "jepa_async_stream"):
         if getattr(a, k) and not a.jepa_future:
             error(f"--{k.replace('_', '-')} needs --jepa-future 1")
     if not 0 <= a.jepa_target_layer < LAYERS:
@@ -650,7 +789,8 @@ def settle_arguments(a, error):
     if not (math.isfinite(a.jepa_weight) and a.jepa_weight >= 0) or a.jepa_action_warm_steps < 0:
         error("--jepa-weight and --jepa-action-warm-steps must be 0 or more")
     try:
-        check_tokens(a.jepa_tokens)
+        a.jepa_side = 0 if a.jepa_side == side_of(a.jepa_model) else a.jepa_side
+        check_tokens(a.jepa_tokens, a.jepa_model, a.jepa_side)
     except ValueError as e:
         error(str(e))
     if a.v2_data != "bridge":              # the loader's switches for future frames that look like the model's picture
@@ -680,6 +820,8 @@ def check_resume(a, was: dict):
                          f"go on with --jepa-target-layer {layer}")
     differ = lambda ks: [f"{k}={was.get(k)}, not {getattr(a, k)}" for k in ks if was.get(k) != getattr(a, k)]
     fixed, free = differ(("jepa_tokens", "jepa_model", "video_all")), differ(("jepa_weight", "jepa_action_warm_steps"))
+    if int(was.get("jepa_side") or 0) != a.jepa_side:       # none: a checkpoint from before the flag, whose encoder had its own size
+        fixed.append(f"jepa_side={was.get('jepa_side') or 0}, not {a.jepa_side}")
     share = float(was.get("jepa_bidir") or 0)          # none: a checkpoint from before the flag
     if share != a.jepa_bidir:
         free.append(f"jepa_bidir={share:g}, not {a.jepa_bidir:g}")
