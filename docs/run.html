@@ -17,7 +17,7 @@
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=11">
+<link rel="stylesheet" href="assets/css/run.css?v=12">
 </head>
 <body class="runpage live">
 <div class="page">
@@ -56,17 +56,12 @@
     <p id="live" class="nowtag">Our newest run</p>
     <h2>Two-robot real-arm run</h2>
     <p>This run trains on SO&#8209;100 and Bridge demos, with a sharper view and a wrist camera, so that friends can try it on their real SO&#8209;100 arms. It differs from our old model in several ways, so only the <a href="jepa.html">1-to-1 test</a> is a fair match with it.</p>
-    <!-- Card B: jepa-metrics.json and jepa-tests.json, filled in by jepa.js. -->
-    <article class="runcard herocard">
-      <p id="b-tag" class="nowtag">Real-arm run</p>
-      <div id="b-score" class="score"></div>
-      <div class="foot"><span id="b-step">The numbers are in jepa-metrics.json.</span><div class="dbar sm"><i id="b-bar"></i></div></div>
-    </article>
     <div id="where">
       <p id="nodata" class="fine">This part needs JavaScript. The numbers are also in <a href="jepa-metrics.json">jepa-metrics.json</a>.</p>
       <div id="nowbox" class="chartbox" hidden>
         <div class="where"><b id="step"></b><span id="when"></span></div>
         <div class="dbar"><i id="bar"></i></div>
+        <div class="nowstats" id="nowstats" hidden></div>
       </div>
     </div>
     <ol class="three">
@@ -217,7 +212,7 @@
   })();
 </script>
 <script src="assets/js/ablation.js?v=3"></script>
-<script src="assets/js/jepa.js?v=8"></script>
+<script src="assets/js/jepa.js?v=9"></script>
 <script src="assets/js/run.js?v=13"></script>
 </body>
 </html>

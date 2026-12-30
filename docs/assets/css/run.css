@@ -233,7 +233,7 @@
   .arch .arrow { transform: rotate(90deg); line-height: 1; }
 }
 .runcard .foot .more { margin: 10px 0 0; font-size: 15.5px; font-weight: 600; color: #2468a2; max-width: none; }
-.herocard { margin-top: 8px; max-width: 620px; }
+.herocard { margin-top: 8px; }
 .herocard .score .big b { font-size: 72px; }
 .jepapage #result { padding-top: 28px; }
 .herocard { position: relative; display: flex; flex-direction: column; background: #fff; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); padding: 22px 26px 22px; font-size: 17px; line-height: 1.45; }
@@ -252,3 +252,14 @@ a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
 .chartbox table.spec td { line-height: 1.45; }
 .takes ul.dots { margin-top: 8px; }
 @media (max-width: 560px) { .chartbox table.spec th { white-space: normal; } }
+.nowstats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 18px; padding-top: 14px; border-top: 1px solid #ece8de; }
+.nowstats .stat { padding: 0 16px; border-left: 1px solid #ece8de; }
+.nowstats .stat:first-child { padding-left: 0; border-left: 0; }
+.nowstats .lab { display: block; font-family: "Source Sans 3", sans-serif; font-size: 14.5px; color: #5f5a52; }
+.nowstats b { display: block; font-family: var(--display); font-weight: 400; font-size: 34px; line-height: 1.15; margin-top: 2px; }
+.nowstats b small { font-family: "Source Sans 3", sans-serif; font-size: 14px; color: #9a4a1f; font-weight: 600; }
+@media (max-width: 560px) {
+  .nowstats .stat { padding: 0 8px; }
+  .nowstats b { font-size: 26px; }
+  .nowstats .lab { font-size: 13px; }
+}

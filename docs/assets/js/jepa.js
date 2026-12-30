@@ -105,8 +105,7 @@
     $("step").textContent = "Step " + num(d.step) + " of " + num(d.total_steps) + " (" + (100 * d.step / d.total_steps).toFixed(1) + "%)";
     var on = d.status === "running" && Date.now() - new Date(d.updated_utc) < 24 * 3.6e6;
     var done = d.step >= d.total_steps;
-    [["live", "Our newest run"], ["b-tag", "Latest numbers"]].forEach(function (k) { var e = $(k[0]); e.textContent = done ? "Finished" : on ? "Training now" : k[1]; e.classList.toggle("on", on && !done); });
-    $("b-step").textContent = "Step " + num(d.step) + " of " + num(d.total_steps); $("b-bar").style.width = (100 * d.step / d.total_steps).toFixed(1) + "%";
+    var live = $("live"); live.textContent = done ? "Finished" : on ? "Training now" : "Our newest run"; live.classList.toggle("on", on && !done);
     $("when").textContent = "Last updated: " + day(d.updated_utc, true);
     $("bar").style.width = (100 * d.step / d.total_steps).toFixed(1) + "%";
     if (l) {
@@ -153,11 +152,18 @@
     });
     $("tests-read").textContent = (newest.summary ? newest.summary + " " : "") + "We test saved copies, so far from step" + (scored.length > 1 ? "s " : " ") + scored.map(function (s) { return num(s.step); }).reduce(function (t, n, i, l) { return t + (i === l.length - 1 ? " and " : ", ") + n; }) + ".";
     $("tests-body").hidden = false;
-    // the card: the newest WidowX simulator score, and that save's sentence
-    var sim = d.tests.filter(function (t) { return t.id === "widowx"; })[0], s = scored.filter(function (q) { return has(sim, q); }).pop(), nums = el("div", "nums"), big = el("div", "big");
-    big.appendChild(el("b", null, show(sim, sim.results[s.key]))); big.appendChild(el("span", null, "WidowX arm, " + sim.tries + " tries"));
-    nums.appendChild(big); $("b-score").appendChild(el("p", "what", "Simulator tasks finished at " + s.key)); $("b-score").appendChild(nums);
-    if (newest.card) $("b-score").appendChild(el("p", "line", newest.card));
+    // the status strip under the step bar: the newest score of three tests, with a word if it has not moved since the save before
+    var box = $("nowstats"); box.textContent = "";
+    [["widowx", "WidowX sim"], ["trained", "Trained SO-100"], ["unseen", "Unseen SO-100"]].forEach(function (k) {
+      var t = d.tests.filter(function (q) { return q.id === k[0]; })[0]; if (!t) return;
+      var got = scored.filter(function (q) { return has(t, q); }); if (!got.length) return;
+      var s = got[got.length - 1], prev = got[got.length - 2], v = t.results[s.key];
+      var flat = prev && !t.tries && Math.abs(v - t.results[prev.key]) < 0.03;
+      var c = el("div", "stat"); c.appendChild(el("span", "lab", k[1] + " (" + s.key + ")"));
+      var b = el("b", null, show(t, v)); if (flat) b.appendChild(el("small", null, " flat")); c.appendChild(b);
+      box.appendChild(c);
+    });
+    box.hidden = !box.children.length;
   }
   fetch("jepa-tests.json?t=" + Date.now(), { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error(r.status + " jepa-tests.json");
@@ -170,5 +176,5 @@
     join(d); draw(d);
     var w = innerWidth, timer;
     addEventListener("resize", function () { clearTimeout(timer); timer = setTimeout(function () { if (innerWidth !== w) { w = innerWidth; draw(d); } }, 150); });
-  }).catch(function () { $("b-step").textContent = $("nodata").textContent = "The numbers did not load. Please reload the page."; });
+  }).catch(function () { $("nodata").textContent = "The numbers did not load. Please reload the page."; });
 })();
