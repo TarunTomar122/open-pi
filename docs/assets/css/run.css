@@ -242,3 +242,13 @@
   .herocard .score .big b { font-size: 46px; }
   .herocard .score .nums { gap: 10px; }
 }
+#now .herocard { margin-top: 22px; }
+a.donecard { display: flex; text-decoration: none; color: inherit; margin-top: 20px; }
+a.donecard:hover .more { text-decoration: underline; text-underline-offset: 3px; }
+a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
+.archfig { margin: 12px 0 0; }
+.archfig img { display: block; width: 100%; height: auto; border-radius: 12px; }
+.chartbox table.spec th { text-align: left; vertical-align: top; white-space: nowrap; padding-right: 18px; font-weight: 600; }
+.chartbox table.spec td { line-height: 1.45; }
+.takes ul.dots { margin-top: 8px; }
+@media (max-width: 560px) { .chartbox table.spec th { white-space: normal; } }

@@ -23,14 +23,13 @@
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul>
-    <li><a href="#runs">Two V&#8209;JEPA&nbsp;2 runs</a></li>
-    <li class="s"><a href="jepa.html">1-to-1 test write-up</a></li>
     <li><a href="#now">Real-arm run</a></li>
     <li class="s"><a href="#where">Where it is</a></li>
     <li class="s"><a href="#charts">Is it learning?</a></li>
     <li class="s"><a href="#tests">Checkpoint tests</a></li>
     <li class="s"><a href="#inside">Inside the model</a></li>
     <li class="s"><a href="#tech">Technical details</a></li>
+    <li><a href="#jepa-done">V&#8209;JEPA&nbsp;2 1-to-1 test</a></li>
     <li><a href="#pilot">The pilot</a></li>
     <li class="s"><a href="#progress">How it improved</a></li>
     <li class="s"><a href="#lessons">What it taught us</a></li>
@@ -47,35 +46,22 @@
 
   <header>
     <h1 class="title">open-<span class="pi">π1</span> · Live Run</h1>
-    <p class="lede">We build small, open robot models. This page shows the two we are training now, and the best one we have finished.</p>
+    <p class="lede">We build small, open robot models. This page follows the one we are training now, for real SO&#8209;100 arms, with links to our finished results.</p>
   </header>
 
-  <!-- Card A: jepa-ablation.json, filled in by ablation.js; the full test is on jepa.html. Card B: jepa-metrics.json and jepa-tests.json, filled in by jepa.js. -->
-  <section id="runs" class="part">
-    <h2 id="runs-h">Two V&#8209;JEPA&nbsp;2 runs</h2>
-    <p>Both runs teach our robot model to predict what will change next, as seen by Meta's video model V&#8209;JEPA&nbsp;2, and to use that when it plans its moves.</p>
-    <div class="runcards">
-      <article class="runcard">
-        <p id="a-tag" class="nowtag">Controlled test</p>
-        <h3><a href="jepa.html">Controlled 1-to-1 test</a></h3>
-        <div id="a-score" class="score"></div>
-        <div class="foot"><span id="a-step">The scores are in jepa-ablation.json.</span><div class="dbar sm"><i id="a-bar"></i></div><p class="more">Read the full V&#8209;JEPA&nbsp;2 write-up &rarr;</p></div>
-      </article>
-      <article class="runcard">
-        <p id="b-tag" class="nowtag">Real-arm run</p>
-        <h3><a href="#now">Two-robot real-arm run</a></h3>
-        <div id="b-score" class="score"></div>
-        <div class="foot"><span id="b-step">The numbers are in jepa-metrics.json.</span><div class="dbar sm"><i id="b-bar"></i></div></div>
-      </article>
-    </div>
-  </section>
 
 
   <!-- The run that trains now. Its numbers come from jepa-metrics.json, filled in by jepa.js. -->
   <section id="now" class="part">
     <p id="live" class="nowtag">Our newest run</p>
     <h2>Two-robot real-arm run</h2>
-    <p>This run trains on SO&#8209;100 and Bridge demos, with a sharper view and a wrist camera, so that friends can try it on their real SO&#8209;100 arms. It differs from our old model in several ways, so only the 1-to-1 test above is a fair match.</p>
+    <p>This run trains on SO&#8209;100 and Bridge demos, with a sharper view and a wrist camera, so that friends can try it on their real SO&#8209;100 arms. It differs from our old model in several ways, so only the <a href="jepa.html">1-to-1 test</a> is a fair match with it.</p>
+    <!-- Card B: jepa-metrics.json and jepa-tests.json, filled in by jepa.js. -->
+    <article class="runcard herocard">
+      <p id="b-tag" class="nowtag">Real-arm run</p>
+      <div id="b-score" class="score"></div>
+      <div class="foot"><span id="b-step">The numbers are in jepa-metrics.json.</span><div class="dbar sm"><i id="b-bar"></i></div></div>
+    </article>
     <div id="where">
       <p id="nodata" class="fine">This part needs JavaScript. The numbers are also in <a href="jepa-metrics.json">jepa-metrics.json</a>.</p>
       <div id="nowbox" class="chartbox" hidden>
@@ -153,6 +139,17 @@
       </table></div></div>
       <p style="margin-top:18px">We think the prediction did not help because the part that plans the moves could not read it. This is our guess, not something we have proven. The <a href="jepa.html">1-to-1 test</a> checks it.</p>
     </details>
+  </section>
+
+  <!-- Card A: jepa-ablation.json, filled in by ablation.js. The full test is on jepa.html. -->
+  <section id="jepa-done" class="part">
+    <h2>Finished: the V&#8209;JEPA&nbsp;2 1-to-1 test</h2>
+    <p>We trained our old model again with one change: it also predicts V&#8209;JEPA&nbsp;2 features of the next frames, and its actions read them. Same data, recipe and 288 test tries.</p>
+    <a class="runcard herocard donecard" href="jepa.html">
+      <p id="a-tag" class="nowtag">Controlled test</p>
+      <div id="a-score" class="score"></div>
+      <div class="foot"><span id="a-step">The scores are in jepa-ablation.json.</span><div class="dbar sm"><i id="a-bar"></i></div><p class="more">Read the full V&#8209;JEPA&nbsp;2 write-up &rarr;</p></div>
+    </a>
   </section>
 
   <section id="pilot" class="part">

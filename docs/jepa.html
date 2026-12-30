@@ -3,10 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Does a robot act better if it first predicts what will change? · open-π1</title>
-<meta name="description" content="A 1-to-1 test: our open robot model, trained again to also predict V-JEPA 2 features, against the original on the same 288 simulator tries.">
-<meta property="og:title" content="Does a robot act better if it first predicts what will change?">
-<meta property="og:description" content="A 1-to-1 test: our open robot model, trained again to also predict V-JEPA 2 features, against the original on the same 288 simulator tries.">
+<title>Replacing Pixel Video Prediction with 1-Pass V-JEPA 2 in open-π1</title>
+<meta name="description" content="Representation-space future prediction inside a text-only Qwen3 + SigLIP 2 flow action expert: 42.4% vs 37.2% EMA across 288 paired WidowX trials, with zero pixel decoding.">
+<meta property="og:title" content="Replacing Pixel Video Prediction with 1-Pass V-JEPA 2 in open-π1">
+<meta property="og:description" content="Representation-space future prediction inside a text-only Qwen3 + SigLIP 2 flow action expert: 42.4% vs 37.2% EMA across 288 paired WidowX trials, with zero pixel decoding.">
+<meta name="twitter:title" content="Replacing Pixel Video Prediction with 1-Pass V-JEPA 2 in open-π1">
+<meta name="twitter:description" content="Representation-space future prediction inside a text-only Qwen3 + SigLIP 2 flow action expert: 42.4% vs 37.2% EMA across 288 paired WidowX trials, with zero pixel decoding.">
+<meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=3">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=3">
 <meta property="og:url" content="https://taruntomar122.github.io/open-pi/jepa.html">
 <meta property="og:type" content="website">
@@ -23,13 +26,13 @@
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul>
-    <li><a href="#result">The result</a></li>
+    <li><a href="#result">Result</a></li>
     <li><a href="#ablation">The test</a></li>
     <li class="s"><a href="#ab-curve">Over training</a></li>
     <li class="s"><a href="#ab-tasks">Task by task</a></li>
     <li class="s"><a href="#ab-uses">Is it used?</a></li>
-    <li class="s"><a href="#ab-arch">What we changed</a></li>
-    <li class="s"><a href="#ab-take">What we got out of it</a></li>
+    <li class="s"><a href="#ab-arch">Architecture</a></li>
+    <li class="s"><a href="#ab-take">Takeaways</a></li>
     <li class="s"><a href="#ab-gaps">Full numbers</a></li>
     <li><a href="run.html">Live run page</a></li>
   </ul></nav>
@@ -43,8 +46,8 @@
   </nav>
 
   <header>
-    <h1 class="title">Does a robot act better if it first predicts what will change?</h1>
-    <p class="lede">We trained our open robot model again with one change: it also predicts what Meta's video model V&#8209;JEPA&nbsp;2 will see next. Then we tested both versions on the same tries.</p>
+    <h1 class="title">Replacing pixel video prediction with 1-pass V&#8209;JEPA&nbsp;2 in open-<span class="pi">π1</span></h1>
+    <p class="lede">Representation-space future prediction inside a text-only Qwen3 + SigLIP&nbsp;2 flow action expert: 42.4% vs 37.2% (EMA) across 288 paired WidowX trials, with zero pixel decoding.</p>
   </header>
 
   <!-- Every number here comes from jepa-ablation.json, filled in by ablation.js. -->
@@ -84,25 +87,53 @@
         </div>
       </div>
 
-      <h3 class="subh" id="ab-arch">What we changed</h3>
-      <div class="arch" role="img" aria-label="Model diagram. Camera pictures go through SigLIP 2 into Qwen3-1.7B together with the instruction. The action expert holds 8 noisy actions and 64 future rows. The rows predict the change V-JEPA 2 sees 0.8 and 1.6 seconds ahead, and the actions read the rows. A frozen V-JEPA 2 makes the training targets only.">
-        <div class="box"><b>SigLIP&nbsp;2</b><span>camera pictures</span></div>
-        <div class="arrow" aria-hidden="true">&rarr;</div>
-        <div class="box"><b>Qwen3-1.7B</b><span>a text-only language model, plus the instruction</span></div>
-        <div class="arrow" aria-hidden="true">&rarr;</div>
-        <div class="box new"><b>64 future rows</b><span>new: predict the change V&#8209;JEPA&nbsp;2 sees 0.8 and 1.6&nbsp;s ahead</span></div>
-        <div class="arrow" aria-hidden="true">&rarr;</div>
-        <div class="box"><b>Action expert</b><span>flow matching, about 0.64B; its 8 moves read the rows</span></div>
-      </div>
-      <p class="fine">The rows are predicted in the same pass as the actions. No pictures are decoded, and V&#8209;JEPA&nbsp;2 itself only makes the training targets, so the robot never runs it. Serving adds only the 64 rows to the action expert. Everything else matches v1.</p>
+      <h3 class="subh" id="ab-arch">Architecture</h3>
+      <figure class="diagram archfig">
+        <a href="assets/jepa/architecture-1600.png?v=3"><img src="assets/jepa/architecture-1600.png?v=3" width="1600" height="900" loading="lazy" alt="Architecture. The camera frame at t goes through SigLIP 2 into Qwen3-1.7B (28 layers, d 2048) with the instruction. Behind a stop-gradient, each LM layer's keys and values feed the action expert (0.64B), which holds 64 future tokens and 8 flow-matching actions. The future tokens predict the change in V-JEPA 2 features; a frozen V-JEPA 2 ViT-L encodes frames t, t + 0.8 s and t + 1.6 s into an 8 x 8 grid to make the target. Attention mask: the LM reads only itself, the future tokens read the LM and each other, the actions read the LM, the future tokens and themselves."></a>
+        <figcaption><span class="credit">Drawn for our two-robot run, which uses 256 image tokens and a wrist camera. The controlled test uses 64 image tokens and no wrist camera; everything else is the same. Tap to enlarge.</span></figcaption>
+      </figure>
+      <div class="chartbox"><div class="nums"><table class="spec">
+        <tbody>
+          <tr><th scope="row">Backbone</th><td>Qwen3-1.7B, a text-only LM with no vision-language pretraining, plus a SigLIP&nbsp;2 vision encoder. 64 image tokens in this test. The LM also learns discrete FAST action tokens.</td></tr>
+          <tr><th scope="row">Knowledge insulation</th><td>The action expert reads every LM layer's keys and values behind a stop-gradient, so the flow loss never trains the LM.</td></tr>
+          <tr><th scope="row">Action expert</th><td>About 0.64B parameters, one layer per LM layer. Flow matching (rectified flow) on 8-step action chunks, with the arm's joint state as an input.</td></tr>
+          <tr><th scope="row">Future rows</th><td>64 learned query rows inside the action expert, one per cell of an 8&nbsp;×&nbsp;8 grid. Each starts from what the LM's first layer sees in its own cell of the current frame (<code>--jepa-look 1</code>); without that, all 64 rows collapsed to a cosine similarity of 0.99. An MLP after layer 21 of 28 reads out the prediction.</td></tr>
+          <tr><th scope="row">Target</th><td>Frozen <code>facebook/vjepa2-vitl-fpc64-256</code>. Its 16&nbsp;×&nbsp;16 patch features (width 1,024) get a LayerNorm per patch and are average-pooled to 8&nbsp;×&nbsp;8. The target is the change from frame t to t&nbsp;+&nbsp;0.8&nbsp;s and to t&nbsp;+&nbsp;1.6&nbsp;s.</td></tr>
+          <tr><th scope="row">Loss</th><td>Fraction of variance unexplained: ‖Δẑ&nbsp;−&nbsp;Δz‖² / ‖Δz‖², weight 0.1 next to the flow loss.</td></tr>
+          <tr><th scope="row">Attention</th><td>The actions read the rows on 85% of samples after a 1,000-step warm-up. On half of the samples (<code>--jepa-bidir 0.5</code>) the rows also read the noisy actions in training. Scores here are served one way: the rows never read the actions.</td></tr>
+          <tr><th scope="row">Serving</th><td>One forward pass. The rows are computed with the actions in the same expert pass, V&#8209;JEPA&nbsp;2 is not run on the robot, and no pixels are decoded. The only extra work is 64 rows in the action expert.</td></tr>
+        </tbody>
+      </table></div></div>
+
+      <h3 class="subh">Matched recipe</h3>
+      <div class="chartbox"><div class="nums"><table>
+        <thead><tr><th scope="col">Setting</th><th scope="col">v1</th><th scope="col">With V&#8209;JEPA&nbsp;2</th></tr></thead>
+        <tbody>
+          <tr><td>Start point</td><td>Our stage-2a model, step 2,000</td><td>Same</td></tr>
+          <tr><td>Data</td><td>BridgeData V2 only (WidowX)</td><td>Same</td></tr>
+          <tr><td>Batch, steps</td><td>256, 27,172</td><td>Same</td></tr>
+          <tr><td>Image tokens</td><td>64</td><td>Same</td></tr>
+          <tr><td>Learning rates (new / LM / vision)</td><td>1e-4 / 1e-5 / 5e-6</td><td>Same</td></tr>
+          <tr><td>EMA for scoring</td><td>0.999, every 10 steps</td><td>Same</td></tr>
+          <tr><td>Future prediction</td><td>None</td><td>64 V&#8209;JEPA&nbsp;2 rows, weight 0.1</td></tr>
+          <tr><td>Test</td><td colspan="2">288 paired simulator tries: 4 WidowX tasks × 24 layouts × 3 noise seeds, one GPU, bf16</td></tr>
+        </tbody>
+      </table></div></div>
+      <p class="fine">Our pilot also tried generative video prediction: a branch that denoised future video latents. In a 96-try test after 20,000 steps it made no difference we could tell from luck. Its actions could not read the video tokens. Here they can, and the prediction is a feature change, not pixels.</p>
 
       <div class="takeaways" id="ab-take">
-        <h3 class="subh">What we got out of it</h3>
+        <h3 class="subh">Takeaways and next steps</h3>
         <ol class="takes">
-          <li><b>Predicting V&#8209;JEPA&nbsp;2 features helps; predicting video did not.</b> With averaged weights the new model scored higher than v1 at all four checkpoints, and it finishes at 42.4% against 37.2%. <span id="take-luck">The 10k gap clearly beats luck. The later gaps are smaller, and the drawer below checks each one.</span> When the pilot learned to predict video instead, it made no difference we could tell from luck.</li>
-          <li><b>Our next 4B run switches to V&#8209;JEPA&nbsp;2.</b> The 4B model, trained on many robots and on human video, will predict V&#8209;JEPA&nbsp;2 features instead of video.</li>
-          <li><b>Three upgrades for it are written.</b> Our audit found that about half of today's target is V&#8209;JEPA&nbsp;2 reacting to pixel noise. (1) Taking the target from its layer 12 cuts that from 52% to 29% and halves the encoder's work. (2) A joint [now, future] target. (3) 64 future queries inside Qwen3, used only in training, so Qwen3 and SigLIP&nbsp;2 learn from the prediction too. So far these are tested on small models only.</li>
-          <li><b>It is all open.</b> The <a href="https://github.com/TarunTomar122/open-pi">code</a> is public, and every score on this page is in <a href="jepa-ablation.json">jepa-ablation.json</a>.</li>
+          <li><b>V&#8209;JEPA&nbsp;2 prediction helps.</b> With EMA weights the model scores higher than v1 at all four checkpoints and finishes at 42.4% against 37.2%. <span id="take-luck">The 10k gap clears the paired 95% range; the drawer below checks each gap.</span> Hiding the rows makes the actions' validation error 6.4% worse, so the actions use them.</li>
+          <li><b>Our next 4B run switches to it.</b> The 4B model, trained on many robots and human video, predicts V&#8209;JEPA&nbsp;2 features instead of video.</li>
+          <li><b>Three upgrades for that run are written</b>, tested on small models only so far:
+            <ul class="dots">
+              <li><b>Layer-12 target.</b> About half of today's target is V&#8209;JEPA&nbsp;2 reacting to pixel noise: one grey level of noise moves it by 52% of 1.6&nbsp;s of real motion. At layer 12 that falls to 29%, and the encoder does half the work.</li>
+              <li><b>Joint [now, future] target.</b> A second head on the same 64 rows predicts V&#8209;JEPA&nbsp;2 features of the 2-frame clips [now, +0.8&nbsp;s] and [now, +1.6&nbsp;s].</li>
+              <li><b>LM future queries.</b> 64 learned rows behind the LM's sequence predict the same target, so the loss also trains Qwen3 and SigLIP&nbsp;2. They are used only in training, so serving costs nothing extra.</li>
+            </ul>
+          </li>
+          <li><b>Open.</b> <a href="https://github.com/TarunTomar122/open-pi">Code</a> and every score (<a href="jepa-ablation.json">jepa-ablation.json</a>) are public.</li>
         </ol>
       </div>
 
