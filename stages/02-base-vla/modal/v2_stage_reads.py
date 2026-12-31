@@ -86,7 +86,7 @@ def text_draws(recs, a, steps, ahead=0) -> list:
     """The image-text draws of the first `steps` steps, in train.py's order: only every --text-every-th step takes a
     batch. ahead: batches more, since the workers read past the last one used."""
     import train as T
-    text = T.Numbered(T.ResumableWeighted(T.mix_weights(recs, a.mix), a.seed, 0), 0)
+    text = T.Numbered(T.ResumableWeighted(T.mix_weights(recs, T.DQ.text_mix(a)), a.seed, 0), 0)
     return list(islice(iter(text), (T.text_steps(steps, a.text_every) + ahead) * a.text_batch))
 
 

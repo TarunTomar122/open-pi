@@ -832,6 +832,7 @@ class VLA(nn.Module):
         self.uniform_video = False
         # The noise of the flow loss in training (train.py --flow-draws, --tau-strata; flow_noise). No part of the model.
         self.flow_draws, self.tau_strata = 1, False
+        self.flow_parts = None      # train.py --diag-breakdown: a flow_parts.FlowParts that reads every velocity of flow_terms. No part of the model
         # action_latent only. latent_encoder: the frozen video_encoder.VideoEncoder that makes the clean
         # latent of a batch that still holds frames (v2.clean_ready); not a module, so no parameter of it
         # is the model's. skip_clean_latent: run time without the latent (sim_server.py --clean-latent skip).
@@ -1049,6 +1050,8 @@ class VLA(nn.Module):
             x_tau, target = x_tau.flatten(1, 2), target.flatten(1, 2)
 
         def error(v):                        # [B, chunk]
+            if self.flow_parts is not None and self.flow_parts.on:
+                self.flow_parts.add(v, target, b, noise.shape[1] if many else 1)
             err = dim_mean((v.float() - target) ** 2, b)
             return err.unflatten(1, noise.shape[1:3]).mean(1) if many else err
         # Only the samples with latents (has_video) run the video tokens and the teacher; the others

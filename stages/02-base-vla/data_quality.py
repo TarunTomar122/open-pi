@@ -4,9 +4,10 @@ the mix cache's name (mix_cache.CODE) stays.
   --so100-owner-power 0.5     the community SO-100/101 sets by the size of their owner to this power (owner_weights)
   --mix-shares bc_z=0         other shares for named robot sources (new_shares)
   --drop-dirty-captions 1     without the captions of dirty_captions.csv (drop_captions)
+  --drop-libero-grounding 1   without the questions on LIBERO's pictures (drop_libero), and other shares of the image-text buckets (text_mix)
 
 The mix is made again from the sources that the loader has read (rebuilt): no picture and no table is read a second time. The first two change what
-the robot draws are and the third the image-text records, so a resume on other settings is refused twice: by name here (check_resume), and by the
+the robot draws are and the others the image-text records, so a resume on other settings is refused twice: by name here (check_resume), and by the
 hashes that train.settle_mix and train.settle_text keep. The numbers behind the settings are in the data audits of 30 December."""
 from __future__ import annotations
 
@@ -21,8 +22,11 @@ HERE = Path(__file__).resolve().parent
 CAPTIONS = HERE / "dirty_captions.csv"
 COMMUNITY = ("so100_v1", "so100_v2", "so100_v3")          # the sets that people recorded at home, each source with many owners
 OWNER_CAP = 2.0                                           # the most that a row can count, times its source's average row
-OFF = dict(so100_owner_power=1.0, mix_shares="", drop_dirty_captions=0)
+OFF = dict(so100_owner_power=1.0, mix_shares="", drop_dirty_captions=0, drop_libero_grounding=0)
 PAIRED = ("armnetbench", "armnetbench_fail")              # one balance domain: its successes and failures keep their ratio
+# --drop-libero-grounding: LIBERO is 23,026 of the bucket's 196,347 records. At the share of 0.085 the others would come round 23.5 times in the launch's
+# 48 million image-text draws, and no bucket may come round more than 22 times (imagetext_loader.MIXES): 22 x 173,321 / 48 million = 0.0794.
+LIBERO, LIBERO_MIX, LIBERO_BUCKET, LIBERO_SHARE, MOST_PASSES = "libero", "2b-v2", "robot_grounding", 0.079, 22
 
 
 def add_arguments(ap):
@@ -35,6 +39,9 @@ def add_arguments(ap):
                         "take or give the difference in proportion. The value pool and human video keep their shares. Empty (default): the approved mix")
     g.add_argument("--drop-dirty-captions", type=int, default=OFF["drop_dirty_captions"], choices=[0, 1],
                    help="1: train without the image captions with adult words (dirty_captions.csv); 0 (default): with them")
+    g.add_argument("--drop-libero-grounding", type=int, default=OFF["drop_libero_grounding"], choices=[0, 1],
+                   help=f"1: train without the image-text records on LIBERO's simulated scenes, so that LIBERO is unseen when it is scored, and with {LIBERO_BUCKET} at "
+                        f"{LIBERO_SHARE:g} of the image-text draws, the other buckets taking the rest in proportion. Needs --mix {LIBERO_MIX}; 0 (default): with them")
 
 
 def parse_shares(text) -> dict[str, float]:
@@ -64,6 +71,8 @@ def settle_arguments(a, error):
     for flag, on in (("--so100-owner-power", a.so100_owner_power < 1), ("--mix-shares", shares)):
         if on and (a.stage != "2b" or a.v2_data == "bridge"):
             error(f"{flag} belongs to stage 2b with a v2 loader, which has the mix")
+    if a.drop_libero_grounding and (a.stage != "2b" or a.mix != LIBERO_MIX):
+        error(f"--drop-libero-grounding belongs to stage 2b with --mix {LIBERO_MIX}, whose shares it knows (this is stage {a.stage} with --mix {a.mix})")
 
 
 def check_resume(a, was: dict) -> list[str]:
@@ -208,7 +217,43 @@ def drop_captions(recs, listed=None):
     if bad:
         stay = np.ones(len(recs), bool)
         stay[bad] = False
-        recs.ids, recs.turns = (x.filter(pa.array(stay)) for x in (recs.ids, recs.turns))
-        for name in ("tar_code", "offset", "size", "source", "group", "task"):
-            setattr(recs, name, getattr(recs, name)[stay])
+        keep_records(recs, stay)
     return recs, len(bad)
+
+
+def keep_records(recs, stay):
+    """The records where stay [len(recs)] is True, in their order; recs itself changes."""
+    import pyarrow as pa
+    recs.ids, recs.turns = (x.filter(pa.array(stay)) for x in (recs.ids, recs.turns))
+    for name in ("tar_code", "offset", "size", "source", "group", "task"):
+        setattr(recs, name, getattr(recs, name)[stay])
+
+
+def drop_libero(recs):
+    """(the records without LIBERO's, changed in place; how many went)."""
+    stay = np.asarray(recs.source != LIBERO, bool)
+    n = int((~stay).sum())
+    if n:
+        keep_records(recs, stay)
+    return recs, n
+
+
+def text_mix(a):
+    """The shares of the image-text buckets of a run with the arguments a, as imagetext_loader.mix_weights takes them: MIXES[a.mix], and with
+    --drop-libero-grounding 1 LIBERO_BUCKET at LIBERO_SHARE and what it gives up on the other buckets in proportion. Whatever lists a run's image-text draws
+    has to ask here (train.py, modal/v2_stage_reads.py, modal/v2_loader_bench.py)."""
+    from imagetext_loader import MIXES
+    mix = MIXES[a.mix]
+    if not getattr(a, "drop_libero_grounding", 0):
+        return mix
+    k = (1 - LIBERO_SHARE) / (1 - mix[LIBERO_BUCKET])
+    return {n: LIBERO_SHARE if n == LIBERO_BUCKET else v * k for n, v in mix.items()}
+
+
+def text_passes(recs, mix, draws) -> list[str]:
+    """Lines for the log: each bucket's share, its records and how often they come round in that many draws; a warning where that is over MOST_PASSES."""
+    from imagetext_loader import mix_counts
+    got = {n: (c["share"], c["records"], draws * c["share"] / c["records"]) for n, c in mix_counts(recs, mix).items() if c["records"]}
+    lines = [f"image-text passes over {draws:,} draws: " + ", ".join(f"{n} {s:.4f} of the draws, {r:,} records, {p:.1f} times" for n, (s, r, p) in got.items())]
+    over = [n for n, (_, _, p) in got.items() if p > MOST_PASSES]
+    return lines + ([f"WARNING {', '.join(over)}: over the limit of {MOST_PASSES} passes"] if over else [])

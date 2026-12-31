@@ -108,7 +108,7 @@ def main():
         lengths(torch.utils.data.DataLoader(W.V2Samples(src, prompter, settings, seed=a.seed), batch_size=a.micro_batch,
                                             sampler=W.PairedNumbered(pool, a.seed, src.partner, 0), collate_fn=W.collate, num_workers=w, **kw),
                 torch.utils.data.DataLoader(text, batch_size=a.micro_batch, sampler=T.Numbered(
-                    T.ResumableWeighted(T.mix_weights(recs, a.mix), a.seed, 0), 0), collate_fn=T.collate, num_workers=w, **kw),
+                    T.ResumableWeighted(T.mix_weights(recs, T.DQ.text_mix(a)), a.seed, 0), 0), collate_fn=T.collate, num_workers=w, **kw),
                 b.batches * 8, b.lengths)
     at = 0 if b.from_start else 10**7
     for w in b.workers:
@@ -117,7 +117,7 @@ def main():
                                                    sampler=W.PairedNumbered(pool, a.seed, src.partner, at), collate_fn=W.collate,
                                                    num_workers=w, **kw), b.batches, a.micro_batch)
         text = T.TextSamples(recs, prompter, a.text_max_len, seed=a.seed, shuffle_turns=True)
-        order = T.Numbered(T.ResumableWeighted(T.mix_weights(recs, a.mix), a.seed, at), at)
+        order = T.Numbered(T.ResumableWeighted(T.mix_weights(recs, T.DQ.text_mix(a)), a.seed, at), at)
         bench("image-text", torch.utils.data.DataLoader(text, batch_size=a.micro_batch, sampler=order, collate_fn=T.collate,
                                                         num_workers=w, **kw), b.batches, a.micro_batch)
 

@@ -191,6 +191,7 @@ from common import Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights, pool_sets  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
 import data_quality as DQ  # noqa: E402
+import flow_parts as FP  # noqa: E402
 import jepa_future as JF  # noqa: E402
 import so100_aug as SA  # noqa: E402
 
@@ -1505,6 +1506,7 @@ def parse_args(argv=None):
                          "stretched halves of that picture (or OPI_V2_HIDE_STITCHED_WRISTS=1; load_options.py). Rows with a pair keep both views")
     JF.add_arguments(ap)
     DQ.add_arguments(ap)
+    FP.add_arguments(ap)
     pg = ap.add_argument_group("practice in the simulator (stage 5; stage5.py, V2.md section 5m)")
     pg.add_argument("--init-weights", default=None,
                     help="2b: start a new run (step 0, a fresh optimiser) from every weight of this stage-2b final.pt, weights/step<N>.pt or "
@@ -1711,6 +1713,7 @@ def parse_args(argv=None):
             setattr(a, k, 0.5 if a.action_latent else 0.0)
     SA.settle_arguments(a, ap.error)
     DQ.settle_arguments(a, ap.error)
+    FP.settle_arguments(a, ap.error)
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
         ap.error("the v2 flags belong to stage 2b")
     if a.pack is None:
@@ -1948,11 +1951,16 @@ def text_steps(step: int, every: int) -> int:
 
 
 def text_records(a, root):
-    """every_text_record's records, with --drop-dirty-captions 1 without the captions of dirty_captions.csv (data_quality.py)."""
+    """every_text_record's records, with --drop-dirty-captions 1 without the captions of dirty_captions.csv and with --drop-libero-grounding 1 without
+    LIBERO's (data_quality.py). The shares that go with the second are data_quality.text_mix's."""
     recs = every_text_record(a, root)
     if getattr(a, "drop_dirty_captions", 0):
         recs, n = DQ.drop_captions(recs)
         print(f"image-text records: {n} captions with adult words left out (--drop-dirty-captions, {DQ.CAPTIONS.name})", flush=True)
+    if getattr(a, "drop_libero_grounding", 0):
+        recs, n = DQ.drop_libero(recs)
+        print(f"image-text records: {n:,} on LIBERO's scenes left out (--drop-libero-grounding); {DQ.LIBERO_BUCKET} at {MIXES[a.mix][DQ.LIBERO_BUCKET]:g} -> "
+              f"{DQ.text_mix(a)[DQ.LIBERO_BUCKET]:g} of the image-text draws", flush=True)
     return recs
 
 
@@ -2212,7 +2220,7 @@ def settle_text(a, recs, was_args=None):
     short = lambda *parts: hashlib.sha256(b"".join(parts)).hexdigest()[:16]
     names, n = np.unique(np.asarray(recs.source, dtype=str), return_counts=True)
     a.text_used = dict(hash=short(text_hash(recs.ids)), turns=short(per.tobytes(), *(text_hash(said.field(k)) for k in ("q", "a"))),
-                       rows=dict(zip(names.tolist(), n.tolist())), shares=copy.deepcopy(MIXES[a.mix]))
+                       rows=dict(zip(names.tolist(), n.tolist())), shares=copy.deepcopy(DQ.text_mix(a)))
     if was_args is None:
         return
     was = was_args.get("text_used")
@@ -2639,6 +2647,7 @@ def train(a, dist):
             if was != (a.flow_draws, int(a.tau_strata)):
                 print(f"WARNING flow loss changed on this resume: --flow-draws {was[0]} -> {a.flow_draws}, "
                       f"--tau-strata {was[1]} -> {int(a.tau_strata)}", flush=True)
+    parts = FP.FlowParts(vla) if a.diag_breakdown else None
     if a.compile:
         # In place, after the weights, the optimiser and the teacher are set up: parameter names and
         # checkpoints are the same with and without it, so a run may resume either way.
@@ -2661,13 +2670,15 @@ def train(a, dist):
     text_recs = text_records(a, it_root)
     print(f"image-text records: {len(text_recs)} (Bridge boxes checked by a second detector: {text_recs.bridge_verified}; "
           f"extra D7 shards: {len(text_recs.d7_files)}; grounding pool shards: {len(text_recs.pool_files)})", flush=True)
-    print(f"image-text mix {a.mix}: {json.dumps(mix_counts(text_recs, a.mix))}", flush=True)
+    print(f"image-text mix {a.mix}: {json.dumps(mix_counts(text_recs, DQ.text_mix(a)))}", flush=True)
     text_ds = TextSamples(text_recs, prompter, a.text_max_len, seed=a.seed, shuffle_turns=not a.overfit)
     if a.stage == "2a" and not a.steps:
         a.steps = max(1, math.ceil(a.passes * len(text_recs) / a.batch))
     a.steps = a.steps or 5000
     settle_steps(a, was_args, step)
     settle_text(a, text_recs, was_args)
+    if a.drop_libero_grounding:
+        print("\n".join(DQ.text_passes(text_recs, DQ.text_mix(a), text_steps(a.steps, a.text_every) * a.text_batch)), flush=True)
     if v2t is not None:
         v2t.last_step = a.steps      # with --quality-start past it, no advantage is kept (v2.Trainer.ranks_needed)
     if a.overfit:
@@ -2676,7 +2687,7 @@ def train(a, dist):
     elif MIXES[a.mix] == "records":
         text_inner = lambda start: ResumableOrder(np.arange(len(text_recs)), a.seed, start)
     else:
-        w = mix_weights(text_recs, a.mix)
+        w = mix_weights(text_recs, DQ.text_mix(a))
         text_inner = lambda start: ResumableWeighted(w, a.seed, start)
     text_steps_done = text_steps(step, a.text_every)
     tpos = text_steps_done * a.text_batch
@@ -3151,9 +3162,15 @@ def train(a, dist):
         if v2t is not None:
             import v2 as W
             spent = (venc.frames, venc.seconds) if venc is not None else None      # the log's encoder time is the steps' alone
+            if parts is not None:
+                parts.on = True
             res = W.validate(vla, v2s, val_loader, v2_val_raws, prompter, device, amp, a.sample_steps,
                              view_raws=v2_view_raws, source_loader=None if a.jepa_future else v2_source_loader, one_lm_pass=bool(a.pack), share=share,
                              turns=getattr(vsrc, "chunk_turns", None))
+            if parts is not None:
+                parts.on, mine = False, parts.take()
+                detail["flow_parts"] = FP.means(share.dist.sum(mine) if share.dist else mine)
+                print(f"[val {at}] {FP.line(detail['flow_parts'])}", flush=True)
             row["val"].update({k: round(res[k], 5) for k in ("flow", "fast", "reason", "value") if k in res})
             detail.update({k: (round(v, 5) if isinstance(v, float) else v) for k, v in res.items()
                            if k not in ("flow", "fast", "reason", "value")})
@@ -3438,6 +3455,8 @@ def train(a, dist):
             # the log's sums as they were, for a step that is left out because its gradient is not finite
             kept = dict(sums), dict(agg), vbins.copy(), copy.deepcopy(by_source)
             losses_now = {}
+            if parts is not None:      # read on the steps that write a line, and only in the loss's own passes
+                parts.on = (step + 1) % a.log_every == 0 or step + 1 == a.steps
             if a.stage == "2b":
                 if cool_at is not None and step >= cool_at and not cooling:
                     if feed is not None:
@@ -3589,6 +3608,8 @@ def train(a, dist):
                     v_sum += o["vit_sum"]
                     sums["fast_ok"] += int(o["fast_correct"])
                     sums["dropped"] += n_fast_dropped
+                if parts is not None:
+                    parts.on = False
                 if dist.on:      # the step's sums over every GPU, for the logs
                     v2k = (("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok", "neg_n", "neg_gap_sum", *VALUE_PARTS)
                            if v2t is not None else ())
@@ -3748,6 +3769,8 @@ def train(a, dist):
                 sums, vbins[:], by_source = kept[0], kept[2], kept[3]
                 agg = dict(kept[1], wait=agg["wait"], samples=agg["samples"], left_out=kept[1].get("left_out", 0) + 1)
                 v2acc.clear()
+                if parts is not None:
+                    parts.take()
                 odd = [k for k, v in losses_now.items() if not math.isfinite(v)]
                 print(f"WARNING step {step}: the gradient is not finite (losses not finite: {', '.join(odd) or 'none'}); the step is "
                       f"left out, {bad_run} in a row, {n_bad} since the start", flush=True)
@@ -3880,6 +3903,11 @@ def train(a, dist):
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
                          if "video_encode_s" in extra else "")
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)
+                if parts is not None:
+                    by_part = FP.means(dist.sum(parts.take()))
+                    if by_part:
+                        extra["flow_parts"] = by_part
+                        print(f"[parts {step}] {FP.line(by_part)}", flush=True)
                 log.log(step, loss=loss_row, lr=lrs["lm"], **extra)
                 t_log = time.time()
                 agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)

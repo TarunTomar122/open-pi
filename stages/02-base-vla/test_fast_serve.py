@@ -133,6 +133,8 @@ def test_defaults_are_before(ckpts, tmp_path, kind, monkeypatch):
              stats=str(T2.DATA / "datasets" / "bridge_jpeg" / "meta" / "stats.json"), **{**dict.fromkeys(SS.V2_FLAGS), **flags})
     was, now = old.Policy(NS(**a)), SS.Policy(NS(**a))
     assert type(was).__module__ == "sim_server_before" and not hasattr(was, "flow")
+    if was.v2 is not None and was.v2.value is not None:          # since 31 December Q reads the chunks inside the training range; a random model's leave it
+        SS.scored_in_range(was.v2.value, was.info["action_clip"])
     with monkeypatch.context() as m:
         m.setattr(SS, "RobotNorm", old.RobotNorm)          # made_up_call asks what the robot's statistics are
         before = answers(was)

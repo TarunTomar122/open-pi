@@ -64,7 +64,8 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                 --best-of N       N chunks from N noises (the client's first) in one batched flow,
                                   each scored by the value expert's Q(s, a); the best is returned
                                   (--best-of-pick mean: E[Q], V-GPS's greedy choice; q25: Q's 25th
-                                  percentile). N = 1 (default): one chunk, as before
+                                  percentile). N = 1 (default): one chunk, as before. Q reads the
+                                  chunks as the robot would execute them, inside the training range (scored_in_range)
                 --cfg-scale w     language classifier-free guidance (trained by --instruction-dropout;
                                   default 1 = off)
               The answer gains text (what the model wrote), scores [N] and best (the chunk sent).
@@ -86,6 +87,13 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                 --jepa-hide-serve 0|1      1: the actions do not read the rows, as in 15% of the training samples
               Test-time scaling without a value expert (test_time.py), off by default:
                 --tts-n N --tts-pick P     N chunks a call; P picks one: medoid (default), cluster, coherent or jepa
+              A new chunk that goes on where the last one was cut off (inpainted), off by default:
+                --prefix-inpaint-steps K   a call may also hold
+                                       prev_tail  [n, slots] float32, the steps of the last chunk_raw that the robot has not executed when
+                                                  the new chunk takes over, in the same units. Its row 0 is the step the new chunk's row 0 is for
+                                     The first min(K, n) steps of the new chunk are then those, and the flow makes the others to fit
+                                     them. The answer says how many (inpainted). A call without it is an ordinary one; with K = 0 one
+                                     with it is refused. K must leave steps to make: at most the horizon less one
               and, for a robot other than the simulator's WidowX (a physical SO-100, say):
                 --robot TAG          the robot tag of the prompt (default widowx), as the v2 loader
                                      wrote it (so100, so101, franka_droid, ...)
@@ -179,6 +187,7 @@ import queue
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -206,7 +215,7 @@ RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quali
                  state_clip=5.0, action_clip=2.0, action_scale="symmetric")
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
                 robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, so100_gripper=None, clean_latent=None,
-                jepa_bidir_serve=None, jepa_hide_serve=None, tts_n=None, tts_pick=None)
+                jepa_bidir_serve=None, jepa_hide_serve=None, tts_n=None, tts_pick=None, prefix_inpaint_steps=None)
 SO100_ARMS = ("degrees", "percent", "old")
 NO_DEGREES = ("the checkpoint does not say how many degrees a unit of a joint counted in -100 ... 100 was in its run (so100_degrees), "
               "and by another number the arm would move too far or not far enough")
@@ -222,6 +231,41 @@ def gripper_ends(text) -> tuple[float, float]:
     if not (0 <= lo and lo + 5 <= hi <= 100):                 # also false for nan
         raise SystemExit(f"--so100-gripper {text}: two numbers, shut and open, such as 0,80: within 0 ... 100, the second at least 5 above the first")
     return lo, hi
+
+
+def in_range(chunks, action_clip):
+    """Normalised chunks [..., D] inside the range training showed: the arm's numbers in -action_clip ... action_clip, a gripper (the last
+    slot of each arm) in 0 ... 1. action_inverse cuts what goes to the robot in the same way."""
+    lo, hi = chunks.new_full(chunks.shape[-1:], -float(action_clip)), chunks.new_full(chunks.shape[-1:], float(action_clip))
+    grippers = [g for g in (V.ACT_DIM - 1, 2 * V.ACT_DIM - 1) if g < chunks.shape[-1]]
+    lo[grippers], hi[grippers] = 0.0, 1.0
+    return torch.minimum(torch.maximum(chunks, lo), hi)
+
+
+def scored_in_range(value, action_clip):
+    """From here on the served value expert reads every chunk as the robot would execute it (in_range). A sampled chunk may lie outside, most
+    of all with --cfg-scale above 1, and Q was never trained there. The chunks themselves stay as the flow made them."""
+    return value.register_forward_pre_hook(lambda _, a: (a[0], in_range(a[1], action_clip), *a[2:]))
+
+
+@contextmanager
+def inpainted(vla, first):
+    """The flow's Euler steps with the first len(first) steps of every chunk held on the straight path from their noise to `first`
+    [k, D] (the model's units): x_t = (1 - t) first + t noise. Their velocity is (x_t - first) / t = noise - first, whatever the model says, so
+    each step ends on the path again, and on `first` at t = 0. The other steps read them at the noise level that training would show."""
+    plain, own = vla.action_velocity, "action_velocity" in vars(vla)                # the compiled flow stands there already
+
+    def velocity(ctx, x, tau, b):
+        v, k = plain(ctx, x, tau, b).float(), len(first)
+        return torch.cat([(x[:, :k].float() - first) / tau[:, None, None], v[:, k:]], 1)
+    vla.action_velocity = velocity
+    try:
+        yield
+    finally:
+        if own:
+            vla.action_velocity = plain
+        else:
+            del vla.action_velocity
 
 
 class RobotNorm:
@@ -732,6 +776,13 @@ class Policy:
             TT.hide_rows(self.vla)
             self.info["v2"]["jepa_hide_serve"] = 1
         self.setup_tts(int(given.get("tts_n", 1)), given.get("tts_pick"), rn)
+        if self.v2.value is not None:
+            scored_in_range(self.v2.value, self.info["action_clip"])
+        self.keep = int(given.get("prefix_inpaint_steps", 0))
+        if not 0 <= self.keep < self.horizon:
+            raise SystemExit(f"--prefix-inpaint-steps {self.keep}: 0 (off) to {self.horizon - 1}, as a chunk has {self.horizon} steps here")
+        if self.keep:
+            self.info["v2"]["prefix_inpaint_steps"] = self.keep
 
     def setup_tts(self, n, how, rn):
         """--tts-n and --tts-pick (test_time.py): N chunks a call and one of them picked without a value expert."""
@@ -775,6 +826,24 @@ class Policy:
             self.nonfinite_calls += 1
             raise
         return dict(out, actions=x, best=best, scores=scores)
+
+    def first_steps(self, prev_tail, state_in):
+        """[k, D] the first steps of the new chunk in the model's units, from what the last one still had (--prefix-inpaint-steps); None without.
+        Targets relative to the state are counted anew from this call's state."""
+        if prev_tail is None:
+            return None
+        if not self.keep:
+            raise ValueError("prev_tail needs a server started with --prefix-inpaint-steps above 0")
+        tail, dm = np.asarray(prev_tail, np.float32), self.dim_mask
+        if tail.ndim != 2 or tail.shape[1] != len(dm) or not np.isfinite(tail).all():
+            raise ValueError(f"prev_tail must be n x {len(dm)} finite numbers in chunk_raw's units, got {tail.shape}")
+        tail = tail[:self.keep]
+        if not len(tail):
+            return None
+        a = self.norm.n.action(tail, state_in) if isinstance(self.norm, RobotNorm) else self.norm.action(tail)
+        first = torch.zeros(len(a), self.D)
+        first[:, :len(dm)] = torch.from_numpy(np.asarray(a, np.float32) * dm)
+        return in_range(first, self.info["action_clip"]).to(self.device)
 
     def setup_two_way(self, on, allow):
         """--jepa-bidir-serve 1: at every Euler step the rows that predict the future read the actions as they are then, as in the --jepa-bidir samples
@@ -927,13 +996,14 @@ class Policy:
 
     @torch.no_grad()
     def act_v2(self, image, state_raw, instruction, noise, past_images, past_valid, episode="", step=0,
-               wrist_image=None, wrist_left_image=None, wrist_right_image=None) -> dict:
+               wrist_image=None, wrist_left_image=None, wrist_right_image=None, prev_tail=None) -> dict:
         W, t0 = self.W, time.time()
         if self.latency is not None:
             self.latency.start()
         raw, state_in, wrist = self.raw_v2(image, state_raw, instruction, past_images, past_valid, wrist_image, wrist_left_image,
                                            wrist_right_image)
         dm, state = self.dim_mask, raw["state"]
+        first = self.first_steps(prev_tail, state_in)
         rs, role = None, None
         if self.reasoning == "on":
             # one episode at a time: the last one's state goes. A new instruction halfway starts afresh too: the memory, the
@@ -943,7 +1013,7 @@ class Policy:
             rs = self.episodes[episode]
             raw["reason"] = rs.reason(int(step))
             role = raw["reason"]["role"]
-        with self.amp, self.no_value():
+        with self.amp, self.no_value(), inpainted(self.vla, first) if first is not None else contextlib.nullcontext():
             out = self.drawn(raw, self.noises(noise).to(self.device), episode, int(step))
         if rs is not None:
             rs.update(int(step), role, out["text"])
@@ -959,7 +1029,8 @@ class Policy:
                     role=np.array(role or ""), best=np.int32(out["best"]),
                     scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),
                     value=np.float32(out["value"] if out["value"] is not None else np.nan),
-                    cut=np.bool_(W.cut_text(out["text"])))      # the text ran into the token cap before its last tag
+                    cut=np.bool_(W.cut_text(out["text"])),      # the text ran into the token cap before its last tag
+                    **(dict(inpainted=np.int32(0 if first is None else len(first))) if self.keep else {}))
 
     @torch.no_grad()
     def act(self, image: np.ndarray, state_raw: np.ndarray, instruction: str, noise: np.ndarray) -> dict:
@@ -1107,7 +1178,7 @@ def make_handler(policy: Policy):
                                          "them when /info has v2)")
                     a = (z["image"], z["state"], str(z["instruction"]), z["noise"], z["past_images"], z["past_valid"],
                          str(z["episode"]) if "episode" in z else "", int(z["step"]) if "step" in z else 0)
-                    k = {k: z[k] for k in policy.W.WRIST_VIEWS if k in z}
+                    k = {k: z[k] for k in (*policy.W.WRIST_VIEWS, "prev_tail") if k in z}
                     out = self.model(lambda: policy.act_v2(*a, **k))
                 else:
                     a = (z["image"], z["state"], str(z["instruction"]), z["noise"])
@@ -1228,6 +1299,9 @@ def main():
     g2.add_argument("--tts-pick", default=None, choices=["medoid", "cluster", "coherent", "jepa"],
                     help="with --tts-n: the draw nearest to the others (default), the mean of the tightest half, the draw nearest to the last chunk's plan, or "
                          "the draw whose predicted future is nearest to the one predicted without an action (--jepa-bidir checkpoints)")
+    g2.add_argument("--prefix-inpaint-steps", type=int, default=None, metavar="K",
+                    help="the first K steps of a chunk are the ones the last chunk still had, where the call sends them (prev_tail), and the flow fits the "
+                         "others to them (default 0 = off)")
     args = ap.parse_args()
     torch.set_num_threads(max(1, args.threads))
     policy = Policy(args)
@@ -1246,7 +1320,8 @@ def main():
               + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}"
               + (" | future rows read the actions" if v.get("jepa_bidir_serve") else "")
               + (" | actions do not read the future rows" if v.get("jepa_hide_serve") else "")
-              + (f" | {v['tts_n']} chunks a call, picked by {v['tts_pick']}" if v.get("tts_n") else ""), flush=True)
+              + (f" | {v['tts_n']} chunks a call, picked by {v['tts_pick']}" if v.get("tts_n") else "")
+              + (f" | the first {v['prefix_inpaint_steps']} steps from the last chunk where the call sends it" if v.get("prefix_inpaint_steps") else ""), flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
     policy.calls, policy.nonfinite_calls, policy.last_ms = 0, 0, {}
