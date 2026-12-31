@@ -28,6 +28,12 @@
       "step": 80000,
       "card": "On arms it trains on it matches held-out demos better than at 50k (0.87 against 0.80). On arms from unseen owners it is still flat (0.54).",
       "summary": "At 80k the WidowX score is 28.8% with the smoothed (EMA) weights, a little above 54k and within chance. Arms it trains on are clearly better (match 0.87, arm error 7.6 degrees against 8.9 at 50k). Arms from unseen owners are still flat at 0.54 zero-shot, about the same as holding the arm still."
+    },
+    {
+      "key": "90k EMA",
+      "step": 90008,
+      "card": "The WidowX simulator finishes 35.1% of its tries with the smoothed (EMA) weights, on new seeds. On SO-100 the fixes do not help yet: unseen arms match 0.49 against 0.50 for the run without them.",
+      "summary": "At 90k, with the SO-100 fixes in since step 82,792, the WidowX score is 35.1% (101 of 288) with the smoothed weights. These are three new seeds, so the tries differ from the earlier bars. Guidance at 1.5 gave 33.7%, no better. On the same SO-100 frames as the run without the fixes, the fixes do not help yet: unseen arms 0.49 against 0.50 and trained arms 0.83 against 0.85, one draw each. Averaging 8 draws lifted both runs on every set."
     }
   ],
   "tests": [
@@ -42,7 +48,8 @@
         "26k raw": 56,
         "50k raw": 48,
         "54k EMA": 75,
-        "80k EMA": 83
+        "80k EMA": 83,
+        "90k EMA": 101
       },
       "mark": {
         "at": 40,
@@ -50,7 +57,8 @@
       },
       "notes": {
         "54k EMA": "Bars from 54k on use the smoothed (EMA) weights; 10k and 26k are raw. We left out the raw 50k score (48 of 288): raw weights jump around between saves, and on the same 288 tries the EMA weights won 46 that raw lost and lost 19 that raw won (p = 0.001).",
-        "80k EMA": "83 of 288 against 75 at 54k; on the same tries that gap is within chance (p = 0.35). Guidance at 1.5 gave 93 of 288 (32.3%), also within chance (p = 0.25) and about 1.6 times slower. A save 1,753 steps earlier scored 65, so one save says little on its own."
+        "80k EMA": "83 of 288 against 75 at 54k; on the same tries that gap is within chance (p = 0.35). Guidance at 1.5 gave 93 of 288 (32.3%), also within chance (p = 0.25) and about 1.6 times slower. A save 1,753 steps earlier scored 65, so one save says little on its own.",
+        "90k EMA": "101 of 288 on seeds 3 to 5; the earlier bars used seeds 0 to 2, so this is not a paired comparison with 80k. Eggplant 43, spoon 31, carrot 17 and cube 10, of 72 each. Guidance at 1.5 gave 97 of 288 (33.7%)."
       },
       "hide": [
         "50k raw"
@@ -68,7 +76,8 @@
       },
       "notes": {
         "54k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works.",
-        "80k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works."
+        "80k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works.",
+        "90k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works."
       }
     },
     {
@@ -86,7 +95,8 @@
       },
       "notes": {
         "54k EMA": "Raw weights at step 50,888: 0.80, the same as at 26k.",
-        "80k EMA": "Up from 0.80 at 50k; arm error 7.6 degrees against 8.9. Raw weights at 80k score the same (0.87)."
+        "80k EMA": "Up from 0.80 at 50k; arm error 7.6 degrees against 8.9. Raw weights at 80k score the same (0.87).",
+        "90k EMA": "Measured only against the run without the fixes, on the same frames: 0.83 against 0.85 with one draw, and 0.87 against 0.89 as the mean of 8 draws. The run with the fixes is 980 steps younger."
       }
     },
     {
@@ -104,7 +114,8 @@
       },
       "notes": {
         "54k EMA": "Raw weights at step 50,888: 0.52, still not better than holding the arm still. A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried, from 0.53 to 0.84.",
-        "80k EMA": "Still flat: arm error 15.0 degrees, and holding the arm still scores 14.3. Raw weights score the same (0.54). A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried at 54k, from 0.53 to 0.84."
+        "80k EMA": "Still flat: arm error 15.0 degrees, and holding the arm still scores 14.3. Raw weights score the same (0.54). A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried at 54k, from 0.53 to 0.84.",
+        "90k EMA": "Measured only against the run without the fixes: 0.49 against 0.50 with one draw, and 0.54 against 0.55 as the mean of 8 draws. With one draw the arm error is 15.3 degrees; holding the arm still gives 14.3."
       }
     }
   ]
