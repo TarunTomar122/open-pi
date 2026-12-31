@@ -1091,6 +1091,12 @@
                 "note": "learning slowly; it now beats guessing that nothing changes. <a href=\"jepa.html\">1-to-1 test</a>"
               },
               {
+                "name": "Second copy with the SO-100 fixes",
+                "status": "now",
+                "progress": 0.74,
+                "note": "from step 82,792 a second copy trains with mirrored SO-100 demos, dropped camera views, balanced owners and a joint future target. It ends around 1 January; the first copy runs on until then so we can compare the two"
+              },
+              {
                 "name": "Simulator test for the SO-101",
                 "status": "done",
                 "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval\">test</a> works, but the model finished 0 of 120 tries at step 25,908"
