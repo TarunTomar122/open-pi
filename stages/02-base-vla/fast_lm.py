@@ -45,6 +45,7 @@ class Flat:
         self.reads = None        # --sparse-last-lm: which of the T tokens the last layer's output is needed at
         self.behind = None       # --jepa-lm-queries: rows that read the sequences and that no token reads (Behind)
         self.quiet = None        # --lm-nograd-split: the micro-batch's other sequences, which no loss trains the LM on (Quiet)
+        self.front = None        # --fuse-text-lm: the Flat of the sequences that a Behind's rows stand behind, the first of this list (None: all of it)
         self.own_size = False    # True: the number of sequences, B, changes from batch to batch, so the compiled layer may not fix it
         self.cu = put(np.concatenate([[0], np.cumsum(n)]).astype(np.int32)) if VARLEN else None      # --varlen-lm
 
@@ -596,13 +597,14 @@ def attach(hf):
                 return call(lm_layer_joined, (x, behind, *rope, *b.rope, room, flat.cu, reads, b.at, b.cu_q, b.cu_k, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
                             [(t, 0) for t in (x, behind, *rope, *b.rope, flat.cu, reads, b.at, b.cu_q, b.cu_k) if t is not None] + [(room, 1)], recompute)
         if behind is not None:           # in this same call, so that a sharded layer (FSDP) holds its weights once for both
-            got, b = layer_forward(m, old, x, flat=flat, rope=rope, recompute=recompute, reads=reads), flat.behind
+            got, b, own = layer_forward(m, old, x, flat=flat, rope=rope, recompute=recompute, reads=reads), flat.behind, flat.front or flat
+            seen = (*got[1:3], *rope) if own is flat else tuple(t[:own.T] for t in (*got[1:3], *rope))
             if lm_layer in COMPILED:
                 COMPILED.setdefault(lm_behind, {})
             with torch.autocast(x.device.type, enabled=False):
-                return (*got, call(lm_behind, (behind, got[1], got[2], *rope, flat.at, flat.room, *b.rope, b.mask, layer_weights(m)),
-                                   (c.rms_norm_eps, heads, kv_heads, dim, dt), [(t, 0) for t in (behind, got[1], got[2], *rope, flat.at, *b.rope)]
-                                   + [(flat.room, (0, 1)), mask_sizes(b.mask)], recompute))
+                return (*got, call(lm_behind, (behind, *seen, own.at, own.room, *b.rope, b.mask, layer_weights(m)),
+                                   (c.rms_norm_eps, heads, kv_heads, dim, dt), [(t, 0) for t in (behind, *seen, own.at, *b.rope)]
+                                   + [(own.room, (0, 1)), mask_sizes(b.mask)], recompute))
         with torch.autocast(x.device.type, enabled=False):
             if flat.cu is None and reads is None:
                 return call(lm_layer, (x, *rope, flat.at, flat.room, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),

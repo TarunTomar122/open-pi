@@ -1110,7 +1110,7 @@ def lm_skip(a, device, layers, dist):
         return a.lm_checkpoint_skip
     gib = torch.cuda.get_device_properties(dist.local_rank if dist.on else 0).total_memory / 2**30 if device == "cuda" else 0.0
     gib = -dist.max([-gib])[0]
-    rows = max(a.micro_batch, a.text_micro_batch)
+    rows = a.micro_batch + a.text_micro_batch if a.fuse_text_lm else max(a.micro_batch, a.text_micro_batch)
     if a.sort_buckets:              # a GPU can get up to the cap times its share of rows
         rows = math.ceil(rows * a.sort_buckets_cap)
     enc = 0.4 * a.video_encode_chunk if a.wan_prefetch else 0.0     # the encoder's working memory, about 0.4 GB a frame (section 6e)
@@ -1223,6 +1223,12 @@ def parse_args(argv=None):
     ap.add_argument("--lm-nograd-split", type=int, default=0, choices=[0, 1], help="1: the robot rows that no loss trains the LM or SigLIP on (value-only rows, "
                     "wrong instructions) run through both forward only, inside the same calls (lm_split.py, V2.md section 6h): the same gradients up to rounding. "
                     "--balance-ranks and --sort-buckets price them lower. Needs --pack 1 and a v2 run of stage 2b")
+    ap.add_argument("--fuse-text-lm", type=int, default=0, choices=[0, 1], help="1: in a step with an image-text batch its rows run in the robot rows' own calls to SigLIP and "
+                    "the LM, and share their backward pass, instead of a second pass through both (text_in.py, V2.md section 6i): the same losses, weights and gradients up to "
+                    "rounding, one reduction less (and one gather, without --keep-gathered 1). More memory in those steps. Needs --pack 1 and a v2 run of stage 2b")
+    ap.add_argument("--async-opt-sync", type=int, default=0, choices=[0, 1], help="1: nothing waits for the GPU between a step's backward pass and the optimiser: the losses and "
+                    "gradient norms are read after it, a step whose gradient is not finite is left out by the fused AdamW kernel itself, on the GPU, and that kernel gets each "
+                    "GPU's own shards (multigpu.LocalAdamW, V2.md section 6i). The same numbers; on several GPUs those of --fused-adamw")
     ap.add_argument("--flash-attn-impl", default="", choices=["", "FA3", "FA4"], help="the FlashAttention that PyTorch's own switch puts under every attention call "
                     "the bundled one takes (V2.md section 6h). FA4 needs the flash-attn-4 package and a Hopper or Blackwell GPU, FA3 its own build. The start checks "
                     "its outputs and gradients, and where that fails on any GPU the run says why and keeps the bundled one. Empty: nothing is touched")
@@ -1766,11 +1772,13 @@ def parse_args(argv=None):
         if a.value and (a.batch // a.world) % 2:
             ap.error("with --value each GPU's share of the batch must be even (TD pairs stay on one GPU)")
         a.grad_diag_every = 0      # the vision-gradient check runs on one GPU only
-    for k in ("two_backward", "sparse_last_lm", "varlen_lm", "lm_nograd_split"):
+    for k in ("two_backward", "sparse_last_lm", "varlen_lm", "lm_nograd_split", "fuse_text_lm"):
         if getattr(a, k) and not a.pack:
             ap.error(f"--{k.replace('_', '-')} needs the packed LM (--pack 1)")
     if a.lm_nograd_split and (a.stage != "2b" or v2_settings(a) is None):
         ap.error("--lm-nograd-split belongs to a v2 run of stage 2b: only there do the experts read the LM behind a stop-gradient on rows without its losses")
+    if a.fuse_text_lm and (a.stage != "2b" or v2_settings(a) is None):
+        ap.error("--fuse-text-lm belongs to a v2 run of stage 2b: only there is a robot batch whose LM pass the image-text rows can join")
     if a.two_backward:
         s = v2_settings(a) if a.stage == "2b" else None
         if s is None:
@@ -2484,7 +2492,9 @@ def train(a, dist):
             for p in ps:
                 p.requires_grad_(True)
         table[0].requires_grad_(False)
-        opt = MG.optimizer(groups, decay, a.weight_decay, fused=a.fused_adamw)
+        opt = MG.optimizer(groups, decay, a.weight_decay, fused=a.fused_adamw, **(dict(local=True) if a.async_opt_sync else {}))
+    elif a.async_opt_sync:
+        opt = MG.optimizer(groups, decay, a.weight_decay, local=True)
     else:
         opt = torch.optim.AdamW(MG.optimizer_groups(groups, decay, a.weight_decay), betas=(0.9, 0.95),
                                 weight_decay=0.0, **({"fused": True} if device == "cuda" else {}))
@@ -2611,6 +2621,18 @@ def train(a, dist):
         import lm_split as LS
         LS.install()
         print("robot rows without a loss on the LM or SigLIP run through both forward only (--lm-nograd-split)", flush=True)
+    if a.fuse_text_lm:
+        if not vla.lm.flat:
+            raise SystemExit(f"--fuse-text-lm needs the packed LM (fast_lm.py), which {a.lm} does not have")
+        import lm_split as LS
+        import text_in as TI
+        LS.install()
+        print("image-text rows run in the robot rows' calls to SigLIP and the LM (--fuse-text-lm)", flush=True)
+    late = bool(a.async_opt_sync)
+    if late:
+        print("no wait for the GPU between the backward pass and the optimiser: numbers are read after it, and "
+              + ("its fused kernel leaves out a step without a finite gradient" if all(g["fused"] for g in opt.param_groups) else
+                 "WARNING but for the gradient norm: there is no fused AdamW here") + " (--async-opt-sync)", flush=True)
     if a.sparse_last_lm:
         print("the last LM layer's output only where a loss reads it (--sparse-last-lm)", flush=True)
     if a.varlen_lm:
@@ -3419,6 +3441,120 @@ def train(a, dist):
     if a.stage == "2a" and step > a.freeze_steps and not baseline_json.exists() and not a.no_baseline and not a.overfit:
         print(f"warning: no {baseline_json.name}; make it with gate.py --as-baseline on a projector-only checkpoint, "
               "or the final gate cannot compare", flush=True)
+    # A step's numbers for the log. read: each loss dict's, on the spot, or with --async-opt-sync once the optimiser has its work (V.Reading); the two functions below add them up.
+    read = functools.partial(V.Reading, send=True) if late else V.numbers
+    there = lambda o: o.get() if late else o
+
+    def next_text():
+        """The step's image-text micro-batches: (on the CPU, on the GPU if they are there already, the answer tokens of the whole step)."""
+        nonlocal replaced
+        t_wait = time.time()
+        with prof.span("data wait"):
+            if feed is not None:
+                tb, tb_gpu = feed.next("text")
+            else:
+                tb, tb_gpu = take(text_it, a.text_batch // dist.world // a.text_micro_batch), None
+        agg["wait"] += time.time() - t_wait
+        if probe is not None:
+            probe.batch(tb, "text_batch")
+        replaced += sum(b.pop("substituted", 0) for b in tb)
+        if not a.no_length_groups and tb_gpu is None:
+            tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
+        n_text = count(tb, "text_tgt", lambda t: t >= 0)
+        return tb, tb_gpu, dist.sum([n_text])[0] if dist.on else n_text
+
+    def text_on_gpu(k_b):
+        if tb_gpu is not None:
+            return tb_gpu[k_b]
+        return to_device(dict(tb[k_b], **V.host_parts(tb[k_b], bool(a.sparse_last_lm))) if a.pack else tb[k_b], device)
+
+    def robot_numbers():
+        nonlocal jacc
+        f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
+        ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
+        for o, sources, n_fast_dropped in robot_got:
+            o = there(o)
+            if sources is not None:
+                add_rows(by_source, sources, o)
+            if v2t is not None:
+                for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum", *VALUE_PARTS):
+                    if k in o:
+                        v2acc[k] = v2acc.get(k, 0.0) + float(o[k])
+                v2acc["reason_ok"] = v2acc.get("reason_ok", 0.0) + o["reason_correct"]
+            if "video_sum" in o:
+                vid_sum += o["video_sum"]
+                sf_sum += o.get("selfflow_sum", 0.0)
+                vbins[0] += o["video_bin_sum"]
+                vbins[1] += o["video_bin_n"]
+            if jenc is not None:
+                jacc = {k: v + (o[k] if k in o or not frozen else 0.0) for k, v in jacc.items()}      # frozen: no LM_KEYS
+            f_sum += o["fast_sum"]
+            fl_sum += o["flow_sum"]
+            v_sum += o["vit_sum"]
+            sums["fast_ok"] += int(o["fast_correct"])
+            sums["dropped"] += n_fast_dropped
+        if dist.on:      # the step's sums over every GPU, for the logs
+            v2k = (("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok", "neg_n", "neg_gap_sum", *VALUE_PARTS)
+                   if v2t is not None else ())
+            got = dist.sum([f_sum, fl_sum, v_sum, vid_sum, sf_sum, sums["fast_ok"] - ok0, sums["dropped"] - dr0,
+                            *(vbins - vb0).ravel(), *(v2acc.get(k, 0.0) for k in v2k)])
+            f_sum, fl_sum, v_sum, vid_sum, sf_sum = got[:5]
+            sums["fast_ok"], sums["dropped"] = ok0 + got[5], dr0 + got[6]
+            vbins[:] = vb0 + np.array(got[7:7 + vbins.size]).reshape(vbins.shape)
+            v2acc.update(zip(v2k, got[7 + vbins.size:]))
+        losses_now.update(**({} if frozen else dict(fast=f_sum / max(n_fast, 1))), flow=fl_sum / max(n_flow, 1))
+        if jenc is not None:
+            jacc = dict(zip(jepa_keys, dist.sum([jacc[k] for k in jepa_keys])))
+            for k, v in jacc.items():
+                sums[k] += v
+            if n_jepa:
+                losses_now["jepa"] = jacc["jepa_sum"] / n_jepa
+                sums["n_jepa_steps"] += 1
+        if v2t is not None:
+            if n_reason:
+                losses_now["reason"] = v2acc.pop("reason_sum", 0.0) / n_reason
+                sums["reason_tok"] += n_reason
+                sums["n_reason_steps"] += 1
+                sums["reason_ok"] += v2acc.pop("reason_ok", 0.0)
+            if n_value:
+                losses_now["value"] = v2acc.pop("value_sum", 0.0) / n_value
+                sums["adv"] += v2acc.pop("adv_sum", 0.0)
+                sums["adv_sq"] += v2acc.pop("adv_sq", 0.0)
+                sums["value_samples"] += n_value
+                sums["n_value_steps"] += 1
+                sums["neg_n"] += v2acc.pop("neg_n", 0.0)
+                sums["neg_gap"] += v2acc.pop("neg_gap_sum", 0.0)
+                for k in VALUE_PARTS:
+                    sums[k] += v2acc.pop(k, 0.0)
+            sums["q"] += v2acc.pop("q_sum", 0.0)
+            v2acc.clear()
+        if use_vit:
+            losses_now["vit"] = v_sum / max(n_flow, 1)
+        if a.video and n_vid:
+            losses_now["video"] = vid_sum / n_vid
+            if teacher is not None:
+                losses_now["selfflow"] = sf_sum / n_vid
+        if a.video:
+            sums["with_video"] += n_vid / (V.N_PER_FRAME * len(V.VIDEO_OFFSETS))
+        sums["fast_tok"] += n_fast
+        sums["robot"] += a.batch
+        sums["coded"] += n_coded
+        agg["samples"] += a.batch
+
+    def text_numbers():
+        t_sum, tok0 = 0.0, sums["text_ok"]
+        for o in text_got:
+            o = there(o)
+            t_sum += o["text_sum"]
+            sums["text_ok"] += int(o["text_correct"])
+        if dist.on:
+            t_sum, d_ok = dist.sum([t_sum, sums["text_ok"] - tok0])
+            sums["text_ok"] = tok0 + d_ok
+        losses_now["text"] = t_sum / max(n_text, 1)
+        sums["text_tok"] += n_text
+        sums["n_text_steps"] += 1
+        agg["samples"] += a.text_batch
+
     dist.stepping = True
     settle_garbage()
     began = step
@@ -3454,7 +3590,7 @@ def train(a, dist):
             opt.zero_grad(set_to_none=True)
             # the log's sums as they were, for a step that is left out because its gradient is not finite
             kept = dict(sums), dict(agg), vbins.copy(), copy.deepcopy(by_source)
-            losses_now = {}
+            losses_now, robot_got, text_got, fused = {}, [], [], 0      # fused: how many image-text micro-batches run with a robot one (--fuse-text-lm)
             if parts is not None:      # read on the steps that write a line, and only in the loss's own passes
                 parts.on = (step + 1) % a.log_every == 0 or step + 1 == a.steps
             if a.stage == "2b":
@@ -3488,7 +3624,6 @@ def train(a, dist):
                 n_fast = count(rb, "fast_tgt", lambda t: t >= 0)
                 n_coded = count(rb, "n_codes", lambda t: t >= 0)      # the rows that have FAST codes at all
                 n_flow = count(rb, "action_mask", lambda t: t.float())
-                f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
                 use_vit = a.vit_action_loss_weight > 0 and not frozen
                 n_vid = float(sum(V.video_tokens(b) for b in rb)) if with_video else 0     # frames past the end do not count
                 if v2t is not None:
@@ -3500,7 +3635,6 @@ def train(a, dist):
                     n_fast, n_flow, n_vid, n_coded = dist.sum([n_fast, n_flow, n_vid, n_coded])
                     if v2t is not None:
                         n_reason, n_value, n_drop, n_plans = dist.sum([n_reason, n_value, n_drop, n_plans])
-                    ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
                 if v2t is not None:
                     reason_denom = a.reason_denom or max(n_reason, 1)
                     sums["instr_dropped"] += n_drop
@@ -3518,9 +3652,18 @@ def train(a, dist):
                     terms = JF.lm_terms(b, joint)
                     o.update({k: v.detach() for k, v in terms.items()})
                     return JF.lm_weight(a, step) * terms["jepa_lm_sum"] / max(n_lm[0], 1)
+
+                def text_term(b, o):
+                    """--fuse-text-lm: what the image-text rows of this micro-batch add to the loss, as in the pass of their own. Their terms go into o, without a graph."""
+                    terms = b["text_in"].take()
+                    o.update({k: v.detach() if torch.is_tensor(v) else v for k, v in terms.items()})
+                    return a.text_weight * terms["text_sum"] / max(n_text, 1)
+                if text_step and a.fuse_text_lm:
+                    tb, tb_gpu, n_text = next_text()
+                    fused = min(len(rb), len(tb))
                 for k_b, b in enumerate(rb):
                     if a.keep_gathered and shards is not None:
-                        shards.hold(text_step or k_b < len(rb) - 1)
+                        shards.hold(text_step and (not fused or fused < len(tb)) or k_b < len(rb) - 1)
                     on_cpu = b
                     n_fast_dropped = int(b["fast_dropped"].sum())
                     back, asked = {}, {}
@@ -3530,7 +3673,8 @@ def train(a, dist):
                             with prof.span("backward, rest"):
                                 first = (o["fast_sum"] / max(n_fast, 1) + a.vit_action_loss_weight * o["vit_sum"] / max(n_flow, 1)
                                          + a.reason_weight * o["reason_sum"] / reason_denom)
-                                (first + lm_future(b, asked) if "jepa_lm" in b else first).backward()
+                                first = first + lm_future(b, asked) if "jepa_lm" in b else first
+                                (first + text_term(b, asked) if "text_in" in b else first).backward()
                         back = dict(lm_back=lm_back)
                     if rb_gpu is not None:      # copied already; what the lines above added came later
                         b = {**{k: v for k, v in b.items() if k == "neg_ready"}, **rb_gpu[k_b]}
@@ -3558,6 +3702,10 @@ def train(a, dist):
                     if a.lm_nograd_split and not frozen:
                         b = dict(b, lm_split=LS.Split(on_cpu, use_vit, b.get("jepa_lm"), bool(a.sparse_last_lm), device))
                         agg["quiet"], agg["split"] = agg.get("quiet", 0) + b["lm_split"].none, agg.get("split", 0) + len(b["lm_split"].want)
+                    if k_b < fused:
+                        b = dict(b, text_in=TI.TextRows(text_on_gpu(k_b)))
+                    if late:
+                        b = dict(b, late=True)
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
                     with amp:
@@ -3584,123 +3732,35 @@ def train(a, dist):
                             loss = loss + a.jepa_weight * o["jepa_sum"] / max(n_jepa, 1)
                         if "jepa_lm" in b and not back:
                             loss = loss + lm_future(b, asked)
+                        if "text_in" in b and not back:
+                            loss = loss + text_term(b, asked)
                     o.update(asked)
                     with prof.span("backward, rest"):
                         loss.backward()
                     o.update({f"rows_{k}": v for k, v in b.get("rows", {}).items()})
-                    o = V.numbers(o)
-                    if "rows" in b:
-                        add_rows(by_source, b["source"], o)
-                    if v2t is not None:
-                        for k in ("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "neg_n", "neg_gap_sum", *VALUE_PARTS):
-                            if k in o:
-                                v2acc[k] = v2acc.get(k, 0.0) + float(o[k])
-                        v2acc["reason_ok"] = v2acc.get("reason_ok", 0.0) + o["reason_correct"]
-                    if "video_sum" in o:
-                        vid_sum += o["video_sum"]
-                        sf_sum += o.get("selfflow_sum", 0.0)
-                        vbins[0] += o["video_bin_sum"]
-                        vbins[1] += o["video_bin_n"]
-                    if jenc is not None:
-                        jacc = {k: v + (o[k] if k in o or not frozen else 0.0) for k, v in jacc.items()}      # frozen: no LM_KEYS
-                    f_sum += o["fast_sum"]
-                    fl_sum += o["flow_sum"]
-                    v_sum += o["vit_sum"]
-                    sums["fast_ok"] += int(o["fast_correct"])
-                    sums["dropped"] += n_fast_dropped
+                    robot_got.append((read(o), b["source"] if "rows" in b else None, n_fast_dropped))
+                    if "text_in" in b:
+                        text_got.append(robot_got[-1][0])
                 if parts is not None:
                     parts.on = False
-                if dist.on:      # the step's sums over every GPU, for the logs
-                    v2k = (("reason_sum", "value_sum", "adv_sum", "adv_sq", "q_sum", "reason_ok", "neg_n", "neg_gap_sum", *VALUE_PARTS)
-                           if v2t is not None else ())
-                    got = dist.sum([f_sum, fl_sum, v_sum, vid_sum, sf_sum, sums["fast_ok"] - ok0, sums["dropped"] - dr0,
-                                    *(vbins - vb0).ravel(), *(v2acc.get(k, 0.0) for k in v2k)])
-                    f_sum, fl_sum, v_sum, vid_sum, sf_sum = got[:5]
-                    sums["fast_ok"], sums["dropped"] = ok0 + got[5], dr0 + got[6]
-                    vbins[:] = vb0 + np.array(got[7:7 + vbins.size]).reshape(vbins.shape)
-                    v2acc.update(zip(v2k, got[7 + vbins.size:]))
-                losses_now.update(**({} if frozen else dict(fast=f_sum / max(n_fast, 1))), flow=fl_sum / max(n_flow, 1))
-                if jenc is not None:
-                    jacc = dict(zip(jepa_keys, dist.sum([jacc[k] for k in jepa_keys])))
-                    for k, v in jacc.items():
-                        sums[k] += v
-                    if n_jepa:
-                        losses_now["jepa"] = jacc["jepa_sum"] / n_jepa
-                        sums["n_jepa_steps"] += 1
-                if v2t is not None:
-                    if n_reason:
-                        losses_now["reason"] = v2acc.pop("reason_sum", 0.0) / n_reason
-                        sums["reason_tok"] += n_reason
-                        sums["n_reason_steps"] += 1
-                        sums["reason_ok"] += v2acc.pop("reason_ok", 0.0)
-                    if n_value:
-                        losses_now["value"] = v2acc.pop("value_sum", 0.0) / n_value
-                        sums["adv"] += v2acc.pop("adv_sum", 0.0)
-                        sums["adv_sq"] += v2acc.pop("adv_sq", 0.0)
-                        sums["value_samples"] += n_value
-                        sums["n_value_steps"] += 1
-                        sums["neg_n"] += v2acc.pop("neg_n", 0.0)
-                        sums["neg_gap"] += v2acc.pop("neg_gap_sum", 0.0)
-                        for k in VALUE_PARTS:
-                            sums[k] += v2acc.pop(k, 0.0)
-                    sums["q"] += v2acc.pop("q_sum", 0.0)
-                    v2acc.clear()
-                if use_vit:
-                    losses_now["vit"] = v_sum / max(n_flow, 1)
-                if a.video and n_vid:
-                    losses_now["video"] = vid_sum / n_vid
-                    if teacher is not None:
-                        losses_now["selfflow"] = sf_sum / n_vid
-                if a.video:
-                    sums["with_video"] += n_vid / (V.N_PER_FRAME * len(V.VIDEO_OFFSETS))
-                sums["fast_tok"] += n_fast
-                sums["robot"] += a.batch
-                sums["coded"] += n_coded
-                agg["samples"] += a.batch
+                if not late:
+                    robot_numbers()
             if text_step:
-                t_wait = time.time()
-                with prof.span("data wait"):
-                    if feed is not None:
-                        tb, tb_gpu = feed.next("text")
-                    else:
-                        tb, tb_gpu = take(text_it, a.text_batch // dist.world // a.text_micro_batch), None
-                agg["wait"] += time.time() - t_wait
-                if probe is not None:
-                    probe.batch(tb, "text_batch")
-                replaced += sum(b.pop("substituted", 0) for b in tb)
-                if not a.no_length_groups and tb_gpu is None:
-                    tb = regroup_by_length(tb, a.text_micro_batch, prompter.pad_id)
-                n_text = count(tb, "text_tgt", lambda t: t >= 0)
-                if dist.on:
-                    n_text = dist.sum([n_text])[0]
-                    tok0 = sums["text_ok"]
-                t_sum = 0.0
+                if not fused:
+                    tb, tb_gpu, n_text = next_text()
                 prof.phase = "image-text: "
-                for k_b, b in enumerate(tb):
+                for k_b in range(fused, len(tb)):
                     if a.keep_gathered and shards is not None:
                         shards.hold(k_b < len(tb) - 1)
-                    if tb_gpu is not None:
-                        b = tb_gpu[k_b]
-                    elif a.pack:
-                        b = to_device(dict(b, **V.host_parts(b, bool(a.sparse_last_lm))), device)
-                    else:
-                        b = to_device(b, device)
                     with amp:
-                        o = vla.text_loss(b, train_vision=vision_on)
+                        o = vla.text_loss(text_on_gpu(k_b), train_vision=vision_on)
                         loss = a.text_weight * o["text_sum"] / max(n_text, 1)
                     with prof.span("backward, rest"):
                         loss.backward()
-                    o = V.numbers(o)
-                    t_sum += o["text_sum"]
-                    sums["text_ok"] += int(o["text_correct"])
+                    text_got.append(read(o))
                 prof.phase = ""
-                if dist.on:
-                    t_sum, d_ok = dist.sum([t_sum, sums["text_ok"] - tok0])
-                    sums["text_ok"] = tok0 + d_ok
-                losses_now["text"] = t_sum / max(n_text, 1)
-                sums["text_tok"] += n_text
-                sums["n_text_steps"] += 1
-                agg["samples"] += a.text_batch
+                if not late:
+                    text_numbers()
             prof.begin("optimizer, clip, EMAs")
             if dist.on:
                 shards.finish_grads(opt)
@@ -3725,8 +3785,34 @@ def train(a, dist):
                 gnorm, gn_back, gn_exp = (shards.clip(trainable, expert, a.clip, a.clip_mode) if shards
                                           else clip_grads(trainable, expert, a.clip, a.clip_mode))
             # every norm in one read from the GPU (each read waits until it has done all it was given)
-            gn = V.numbers({k: v.to(gnorm.device) for k, v in dict(total=gnorm, video=gn_vid, value=gn_val, expert=gn_exp,
-                                                                   backbone=gn_back).items() if v is not None})
+            gn = {k: v.to(gnorm.device) for k, v in dict(total=gnorm, video=gn_vid, value=gn_val, expert=gn_exp, backbone=gn_back).items() if v is not None}
+            # One NaN or infinite number in a gradient would reach every weight through the clip. Such a step is left
+            # out on every GPU: no optimiser step, no EMA, not in the logged means.
+            if late:
+                found = MG.not_finite(gnorm, dist)
+                gn = read(dict(gn, bad=found))      # its copy starts before the optimiser, so that get() below does not wait for that
+                opt.step(found)                     # decides on the GPU
+            else:
+                gn = V.numbers(gn)
+                bad = bool(dist.max([not math.isfinite(gn["total"])])[0])
+                if bad:
+                    opt.zero_grad(set_to_none=True)
+                else:
+                    opt.step()
+            if shards is not None:
+                if frozen:      # FSDP2 counts a unit's forward passes until its part's next backward pass, which these two no longer have
+                    for r in (vla.vision, vla.lm.hf.model):
+                        r.reset_iter_state()
+                shards.reshard(ahead=step + 1 < a.steps)
+            if late:                # the first wait of the step, beside the optimiser's work and the gathers
+                if a.stage == "2b":
+                    robot_numbers()
+                if text_step:
+                    text_numbers()
+                gn = gn.get()
+                bad = gn.pop("bad") != 0            # the very flag that the kernel had
+                if bad:
+                    opt.zero_grad(set_to_none=True)
             gnorm = gn["total"]
             for k in ("video", "value") + (("backbone", "expert") if "expert" in gn else ()):
                 if k in gn:
@@ -3736,18 +3822,6 @@ def train(a, dist):
                 agg[f"gnorm_{k}"], agg[f"n_{k}"] = agg.get(f"gnorm_{k}", 0.0) + gn["backbone"], agg.get(f"n_{k}", 0) + 1
             if "value" in gn:
                 agg["value_clipped"] = agg.get("value_clipped", 0) + int(gn["value"] > a.value_clip)
-            # One NaN or infinite number in a gradient would reach every weight through the clip. Such a step is left
-            # out on every GPU: no optimiser step, no EMA, not in the logged means.
-            bad = bool(dist.max([not math.isfinite(gnorm)])[0])
-            if bad:
-                opt.zero_grad(set_to_none=True)
-            else:
-                opt.step()
-            if shards is not None:
-                if frozen:      # FSDP2 counts a unit's forward passes until its part's next backward pass, which these two no longer have
-                    for r in (vla.vision, vla.lm.hf.model):
-                        r.reset_iter_state()
-                shards.reshard(ahead=step + 1 < a.steps)
             if teacher is not None and not bad:      # an EMA with a warm-up, so the teacher follows a short run too
                 teacher.update(vla, min(a.ema_decay, (1 + step) / (10 + step)))
             if v2t is not None and not bad:

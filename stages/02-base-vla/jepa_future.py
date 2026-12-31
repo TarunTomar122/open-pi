@@ -695,8 +695,9 @@ class Ask:
         self.is_img, self.is_fast = kind == V.KIND_IMAGE, kind == V.KIND_FAST
         self.of = None
 
-    def start(self, embeds, lengths, split=None):
-        """split (--lm-nograd-split): the rows are made behind its sequences with a loss alone, where every one with a target is."""
+    def start(self, embeds, lengths, split=None, more=()):
+        """split (--lm-nograd-split): the rows are made behind its sequences with a loss alone, where every one with a target is.
+        more (--fuse-text-lm): the lengths of the sequences that follow these in the LM's list and have no such rows; only Picked needs them."""
         import fast_lm
         p, hide, is_img, is_fast = self.part, self.hide, self.is_img, self.is_fast
         if split is not None:
@@ -734,14 +735,14 @@ class Picked(Ask):
         self.at = V.up(torch.from_numpy(self.which), kind.device)
         self.hide, self.is_img, self.is_fast = (t.index_select(0, self.at) for t in (self.hide, self.is_img, self.is_fast))
 
-    def start(self, embeds, lengths, split=None):
+    def start(self, embeds, lengths, split=None, more=()):
         import fast_lm
         p, own = self.part, embeds.index_select(0, self.at)
         lengths, which = (lengths, self.which) if split is None else (split.lengths, split.place[self.which])      # their numbers in the list with a loss
         x = p.query.expand(len(own), -1, -1)
         if p.look is not None:
             x = x + p.look * own_cells(own[:, :, None], self.is_img, self.n_image, p.grid)
-        self.rows = fast_lm.Joined(x.to(embeds.dtype), lengths, which, self.reads, p.layer)
+        self.rows = fast_lm.Joined(x.to(embeds.dtype), [*lengths, *more], which, self.reads, p.layer)
         return self.rows
 
 

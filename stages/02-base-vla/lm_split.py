@@ -17,7 +17,7 @@ Several GPUs (FSDP2). A GPU whose rows are all quiet keeps the two shortest in t
 its gradient, on every GPU. SigLIP is called twice on every GPU, a GPU without any quiet or past picture taking one whose features count nothing.
 
 It stands here and not in v2.py because the mix cache's name holds that file's contents (mix_cache.CODE), and the mix is the same with and without it:
-install() puts image_tokens in the place of v2.image_tokens for the batches that carry a Split; every other batch takes v2's.
+install() puts image_tokens in the place of v2.image_tokens for the batches that carry a Split or --fuse-text-lm's rows (text_in.py); every other batch takes v2's.
 """
 from __future__ import annotations
 
@@ -84,19 +84,24 @@ class Split:
         f.own_size = True
         return f, self.up(np.concatenate([i * self.L + np.arange(self.all[i]) for i in rows]))
 
-    def lm(self, model, embeds, lengths, capture, sparse, ask=None):
-        """vla.LanguageModel.forward with this split: the same last output and the same keys and values, in the whole batch's padded layout."""
+    def lm(self, model, embeds, lengths, capture, sparse, ask=None, text=None):
+        """vla.LanguageModel.forward with this split: the same last output and the same keys and values, in the whole batch's padded layout.
+        text (--fuse-text-lm; text_in.TextRows): its sequences stand behind those with a loss."""
         if list(lengths) != self.all.tolist() or embeds.shape[1] != self.L:
             raise RuntimeError("--lm-nograd-split: the batch is not the one its split was made from")
         size, tokens = embeds.shape[:2], embeds.flatten(0, 1)
         (f, at), (g, at_quiet) = (self.flat(r, embeds.device) for r in (self.loss, self.quiet))
-        if ask is not None:
-            f.behind = ask.start(embeds, lengths, self)
-        if sparse:
-            f.reads = self.reads[1]
-        f.quiet = FL.Quiet(tokens.detach().index_select(0, at_quiet), g)
-        h, kv = model.hf.model(inputs_embeds=FL.Take.apply(tokens, at), flat=f)
-        last, quiet = f.quiet.take()
+        still, x = FL.Quiet(tokens.detach().index_select(0, at_quiet), g), FL.Take.apply(tokens, at)
+        if text is not None:
+            h, kv = text.run(model, x, self.lengths, self.reads[1] if sparse else None, still, None if ask is None else lambda more: ask.start(embeds, lengths, self, more))
+        else:
+            if ask is not None:
+                f.behind = ask.start(embeds, lengths, self)
+            if sparse:
+                f.reads = self.reads[1]
+            f.quiet = still
+            h, kv = model.hf.model(inputs_embeds=x, flat=f)
+        last, quiet = still.take()
         put = lambda x, places: FL.Put.apply(x, places, size[0] * size[1]).unflatten(0, size)
         both = torch.cat([at, at_quiet])
         h = put(h, self.reads[0]) if sparse else put(torch.cat([h, last]), both)
@@ -114,7 +119,10 @@ def install():
 
 def image_tokens(vla, b, train_vision=True):
     """v2.image_tokens for a batch with b["lm_split"]: the same features and tokens in the same order. The pictures of the rows with a loss, current and wrist, are the call
-    with a graph; the quiet rows' are in the other one, with the past frames. A step in which SigLIP stands still, and --history-grad, whose past frames have a graph, take v2's own."""
+    with a graph; the quiet rows' are in the other one, with the past frames. A step in which SigLIP stands still, and --history-grad, whose past frames have a graph, take v2's own.
+    With b["text_in"] (--fuse-text-lm) the image-text pictures are in the call with a graph too, with or without a split."""
+    if "text_in" in b:
+        return b["text_in"].pictures(vla, b, train_vision, image_tokens)
     split = b.get("lm_split")
     if split is None or not train_vision or vla.v2.s.get("history_grad"):
         return PLAIN[0](vla, b, train_vision)
@@ -122,6 +130,7 @@ def image_tokens(vla, b, train_vision=True):
     counts, n_wrist = c["past_count"].tolist(), c["wrist_count"].tolist() if "wrist_count" in b else [0] * b["image"].shape[0]
     pics = torch.cat([b["image"], b["wrist_images"]]) if sum(n_wrist) else b["image"]
     want = split.want[np.concatenate([np.arange(Bn), np.repeat(np.arange(Bn), n_wrist)])]
+    want[len(want) - b.get("text_pics", 0):] = True          # they stand last, as views of the last sample, which may be quiet
     at, at_quiet = split.up(np.flatnonzero(want)), split.up(np.flatnonzero(~want))
     f = vla.vision_features(pics.index_select(0, at), True)
     t, still = vla.projector(f), []              # with a graph first: autocast remembers a weight as it first met it

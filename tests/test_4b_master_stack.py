@@ -90,6 +90,7 @@ def test_off_is_before(wrapped, before, monkeypatch, kind):  # noqa: F811
     more = {k: new["args"][k] for k in set(new["args"]) - set(old["args"])}
     assert more == dict(jepa_human_weight=None, jepa_sample_cap=0, jepa_side=0, jepa_compile=0, jepa_async_stream=0, jepa_lm_fast=0, jepa_prefetch=0, lm_checkpoint_keep=0,
                         keep_gathered=0, so100_cam_drop=0, so100_owner_power=1, mix_shares="", drop_dirty_captions=0, lm_nograd_split=0, flash_attn_impl="", drop_libero_grounding=0, diag_breakdown=0,
+                        fuse_text_lm=0, async_opt_sync=0,
                         **(dict(so100_mirror_rule=2) if kind == "jepa" else {}))
     assert not set(old["args"]) - set(new["args"]) and new["args"]["fast_experts"] == 0
     go(f"half-{kind}", *flags, "--stop-at", "2", old=before)

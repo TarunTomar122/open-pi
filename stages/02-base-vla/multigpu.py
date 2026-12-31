@@ -445,18 +445,48 @@ def load_opt(opt, sd):
         g.update(own)
 
 
-def optimizer(groups, decay=(), weight_decay=0.0, fused=False):
+@torch.no_grad()
+def not_finite(norm, dist):
+    """--async-opt-sync 1: 1.0 if the step's gradient norm is NaN or infinite on any GPU, else 0.0, a float32 tensor on the GPU that nobody has to wait for. Exactly 0 or 1
+    (a maximum, not a sum): the fused kernel leaves everything as it is at 1.0 and at no other number."""
+    bad = (~torch.isfinite(V.local(norm.detach()))).to(torch.float32).reshape(())
+    if dist.on:
+        tdist.all_reduce(bad, op=tdist.ReduceOp.MAX)
+    return bad
+
+
+class LocalAdamW(torch.optim.AdamW):
+    """--async-opt-sync 1: torch's AdamW, its state and its kernels, but each kernel gets this rank's shards themselves and not DTensors, whose every call goes through their
+    dispatcher. The rule works number by number, so a shard's update needs no other shard."""
+
+    @torch.no_grad()
+    def step(self, found=None):
+        """found: not_finite's flag. At 1.0 no weight, moment or step count changes, decided on the GPU inside the fused kernel, as torch.amp.GradScaler has it. A group
+        without that kernel cannot, so then the flag is read first."""
+        from torch.optim.adamw import adamw
+        if found is not None and not all(g["fused"] for g in self.param_groups):
+            if found.item() != 0:
+                return
+            found = None
+        for g in self.param_groups:
+            lists = [[] for _ in range(6)]           # weights, gradients, both moments, the largest second ones (amsgrad: none), step counts
+            self._init_group(g, *lists)
+            adamw(*([V.local(t) for t in x] for x in lists), found_inf=found, beta1=g["betas"][0], beta2=g["betas"][1],
+                  **{k: g[k] for k in ("lr", "weight_decay", "eps", "amsgrad", "maximize", "foreach", "capturable", "differentiable", "fused")})
+
+
+def optimizer(groups, decay=(), weight_decay=0.0, fused=False, local=False):
     """AdamW as on one GPU (optimizer_groups), with each group split into its sharded and its replicated
     weights. decay: the ids of the weights that get weight_decay (train.decay_ids). fused (--fused-adamw): the same update in
     one kernel a group, as on one GPU; where torch has none for these weights (their device, a weight that is not a float),
-    the usual foreach update, with a note."""
+    the usual foreach update, with a note. local (--async-opt-sync): LocalAdamW, with that kernel."""
     pg = []
     for g in optimizer_groups(groups, decay, weight_decay):
         for sub in ([p for p in g["params"] if is_sharded(p)], [p for p in g["params"] if not is_sharded(p)]):
             if sub:
                 pg.append(dict(g, params=sub))
-    make = lambda **kernel: torch.optim.AdamW([dict(g) for g in pg], betas=(0.9, 0.95), weight_decay=0.0, **kernel)
-    if fused:
+    make = lambda **kernel: (LocalAdamW if local else torch.optim.AdamW)([dict(g) for g in pg], betas=(0.9, 0.95), weight_decay=0.0, **kernel)
+    if fused or local:
         try:      # torch itself looks at the weights in the first step(), too late to choose the other kernel
             from torch.optim.optimizer import _device_dtype_check_for_fused as check
             for g in pg:
@@ -464,7 +494,7 @@ def optimizer(groups, decay=(), weight_decay=0.0, fused=False):
                     check(p)
             return make(fused=True)
         except (ImportError, RuntimeError) as e:
-            print(f"WARNING --fused-adamw: {e}; the foreach update instead", flush=True)
+            print(f"WARNING {'--async-opt-sync' if local else '--fused-adamw'}: {e}; the foreach update instead", flush=True)
     return make(foreach=True)
 
 

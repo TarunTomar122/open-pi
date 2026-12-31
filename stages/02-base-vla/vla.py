@@ -305,14 +305,20 @@ class LanguageModel(nn.Module):
         reads (with lengths; read_places): the last output is needed at these tokens alone. The last layer then computes
         nothing else after its attention, and the output holds zeros everywhere else; the keys and values are whole.
         reads may have a third part (lm_reads): the rows of --jepa-lm-queries, which read the sequences in the same pass. What comes
-        back is the pass without them. And a fourth: --lm-nograd-split's lm_split.Split, whose quiet rows then run without a graph."""
-        ask = None
+        back is the pass without them. And a fourth: --lm-nograd-split's lm_split.Split, whose quiet rows then run without a graph. And a fifth:
+        --fuse-text-lm's text_in.TextRows, whose sequences then stand in the same list; what comes back is again the pass without them."""
+        ask = text = None
+        if reads is not None and len(reads) == 5:
+            *reads, text = reads
+            if lengths is None or not self.flat:
+                raise RuntimeError("--fuse-text-lm needs the packed LM (fast_lm.py) and a packed batch")
+            reads = reads[:3] if reads[3] is None else reads
         if reads is not None and len(reads) == 4:
             *reads, ask, split = reads
             if lengths is None or not self.flat:
                 raise RuntimeError("--lm-nograd-split needs the packed LM (fast_lm.py) and a packed batch")
             if len(split.quiet):
-                return split.lm(self, embeds, lengths, capture, reads[0] is not None, ask)
+                return split.lm(self, embeds, lengths, capture, reads[0] is not None, ask, text)
             reads = (*reads, ask) if ask is not None else reads if reads[0] is not None else None
         if reads is not None and len(reads) == 3:
             *reads, ask = reads
@@ -322,11 +328,15 @@ class LanguageModel(nn.Module):
             lengths = attention_mask.sum(1).tolist() if lengths is None else lengths
         if lengths is not None and self.flat:
             f, L = FL.Flat(lengths, embeds.device), embeds.shape[1]
-            if ask is not None:
-                f.behind = ask.start(embeds, lengths)
-            if reads is not None:
-                f.reads = reads[1]
-            h, kv = self.hf.model(inputs_embeds=f.take(embeds), flat=f)
+            if text is not None:
+                h, kv = text.run(self, f.take(embeds), lengths, None if reads is None else reads[1],
+                                 start=None if ask is None else lambda more: ask.start(embeds, lengths, more=more))
+            else:
+                if ask is not None:
+                    f.behind = ask.start(embeds, lengths)
+                if reads is not None:
+                    f.reads = reads[1]
+                h, kv = self.hf.model(inputs_embeds=f.take(embeds), flat=f)
             h = f.pad(h, L) if reads is None else FL.Put.apply(h, reads[0], embeds.shape[0] * L).unflatten(0, embeds.shape[:2])
             return h, [[f.pad(k, L), f.pad(v, L)] for k, v in kv] if capture else None
         for pair in self._read:
@@ -959,9 +969,7 @@ class VLA(nn.Module):
     def text_loss(self, b, train_vision=True):
         emb = self.lm_inputs(b, train_vision)
         h, _ = self.lm(emb, b["attn"], b["pos"], lengths=b.get("lengths"), reads=lm_reads(b))
-        hs, tgt, n = chosen(h, b, "text")
-        s, correct = word_ce(self.lm, hs, tgt)
-        return dict(text_sum=s, text_n=n, text_correct=number(correct, b))
+        return text_terms(self.lm, b, h)
 
     def vit_text(self, b, null=False):
         """The ViT head's text inputs for a batch: (embeddings, has_text). A batch without them
@@ -1069,7 +1077,7 @@ class VLA(nn.Module):
             v, feats = self.jepa_pass(ctx, x_tau, tau, b) if self.jepa is not None else (self.action_velocity(ctx, x_tau, tau, b), None)
             err = error(v)
             keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
-            out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+            out = dict(flow_sum=(err * mask).sum(), flow_n=number(mask.sum(), b) if "late" in b else float(mask.sum()))      # late: --async-opt-sync 1
             if "jepa_delta" in b:            # the one place where a future frame meets the model: the loss of the finished prediction
                 out.update(self.jepa.terms(self.jepa.predict(feats), b, (err.detach() * mask).sum(1), mask.sum(1)))
                 if "jepa_both" in b:         # --jepa-joint
@@ -1086,7 +1094,7 @@ class VLA(nn.Module):
                                       None if kv is None else [(k[iv], w[iv]) for k, w in kv])
             v = torch.cat([v_p, v_v.to(v_p.dtype)])[torch.argsort(torch.cat([ip, iv]))]
         err = error(v)
-        out = dict(flow_sum=(err * mask).sum(), flow_n=float(mask.sum()))
+        out = dict(flow_sum=(err * mask).sum(), flow_n=number(mask.sum(), b) if "late" in b else float(mask.sum()))
         keep_rows(b, "flow", (err * mask).sum(1), mask.sum(1))
         keep_rows(b, "video", *vl.pop("video_rows"), at=iv)
         out.update(vl)
@@ -1443,8 +1451,11 @@ def read_places(b, lengths):
 
 def lm_reads(b):
     """The pair LanguageModel.forward takes, or None: the whole last output. With b["jepa_lm"] (--jepa-lm-queries; training and
-    validation) its rows are a third part. With b["lm_split"] (--lm-nograd-split; training only): four parts, each None where there is nothing."""
+    validation) its rows are a third part. With b["lm_split"] (--lm-nograd-split; training only): four parts, each None where there is nothing.
+    With b["text_in"] (--fuse-text-lm; training only): five."""
     pair = (b["reads_at"], b["reads_in"]) if "reads_at" in b else None
+    if "text_in" in b:
+        return (*(pair or (None, None)), b.get("jepa_lm"), b.get("lm_split"), b["text_in"])
     if "lm_split" in b:
         return (*(pair or (None, None)), b.get("jepa_lm"), b["lm_split"])
     return (*(pair or (None, None)), b["jepa_lm"]) if "jepa_lm" in b else pair
@@ -1482,17 +1493,36 @@ class Later:
 
 def numbers(out):
     """Every tensor of a loss dict as numbers (a list for a vector), in one read from the GPU."""
-    ts = {k: v.t if isinstance(v, Later) else v for k, v in out.items() if torch.is_tensor(v) or isinstance(v, Later)}
-    got = torch.cat([t.detach().double().reshape(-1) for t in ts.values()]).tolist() if ts else []
-    res, i = dict(out), 0
-    for k, t in ts.items():
-        x, i = got[i:i + t.numel()], i + t.numel()
-        if isinstance(out[k], Later):
-            res.pop(k)
-            res.update(out[k].fn(np.asarray(x, np.float32).reshape(tuple(t.shape))))
-        else:
-            res[k] = x[0] if t.dim() == 0 else x
-    return res
+    return Reading(out).get()
+
+
+class Reading:
+    """numbers() in two halves. send (--async-opt-sync 1): the copy to the CPU starts now, behind the work that the GPU was given so far, and nothing waits; get()
+    waits for that copy alone, not for what the GPU was given after it. It holds the numbers and no graph."""
+
+    def __init__(self, out, send=False):
+        ts = {k: v.t if isinstance(v, Later) else v for k, v in out.items() if torch.is_tensor(v) or isinstance(v, Later)}
+        self.shapes, self.fns = {k: t.shape for k, t in ts.items()}, {k: v.fn for k, v in out.items() if isinstance(v, Later)}
+        self.res = {k: None if k in ts else v for k, v in out.items()}
+        self.flat, self.copied = torch.cat([t.detach().double().reshape(-1) for t in ts.values()]) if ts else None, None
+        if send and self.flat is not None and self.flat.is_cuda:
+            there = torch.empty(self.flat.shape, dtype=self.flat.dtype, pin_memory=True).copy_(self.flat, non_blocking=True)
+            self.copied, self.flat = torch.cuda.current_stream(self.flat.device).record_event(), there
+
+    def get(self):
+        if self.shapes:
+            if self.copied is not None:
+                self.copied.synchronize()
+            got, i = self.flat.tolist(), 0
+            for k, shape in self.shapes.items():
+                x, i = got[i:i + shape.numel()], i + shape.numel()
+                if k in self.fns:
+                    self.res.pop(k)
+                    self.res.update(self.fns[k](np.asarray(x, np.float32).reshape(tuple(shape))))
+                else:
+                    self.res[k] = x[0] if not shape else x
+            self.shapes, self.flat = {}, None
+        return self.res
 
 
 def up(t, device):
@@ -1553,6 +1583,13 @@ def _ctx_rows(ctx, idx):
     if ctx.get("rope") is not None:
         out["rope"] = tuple(t[idx] for t in ctx["rope"])
     return out
+
+
+def text_terms(lm, b, h):
+    """The image-text loss of a batch from the LM's last output h [B, L, width]."""
+    hs, tgt, n = chosen(h, b, "text")
+    s, correct = word_ce(lm, hs, tgt)
+    return dict(text_sum=s, text_n=n, text_correct=number(correct, b))
 
 
 def _ce_piece(lm, h, tgt):

@@ -669,8 +669,8 @@ class Policy:
         return out
 
     def told_info(self) -> dict:
-        """/info as it is now."""
-        return dict(self.info, **({} if self.flow is None else dict(compile_flow=self.flow.report())),
+        """/info as it is now. q_clamp: Q reads the chunks clamped to the training range (scored_in_range), so its scores compare with those of a server that says so too."""
+        return dict(self.info, q_clamp=True, **({} if self.flow is None else dict(compile_flow=self.flow.report())),
                     calls=self.calls, nonfinite_calls=self.nonfinite_calls)
 
     def no_value(self):

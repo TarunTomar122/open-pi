@@ -249,7 +249,7 @@ def test_off_is_before(go, kind):
     flags = ("--steps", "6", "--val-every", "3", "--text-ratio", "0.5", "--quality-start", "3", *KINDS[kind])
     was, now = go(f"off-old-{kind}", *flags, old=True), go(f"off-now-{kind}", *flags)
     assert log(was) == log(now) and same(was, now) and {"gen", "torch_rng", "model", "opt", "eval_ema", "v2"} <= now.ck.keys()
-    faster = {"jepa_lm_fast", "jepa_prefetch", "lm_checkpoint_keep", "keep_gathered", "lm_nograd_split", "flash_attn_impl"}
+    faster = {"jepa_lm_fast", "jepa_prefetch", "lm_checkpoint_keep", "keep_gathered", "lm_nograd_split", "flash_attn_impl", "fuse_text_lm", "async_opt_sync"}
     draws = {"so100_cam_drop", "so100_owner_power", "mix_shares", "drop_dirty_captions", "drop_libero_grounding", "diag_breakdown"}
     assert set(now.ck["args"]) - set(was.ck["args"]) == {"freeze_backbone_at", "backbone_cool_steps", "jepa_bidir", "so100_mirror"} | TJ.LATER | faster | draws and now.ck["args"]["freeze_backbone_at"] == 0
     go(f"off-half-{kind}", *flags, "--stop-at", "3", old=True)
