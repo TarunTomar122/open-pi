@@ -126,7 +126,7 @@
           <p class="figcap">The share of the change it fails to predict (FVU). 0 is perfect.</p>
         </article>
       </div>
-      <p class="fine">Each point on the line is the average of 100 training steps. The dots use validation demos, which we keep out of training. JEPA fix: at step 6,244 we changed the prediction so that each of its 64 parts looks at its own piece of the picture. SO-100 fixes: from step 82,792 the main run trains with mirrored SO-100 demos, dropped camera views, balanced owners, a joint future target and new text queries. The grey line is the same run without them, which we stopped at step 90,988 to give the faster GPU to the run with the fixes.</p>
+      <p class="fine">Each point on the line is the average of 100 training steps. The dots use validation demos, which we keep out of training. JEPA fix: at step 6,244 we changed the prediction so that each of its 64 parts looks at its own piece of the picture. SO-100 fixes: from step 82,792 the main run trains with mirrored SO-100 demos, dropped camera views, balanced owners, a joint future target and new text queries. The grey line is the same run without them, which we stopped at step 90,988 to give the faster GPU to the run with the fixes. From step 87,719 the run with the fixes trains on faster GPUs.</p>
     </div>
   </section>
 
