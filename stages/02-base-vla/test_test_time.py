@@ -208,7 +208,7 @@ def test_served(ckpts, how):
     out = calls(p)
     for (chunks, (x, best, score)), o in zip(made, out, strict=True):
         assert chunks.shape[0] == 5 and len(o["scores"]) == 5 and int(o["best"]) == best and np.isnan(o["value"])
-        assert np.array_equal(o["chunk_norm"], x[:, :7].numpy()) and (how == "cluster" or torch.equal(x, chunks[best]))
+        assert np.array_equal(o["chunk_norm"], x[:, :7].numpy()) and (how in ("cluster", "mean") or torch.equal(x, chunks[best]))
         assert not torch.equal(chunks[0], chunks[1])
     again = calls(T2._policy(ckpts["jepa"], tts_n=5, tts_pick=how))
     assert all(np.array_equal(a["chunk_raw"], b["chunk_raw"]) for a, b in zip(out, again, strict=True)) and "action_velocity" not in vars(p.vla)

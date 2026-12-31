@@ -216,7 +216,7 @@ RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quali
                  state_clip=5.0, action_clip=2.0, action_scale="symmetric")
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
                 robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, so100_gripper=None, clean_latent=None,
-                jepa_bidir_serve=None, jepa_hide_serve=None, tts_n=None, tts_pick=None, prefix_inpaint_steps=None)
+                jepa_bidir_serve=None, jepa_hide_serve=None, tts_n=None, tts_pick=None, tts_mirror=None, prefix_inpaint_steps=None)
 SO100_ARMS = ("degrees", "percent", "old")
 NO_DEGREES = ("the checkpoint does not say how many degrees a unit of a joint counted in -100 ... 100 was in its run (so100_degrees), "
               "and by another number the arm would move too far or not far enough")
@@ -778,6 +778,7 @@ class Policy:
             TT.hide_rows(self.vla)
             self.info["v2"]["jepa_hide_serve"] = 1
         self.setup_tts(int(given.get("tts_n", 1)), given.get("tts_pick"), rn)
+        self.setup_mirror(given.get("tts_mirror"))
         if self.v2.value is not None:
             scored_in_range(self.v2.value, self.info["action_clip"])
         self.keep = int(given.get("prefix_inpaint_steps", 0))
@@ -807,6 +808,42 @@ class Policy:
         slots = [i for i, on in enumerate(self.dim_mask) if on]
         self.tts = TT.Chooser(self.vla, n, how, slots, [i for i in slots if i % V.ACT_DIM == V.ACT_DIM - 1], self.horizon)
         self.info["v2"].update(tts_n=n, tts_pick=how)
+
+    def setup_mirror(self, on):
+        """--tts-mirror 1 (test_time.py): an SO-100/101 call is answered for its mirror image too. Nothing for another robot."""
+        self.mirror = bool(on) and self.robot in ("so100", "so101")
+        if on is not None:                 # /info is as before without the flag
+            self.info["v2"]["tts_mirror"] = self.mirror
+        if on and not self.mirror:
+            print(f"note: --tts-mirror does nothing for {self.robot}: only an SO-100/101 has a mirror image here", flush=True)
+        if not self.mirror:
+            return
+        if self.best_of > 1:
+            raise SystemExit("--tts-mirror averages two chunks, and --best-of sends the one that the value expert scored: give one of them")
+        if self.reasoning != "off":
+            raise SystemExit("--tts-mirror needs --reasoning off: training mirrors no sample with written reasoning, which names places in the picture")
+        if self.tts is not None and self.tts.how == "coherent":
+            raise SystemExit("--tts-mirror does not work with --tts-pick coherent, which follows one plan an episode")
+
+    def with_mirror(self, out, raw, noise, first, episode, step) -> tuple[dict, bool]:
+        """(drawn()'s answer with the mirrored call's chunk averaged in, whether it was). The mirrored call has the same settings and noises of its own,
+        keyed on the plain ones. A text that --so100-mirror leaves alone, or a mirrored chunk with broken numbers: the plain answer."""
+        import test_time as TT
+        other = TT.mirrored(raw)
+        if other is None:
+            return out, False
+        key = hashlib.sha256(b"mirror" + noise.cpu().numpy().tobytes()).hexdigest()[:15]
+        noise = torch.randn(noise.shape, generator=torch.Generator().manual_seed(int(key, 16))).to(self.device)
+        hold = inpainted(self.vla, TT.turned_back(first)) if first is not None else contextlib.nullcontext()
+        try:
+            with FS.without_value(self.v2), hold:
+                x = TT.turned_back(self.drawn(other, noise, episode, step)["actions"])
+        except TT.NothingWhole:
+            return out, False
+        if not torch.isfinite(x).all():
+            self.nonfinite_calls += 1
+            return out, False
+        return dict(out, actions=TT.halved(out["actions"], x, [V.ACT_DIM - 1])), True
 
     @property
     def draws(self) -> int:
@@ -1019,7 +1056,10 @@ class Policy:
             raw["reason"] = rs.reason(int(step))
             role = raw["reason"]["role"]
         with self.amp, self.no_value(), inpainted(self.vla, first) if first is not None else contextlib.nullcontext():
-            out = self.drawn(raw, self.noises(noise).to(self.device), episode, int(step))
+            out = self.drawn(raw, x0 := self.noises(noise).to(self.device), episode, int(step))
+        if self.mirror:
+            with self.amp:
+                out, twice = self.with_mirror(out, raw, x0, first, episode, int(step))
         if rs is not None:
             rs.update(int(step), role, out["text"])
         norm_chunk = out["actions"][:, :len(dm)].float().cpu().numpy()
@@ -1035,6 +1075,7 @@ class Policy:
                     scores=(scores.cpu().numpy().astype(np.float32) if scores is not None else np.zeros(0, np.float32)),
                     value=np.float32(out["value"] if out["value"] is not None else np.nan),
                     cut=np.bool_(W.cut_text(out["text"])),      # the text ran into the token cap before its last tag
+                    **(dict(mirrored=np.bool_(twice)) if self.mirror else {}),
                     **(dict(inpainted=np.int32(0 if first is None else len(first))) if self.keep else {}))
 
     @torch.no_grad()
@@ -1301,9 +1342,12 @@ def main():
     g2.add_argument("--jepa-hide-serve", type=int, choices=[0, 1], default=None,
                     help="1: the actions do not read the rows that predict the future, as in 15%% of the training samples (default 0)")
     g2.add_argument("--tts-n", type=int, default=None, help="test-time scaling without a value expert (test_time.py): N chunks a call, one picked (default 1 = off)")
-    g2.add_argument("--tts-pick", default=None, choices=["medoid", "cluster", "coherent", "jepa"],
+    g2.add_argument("--tts-pick", default=None, choices=["medoid", "cluster", "coherent", "jepa", "mean"],
                     help="with --tts-n: the draw nearest to the others (default), the mean of the tightest half, the draw nearest to the last chunk's plan, or "
-                         "the draw whose predicted future is nearest to the one predicted without an action (--jepa-bidir checkpoints)")
+                         "the draw whose predicted future is nearest to the one predicted without an action (--jepa-bidir checkpoints), or the mean of all")
+    g2.add_argument("--tts-mirror", type=int, choices=[0, 1], default=None,
+                    help="1: an SO-100/101 call is answered for its mirror image too, and the two chunks are averaged (twice the time a call); not where the "
+                         "instruction names a side or a chess square, as --so100-mirror in training (default 0)")
     g2.add_argument("--prefix-inpaint-steps", type=int, default=None, metavar="K",
                     help="the first K steps of a chunk are the ones the last chunk still had, where the call sends them (prev_tail), and the flow fits the "
                          "others to them (default 0 = off)")
@@ -1329,6 +1373,7 @@ def main():
               + (" | future rows read the actions" if v.get("jepa_bidir_serve") else "")
               + (" | actions do not read the future rows" if v.get("jepa_hide_serve") else "")
               + (f" | {v['tts_n']} chunks a call, picked by {v['tts_pick']}" if v.get("tts_n") else "")
+              + (" | averaged with the mirrored call" if v.get("tts_mirror") else "")
               + (f" | the first {v['prefix_inpaint_steps']} steps from the last chunk where the call sends it" if v.get("prefix_inpaint_steps") else ""), flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)

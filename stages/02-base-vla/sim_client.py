@@ -164,6 +164,8 @@ def v2_tag(v2: dict | None) -> str:
         t += "-hide"
     if int(v2.get("tts_n", 1)) > 1:
         t += f"-tts{int(v2['tts_n'])}-{v2['tts_pick']}"
+    if v2.get("tts_mirror"):
+        t += "-mirror"
     if float(v2.get("cfg_scale", 1.0)) != 1.0:
         t += f"-cfg{float(v2['cfg_scale']):g}"
     if v2.get("clean_latent") == "skipped":

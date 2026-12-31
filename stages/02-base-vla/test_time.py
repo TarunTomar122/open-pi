@@ -1,5 +1,5 @@
 """Test-time scaling for sim_server.py, off by default (V2.md, "Serving run v2"): N chunks from N noises in one batched flow after one pass of the
-language model, as --best-of draws them, and one of them picked without a value expert. No weight changes and nothing is trained.
+language model, as --best-of draws them, and one of them (or a mean) picked without a value expert. No weight changes and nothing is trained.
 
 --tts-n N, --tts-pick:
   medoid    the chunk with the least mean distance to the other N - 1. It is one of the draws, never an average of two ways to do the task.
@@ -10,19 +10,26 @@ language model, as --best-of draws them, and one of them picked without a value 
   jepa      a --jepa-bidir checkpoint: the draw whose own predicted future (rows that read it) is nearest to the future predicted without an action.
             Both are least-squares predictions, so the second is the mean of the first over the policy's own draws, E_a[z(a)] = z: this picks the most
             typical outcome, a medoid seen through V-JEPA 2. It knows no goal beyond the instruction, and nothing of success.
+  mean      the mean of all the draws; the gripper as in cluster, even votes going to the medoid. Where the draws show two ways to do the task it goes
+            between them, which cluster does not.
+
+--tts-mirror 1 (mirrored, turned_back, halved): an SO-100/101 call is answered a second time for its mirror image, and the two answers are averaged.
 
 A draw with an infinite or missing number is taken out before any of them looks; when no draw is whole the call stops (NothingWhole).
-All four look for agreement. They remove draws that differ from the rest by chance; where most draws make the same mistake they keep it.
+All of them look for agreement. They remove draws that differ from the rest by chance; where most draws make the same mistake they keep it.
 """
 from __future__ import annotations
 
 from contextlib import contextmanager
 
+from types import SimpleNamespace
+
 import torch
 
+import so100_aug as SA
 import vla as V
 
-PICKS = ("medoid", "cluster", "coherent", "jepa")
+PICKS = ("medoid", "cluster", "coherent", "jepa", "mean")
 
 
 class NothingWhole(RuntimeError):
@@ -50,6 +57,29 @@ def cluster(d):
     c = int(cost.argmin())
     rows = near.indices[c].tolist()
     return [c, *(r for r in rows if r != c)][:k], -cost
+
+
+def mirrored(raw):
+    """The raw sample of a call (sim_server.raw_v2) as --so100-mirror shows it in training, or None where training leaves a sample alone: another robot, a
+    text that names a side or a chess square, written reasoning. It is training's own code (so100_aug.Mirror, at probability 1), so the two cannot differ."""
+    out = SA.Mirror(SimpleNamespace(get=lambda i, draw: raw), 1, 0, None).get(0, 0)
+    return None if out is raw else out
+
+
+def turned_back(x):
+    """Chunks [..., numbers] in the model's units of the mirrored arm as the arm's own, or the other way round: shoulder_pan and wrist_roll change sign."""
+    x = x.clone()
+    x[..., SA.MIRROR] *= -1
+    return x
+
+
+def halved(plain, other, grippers):
+    """The mean of the plain chunk and the mirrored call's, turned back [steps, numbers]; where one opens a gripper and the other shuts it, the plain one's."""
+    both = torch.stack([plain, other])
+    out = both.mean(0)
+    for g in grippers:
+        out[:, g] = Chooser.vote(both[:, :, g], plain[:, g])
+    return out
 
 
 def hide_rows(vla):
@@ -113,9 +143,13 @@ class Chooser:
         d = distances(x)
         best, score = medoid(d)
         out = chunks[best]
-        if self.how == "cluster" and len(d) > 2:
-            rows, score = cluster(d)
-            best, out = rows[0], chunks[rows].mean(0)
+        if self.how == "mean" or self.how == "cluster" and len(d) > 2:
+            if self.how == "mean":
+                rows = list(range(len(d)))
+            else:
+                rows, score = cluster(d)
+                best = rows[0]
+            out = chunks[rows].mean(0)
             for g in self.grippers:
                 out[:, g] = self.vote(chunks[rows][:, :, g], chunks[best][:, g])
         elif self.how == "coherent":
