@@ -61,6 +61,7 @@ from test_lm_nograd_split import MIXES, S, TERMS, WEIGHT, batch, far, installed 
 fixture, parametrize = pytest.fixture, pytest.mark.parametrize
 REF = os.environ.get("OPI_FUSE_REF", "59cdfc5")
 NEW = {"fuse_text_lm", "async_opt_sync"}
+LATER = {"offline_recap_frac", "offline_recap_drop", "offline_recap_min_eps", "grasp_event_weight", "grasp_event_horizon"}      # frontier.py's, which came after REF too
 FAR = {}                                 # the largest differences that the tests below measured, printed at the end
 
 
@@ -694,7 +695,7 @@ def test_off_is_before(runs, before, tmp_path):
             out, now, new = runs(f"now-{procs}", *flags, procs=procs, **V2)
         assert [without(r) for r in was] == [without(r) for r in now] and differs(old, new) == [] and len(new["model"]) > 100
         assert "the step is left out" in out and sum("text" in r["loss"] for r in steps(now)) >= 1 and "--async-opt-sync" not in out and "--fuse-text-lm" not in out
-        assert NEW == set(new["args"]) - set(old["args"]) and not any(new["args"][k] for k in NEW)
+        assert NEW | LATER == set(new["args"]) - set(old["args"]) and not any(new["args"][k] for k in NEW)
         FAR[f"off against {REF}, {procs} process(es)"] = f"{len(new['model'])} tensors and {len(now)} log lines the same bit for bit"
 
 
