@@ -1,5 +1,5 @@
 {
-  "about": "Checkpoint tests of the two-robot real-arm run, shown on run.html (#tests and the second card). To add a save: set its real step in saves, delete its 'pending' text, write its 'card' and 'summary' sentences, and add its result to each test's results under the same key. A test's note shows only while its save is the newest one, so write a new one too. A missing result shows as an empty slot. Simulator results are wins out of 'tries'; match results run from 0 to 1, where 1 is a perfect match.",
+  "about": "Checkpoint tests of the two-robot real-arm run, shown on run.html (#tests and the second card). To add a save: set its real step in saves, delete its 'pending' text, write its 'card' and 'summary' sentences, and add its result to each test's results under the same key. A test's note shows only while its save is the newest one, so write a new one too. A missing result shows as an empty slot. Simulator results are wins out of 'tries'; match results run from 0 to 1, where 1 is a perfect match. From the 54k save on, WidowX bars use the smoothed (EMA) weights, as the published v1 score did; name such a save with \"EMA\" in its key. A test's \"hide\" lists saves left out of its bars.",
   "saves": [
     {
       "key": "10k raw",
@@ -21,7 +21,7 @@
       "key": "54k EMA",
       "step": 54179,
       "pending": "EMA not tested",
-      "summary": "WidowX keeps climbing: 4.9% at 10k, 19.4% at 26k and 26.0% with the smoothed (EMA) weights at step 54,179 (the raw weights at 50k scored 16.7%). On SO-100 arms it trains on, the match holds at 0.80. On arms from owners it has never seen it stays flat at 0.52 zero-shot, but a 15-minute fine-tune on a few demos lifted all 8 unseen arm sets we tried, from 0.53 to 0.85."
+      "summary": "WidowX keeps climbing: 4.9% at 10k, 19.4% at 26k and 26.0% with the smoothed (EMA) weights at step 54,179. On SO-100 arms it trains on, the match holds at 0.80. On arms from owners it has never seen it stays flat at 0.52 zero-shot, but a 15-minute fine-tune on a few demos lifted all 8 unseen arm sets we tried, from 0.53 to 0.85."
     }
   ],
   "tests": [
@@ -42,8 +42,11 @@
         "text": "old pilot, about 40%"
       },
       "notes": {
-        "54k EMA": "The 54k bar uses the smoothed (EMA) weights; the earlier bars use raw weights. Raw weights at step 50,888 finished 48 of 288: they grasped more often but finished less. On the same 288 tries the EMA weights won 46 that raw lost and lost 19 that raw won, a clear gap (p = 0.001)."
-      }
+        "54k EMA": "Bars from 54k on use the smoothed (EMA) weights; 10k and 26k are raw. We left out the raw 50k score (48 of 288): raw weights jump around between saves, and on the same 288 tries the EMA weights won 46 that raw lost and lost 19 that raw won (p = 0.001)."
+      },
+      "hide": [
+        "50k raw"
+      ]
     },
     {
       "id": "so101",

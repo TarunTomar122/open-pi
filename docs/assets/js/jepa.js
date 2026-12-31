@@ -134,6 +134,7 @@
       if (t.tag) box.appendChild(el("p", "who", t.tag));
       box.appendChild(el("h5", null, t.name)); box.appendChild(el("p", "what", t.about));
       d.saves.forEach(function (s) {
+        if (t.hide && t.hide.indexOf(s.key) >= 0) return;          // a save this test leaves out of its bars (its note says why)
         var v = t.results[s.key], li = el("li", v == null ? "wait" : s === newest ? "" : "old"), track = el("span", "slot");
         li.appendChild(el("span", "k", s.key)); li.appendChild(track);
         if (v == null) track.textContent = s.pending || "not tested";
@@ -156,7 +157,7 @@
     var box = $("nowstats"); box.textContent = "";
     [["widowx", "WidowX sim"], ["trained", "Trained SO-100"], ["unseen", "Unseen SO-100"]].forEach(function (k) {
       var t = d.tests.filter(function (q) { return q.id === k[0]; })[0]; if (!t) return;
-      var got = scored.filter(function (q) { return has(t, q); }); if (!got.length) return;
+      var got = scored.filter(function (q) { return has(t, q) && !(t.hide && t.hide.indexOf(q.key) >= 0); }); if (!got.length) return;
       var s = got[got.length - 1], prev = got[got.length - 2], v = t.results[s.key];
       var flat = prev && !t.tries && Math.abs(v - t.results[prev.key]) < 0.03;
       var c = el("div", "stat"); c.appendChild(el("span", "lab", k[1] + " (" + s.key + ")"));
