@@ -22,6 +22,12 @@
       "step": 54179,
       "pending": "EMA not tested",
       "summary": "WidowX keeps climbing: 4.9% at 10k, 19.4% at 26k and 26.0% with the smoothed (EMA) weights at step 54,179. On SO-100 arms it trains on, the match holds at 0.80. On arms from owners it has never seen it stays flat at 0.52 zero-shot, but a 15-minute fine-tune on a few demos lifted all 8 unseen arm sets we tried, from 0.53 to 0.84."
+    },
+    {
+      "key": "80k EMA",
+      "step": 80000,
+      "card": "On arms it trains on it matches held-out demos better than at 50k (0.87 against 0.80). On arms from unseen owners it is still flat (0.54).",
+      "summary": "At 80k the WidowX score is 28.8% with the smoothed (EMA) weights, a little above 54k and within chance. Arms it trains on are clearly better (match 0.87, arm error 7.6 degrees against 8.9 at 50k). Arms from unseen owners are still flat at 0.54 zero-shot, about the same as holding the arm still."
     }
   ],
   "tests": [
@@ -35,14 +41,16 @@
         "10k raw": 14,
         "26k raw": 56,
         "50k raw": 48,
-        "54k EMA": 75
+        "54k EMA": 75,
+        "80k EMA": 83
       },
       "mark": {
         "at": 40,
         "text": "old pilot, about 40%"
       },
       "notes": {
-        "54k EMA": "Bars from 54k on use the smoothed (EMA) weights; 10k and 26k are raw. We left out the raw 50k score (48 of 288): raw weights jump around between saves, and on the same 288 tries the EMA weights won 46 that raw lost and lost 19 that raw won (p = 0.001)."
+        "54k EMA": "Bars from 54k on use the smoothed (EMA) weights; 10k and 26k are raw. We left out the raw 50k score (48 of 288): raw weights jump around between saves, and on the same 288 tries the EMA weights won 46 that raw lost and lost 19 that raw won (p = 0.001).",
+        "80k EMA": "83 of 288 against 75 at 54k; on the same tries that gap is within chance (p = 0.35). Guidance at 1.5 gave 93 of 288 (32.3%), also within chance (p = 0.25) and about 1.6 times slower. A save 1,753 steps earlier scored 65, so one save says little on its own."
       },
       "hide": [
         "50k raw"
@@ -59,7 +67,8 @@
         "26k raw": 0
       },
       "notes": {
-        "54k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works."
+        "54k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works.",
+        "80k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works."
       }
     },
     {
@@ -72,10 +81,12 @@
       "results": {
         "10k raw": 0.65,
         "26k raw": 0.8,
-        "50k raw": 0.8
+        "50k raw": 0.8,
+        "80k EMA": 0.87
       },
       "notes": {
-        "54k EMA": "Raw weights at step 50,888: 0.80, the same as at 26k."
+        "54k EMA": "Raw weights at step 50,888: 0.80, the same as at 26k.",
+        "80k EMA": "Up from 0.80 at 50k; arm error 7.6 degrees against 8.9. Raw weights at 80k score the same (0.87)."
       }
     },
     {
@@ -88,10 +99,12 @@
       "results": {
         "10k raw": 0.51,
         "26k raw": 0.49,
-        "50k raw": 0.52
+        "50k raw": 0.52,
+        "80k EMA": 0.54
       },
       "notes": {
-        "54k EMA": "Raw weights at step 50,888: 0.52, still not better than holding the arm still. A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried, from 0.53 to 0.84."
+        "54k EMA": "Raw weights at step 50,888: 0.52, still not better than holding the arm still. A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried, from 0.53 to 0.84.",
+        "80k EMA": "Still flat: arm error 15.0 degrees, and holding the arm still scores 14.3. Raw weights score the same (0.54). A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried at 54k, from 0.53 to 0.84."
       }
     }
   ]

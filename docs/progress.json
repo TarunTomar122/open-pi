@@ -1016,7 +1016,7 @@
             "sub": "SO-100/101 and WidowX · wrist camera",
             "status": "now",
             "progress": 0.766,
-            "status_note": "26.0% of the WidowX tries at step 54,179. It does not work yet on arms it has never seen, but a 15-minute fine-tune lifted all 8 we tried (match 0.53 to 0.84)",
+            "status_note": "28.8% of the WidowX tries at step 80,000 (EMA). Arms it trains on match demos at 0.87, up from 0.80. It does not work yet on arms it has never seen (0.54), but a 15-minute fine-tune lifted all 8 we tried (match 0.53 to 0.84)",
             "detail": {
               "title": "v2 on the 1.7B model, for real SO-100 arms",
               "when": "from 28 Dec",
