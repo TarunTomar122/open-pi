@@ -17,231 +17,557 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="assets/css/site.css">
-<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=8">
+<link rel="stylesheet" href="assets/css/run.css?v=14">
 <style>
-.wx { --c: #257de0; } .fr { --c: #f47230; } .gr { --c: #00b894; } .so { --c: #f2a600; } .bi { --c: #8a5cc9; } .hu { --c: #d4467c; } .va { --c: #77715f; }
-.runpage main .wrap { max-width: 940px; }
-header { padding-top: 44px; }
-.runpage header .lede { font-family: "Source Sans 3", sans-serif; font-weight: 400; font-size: 19px; line-height: 1.55; color: #1a1a1a; max-width: 720px; margin-top: 16px; }
-.qs { margin: 18px 0 0; padding: 0 0 0 26px; max-width: 720px; font-family: var(--display); font-size: 25px; line-height: 1.32; }
+/* The dataset page. Everything new here starts with ds- so it cannot clash with site.css, pi-look.css or run.css. */
+/* One colour per group, the same in the bars, the legend and the table. --on is the text colour that reads on it. */
+.fr { --c: #f47230; --on: #1a1a1a; } .gr { --c: #00b894; --on: #1a1a1a; } .wx { --c: #257de0; --on: #fff; } .so { --c: #f2a600; --on: #1a1a1a; }
+.bi { --c: #8a5cc9; --on: #fff; } .hu { --c: #d4467c; --on: #fff; } .va { --c: #008a17; --on: #fff; }
+
+.ds main .wrap { max-width: 980px; }
+.ds main header { padding: 56px 0 0; }
+.ds h1.title { font-size: clamp(36px, 5vw, 54px); line-height: 1.16; margin-top: 0; }
+.ds header .lede { font-family: "Source Sans 3", sans-serif; font-weight: 400; font-size: 20px; line-height: 1.55; color: #000; max-width: 760px; margin-top: 22px; }
+.ds header .lede + .lede { margin-top: 12px; font-size: 18px; color: #3a3a3a; }
+.ds nav.top .links a[aria-current] { color: #9a4a1f; font-weight: 700; text-decoration: none; box-shadow: 0 2px 0 #9a4a1f; padding-bottom: 3px; }
+.ds main section { padding-top: 76px; }
+.ds main section#glance { padding-top: 34px; }
+.ds main section > p { margin-top: 12px; }
+.ds main h2 .h2s { line-height: 1.5; margin-top: 8px; }
+.ds [id] { scroll-margin-top: 24px; }
+.ds-card { background: #fff; border: 1px solid #e8e5db; border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); }
+.ds .ds-card p, .ds .ds-ask p, .ds .ds-warn p, .ds details p { max-width: none; }
+.ds-label { font-family: var(--monof); font-size: 11.5px; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; }
+.ds-note { font-size: 15px; line-height: 1.5; color: #5f5a52; }
+.ds main section > p.ds-note { margin-top: 14px; }
+
+/* at a glance: four numbers */
+.ds-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+a.ds-stat { display: flex; flex-direction: column; padding: 16px 18px 14px; text-decoration: none; color: inherit; transition: box-shadow .15s, transform .15s; }
+a.ds-stat:hover { box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 14px 34px rgba(0,0,0,.1); transform: translateY(-2px); }
+a.ds-stat:focus-visible, .ds-acc summary:focus-visible { outline: 3px solid #1f5a8c; outline-offset: 2px; }
+.ds-stat .sk::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c, #9a4a1f); margin-right: 7px; }
+.ds-stat .sv { font-family: var(--display); font-size: 40px; line-height: 1.1; color: #9a4a1f; margin-top: 10px; white-space: nowrap; }
+.ds-stat .sv small { font-family: "Source Sans 3", sans-serif; font-size: 16px; color: #6b6b6b; }
+.ds-stat .sl { flex: 1; font-size: 15px; line-height: 1.42; color: #000; margin-top: 8px; }
+.ds-stat .s2 { display: flex; flex-direction: column; border-top: 1px solid #ece9df; margin-top: 14px; padding-top: 10px; font-size: 13.5px; line-height: 1.4; color: #555; }
+.ds-stat .s2 b { font-family: var(--display); font-weight: 400; font-size: 20px; line-height: 1.3; color: #000; white-space: nowrap; }
+.ds-stat .go { font-family: var(--monof); font-size: 12px; color: #9a4a1f; margin-top: 12px; }
+
+/* the two questions */
+.ds-ask { margin-top: 22px; padding: 20px 24px 20px; background: #fbf1e3; border: 1px solid #eadbc5; border-radius: 12px; }
+.ds-ask .kicker { margin: 0; }
+.qs { margin: 10px 0 0; padding: 0 0 0 26px; font-family: var(--display); font-size: 23px; line-height: 1.3; }
 .qs li { padding: 5px 0 5px 4px; } .qs li::marker { color: #9a4a1f; }
-.qs span { display: block; font-family: "Source Sans 3", sans-serif; font-size: 16.5px; color: #5f5a52; margin-top: 2px; }
-.ans { margin: 16px 0 0; font-size: 19px; } .ans a { font-weight: 600; }
-main section { padding-top: 60px; }
-main section > p { max-width: 680px; margin-top: 10px; }
-.small { font-size: 15px; line-height: 1.45; color: #5f5a52; }
-ul.notes { list-style: none; margin: 18px 0 0; padding: 0; max-width: 720px; font-size: 15px; line-height: 1.5; color: #4d4942; }
-ul.notes li { padding: 9px 0 9px 14px; border-left: 2px solid #dcd9cf; }
-ul.notes li + li { margin-top: 6px; }
-ul.notes b { color: #000; font-weight: 600; }
-table { width: 100%; border-collapse: collapse; margin-top: 26px; font-size: 16.5px; line-height: 1.4; }
-th { text-align: left; font-weight: 600; font-size: 14px; color: #5f5a52; padding: 6px 16px 6px 0; border-bottom: 1px solid #cfcabd; vertical-align: bottom; }
-td { padding: 10px 16px 10px 0; border-bottom: 1px solid #e4e1d7; vertical-align: top; }
-td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-th:last-child, td:last-child { padding-right: 0; }
-#sets td:first-child { font-weight: 600; width: 190px; }
-#sets tr.g td { border-bottom: 1px solid #cfcabd; padding-top: 28px; padding-bottom: 6px; font-family: var(--display); font-weight: 400; font-size: 23px; width: auto; }
+.qs span { display: block; font-family: "Source Sans 3", sans-serif; font-size: 16px; color: #5f5a52; margin-top: 2px; }
+.ans { margin: 12px 0 0; font-size: 17px; } .ans a { font-weight: 600; }
+
+/* the mix: three bars and their legend */
+.ds-mixcard { margin-top: 24px; padding: 22px 22px 8px; }
+.ds-brow + .ds-brow { margin-top: 18px; }
+.ds-bl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin-bottom: 7px; }
+.ds-bl b { font-family: var(--display); font-weight: 500; font-size: 20px; line-height: 1.25; }
+.ds-bar { display: flex; gap: 3px; height: 40px; }
+.ds-seg { display: flex; align-items: center; min-width: 0; overflow: hidden; border-radius: 6px; background: var(--c); color: var(--on); transition: opacity .12s; }
+.ds-seg span { font-size: 13.5px; font-weight: 600; white-space: nowrap; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.ds-seg span.sm { font-size: 12px; padding: 0 4px; }
+.ds-mixcard .dim { opacity: .28; }
+.ds-read { font-family: var(--monof); font-size: 12.5px; line-height: 1.5; color: #6f6846; margin: 14px 0 0; min-height: 19px; }
+table.ds-mix { width: 100%; border-collapse: collapse; margin: 10px 0 0; font-size: 16px; line-height: 1.4; }
+.ds-mix th { font-family: var(--monof); font-size: 11.5px; font-weight: 400; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; text-align: left; padding: 8px 0 8px 12px; border-bottom: 1px solid #dcd9cf; vertical-align: bottom; }
+.ds-mix td { padding: 9px 0 9px 12px; border-bottom: 1px solid #f0ede4; vertical-align: top; transition: opacity .12s; }
+.ds-mix tr:last-child td { border-bottom: 0; }
+.ds-mix th:first-child, .ds-mix td:first-child { padding-left: 0; }
+.ds-mix td:first-child { font-weight: 600; position: relative; padding-left: 21px; }
+.ds-mix td:first-child::before { content: ""; position: absolute; left: 0; top: 14px; width: 12px; height: 12px; border-radius: 3px; background: var(--c); }
+.ds-mix .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ds-mix .up { color: #5f5a52; font-size: 13.5px; margin-left: 6px; }
+
+/* every dataset */
+.ds-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-top: 24px; }
+.ds-swipe { display: none; font-family: var(--monof); font-size: 12px; color: #6f6846; margin: 18px 0 -14px; }
+table.ds-t { width: 100%; min-width: 720px; border-collapse: separate; border-spacing: 0; font-size: 16px; line-height: 1.4; }
+.ds-t th { font-family: var(--monof); font-size: 11.5px; font-weight: 400; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; text-align: left; padding: 14px 16px 10px; background: #fff; border-bottom: 1px solid #dcd9cf; vertical-align: bottom; }
+.ds-t td { padding: 10px 16px; background: #fff; border-bottom: 1px solid #f0ede4; vertical-align: top; }
+.ds-t .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ds-t tbody:last-child tr:last-child td { border-bottom: 0; }
+.ds-t td:first-child, .ds-t th:first-child { padding-left: 19px; }
+#sets td:first-child a { font-weight: 600; }
+#sets td .d { display: block; font-size: 14.5px; line-height: 1.4; color: #5f5a52; margin-top: 1px; }
+#sets tbody tr:not(.g):nth-child(odd) td { background: #fcfbf8; }
+#sets tbody tr:not(.g):hover td, #cmp tbody tr:not(.us):hover td { background: #f7f3ea; }
+#sets tr.g td { background: #f5f3ec; border-top: 1px solid #dcd9cf; border-bottom: 1px solid #dcd9cf; padding-top: 11px; padding-bottom: 9px; vertical-align: baseline; }
+#sets tbody:first-of-type tr.g td { border-top: 0; }
+#sets tr.g td:first-child { font-family: var(--display); font-size: 22px; line-height: 1.2; white-space: nowrap; }
 #sets tr.g td:first-child::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--c); margin-right: 9px; }
-#sets tr.g td.n { font-size: 19px; }
-#sets td.l { font-size: 14.5px; color: #5f5a52; width: 128px; } #sets td.l small { display: block; font-size: 14px; color: #9a4a1f; }
-#sets tr.sum td { border-bottom: 0; font-weight: 600; padding-top: 14px; }
+#sets tr.g td.gs { text-align: right; font-family: var(--monof); font-size: 12.5px; color: #6f6846; white-space: nowrap; }
+#sets tr.g td.gs b { font-weight: 400; color: #000; }
+#sets td.t { width: 128px; text-align: left; font-variant-numeric: tabular-nums; }
+#sets th.t { width: 128px; }
+#sets td.t i { display: block; height: 4px; border-radius: 2px; background: var(--c); margin-top: 6px; }
+#sets tr.off td, #sets tr.off td a { color: #8a8474; }
+#sets tr.sum td { background: #fff; border-top: 1px solid #dcd9cf; border-bottom: 0; font-weight: 600; padding-top: 14px; padding-bottom: 14px; }
+.ds-lic { display: inline-block; font-size: 13px; line-height: 1.35; white-space: nowrap; border-radius: 99px; padding: 1px 9px 2px; border: 1px solid #dcd9cf; color: #3a3a3a; background: #faf9f5; margin: 0 4px 3px 0; }
+#sets td .ds-lic { display: block; width: max-content; margin: 0 0 4px; } #sets td .ds-lic:last-child { margin-bottom: 0; }
+.ds-lic.nc { border-color: #d9a98c; color: #8a3d12; background: #fdf6ef; }
+.ds-lic.none { border-style: dashed; border-color: #b8b2a2; background: none; }
+.ds-lic.priv { font-family: var(--monof); font-size: 10.5px; text-transform: uppercase; letter-spacing: .3px; padding: 2px 7px; border-color: #9a4a1f; color: #fff; background: #9a4a1f; }
+.ds-lic.priv.soft { color: #9a4a1f; background: none; }
+.ds-tag { display: inline-block; font-family: var(--monof); font-size: 10.5px; text-transform: uppercase; letter-spacing: .3px; line-height: 1.4; border-radius: 4px; padding: 1px 6px; margin-left: 6px; vertical-align: 2px; border: 1px solid #b8b2a2; color: #5f5a52; text-decoration: none; white-space: nowrap; }
+a.ds-tag.warn { border-color: #9a4a1f; color: #9a4a1f; }
+.ds-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 14px; font-size: 14.5px; line-height: 1.4; color: #5f5a52; }
+.ds-key .ds-lic { margin: 0 6px 0 0; }
 
-.chain { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin: 26px 0 0; padding: 0; list-style: none; }
-.chain img, .fut img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; }
-.chain img { border-radius: 10px; }
-.chain h3 { font-size: 14px; font-weight: 600; color: #5f5a52; margin: 12px 0 1px; }
-.chain p { font-size: 15.5px; line-height: 1.42; margin: 0; }
-.chain .cmd { font-weight: 600; }
-.chain ul { list-style: none; margin: 2px 0 0; padding: 0; font-size: 15px; line-height: 1.35; }
-.chain ul li { padding: 2px 0 2px 21px; position: relative; color: #77715f; }
-.chain ul li::before { content: ""; position: absolute; left: 0; top: 6px; width: 11px; height: 11px; border: 1.5px solid #a39d8d; border-radius: 3px; }
-.chain ul li.x { color: #000; }
-.chain ul li.x::before { background: #3f7d3a; border-color: #3f7d3a; }
-.chain ul li.x::after { content: ""; position: absolute; left: 4.5px; top: 7.5px; width: 3px; height: 6px; border: solid #fff; border-width: 0 1.6px 1.6px 0; transform: rotate(42deg); }
+/* notes: three cards, then the folded details */
+.ds-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
+.ds-nc { padding: 20px 22px 20px; }
+.ds-nc h3 { font-family: var(--display); font-weight: 500; font-size: 25px; line-height: 1.2; margin: 6px 0 0; }
+.ds-nc ul { list-style: none; margin: 12px 0 0; padding: 0; font-size: 16px; line-height: 1.5; color: #3a3a3a; }
+.ds-nc li { padding: 9px 0; border-top: 1px solid #f0ede4; }
+.ds-nc li:first-child { border-top: 0; padding-top: 0; } .ds-nc li:last-child { padding-bottom: 0; }
+.ds-nc li b { color: #000; font-weight: 600; }
+.ds-nc .ds-big { font-family: var(--display); font-size: 44px; line-height: 1.05; color: #9a4a1f; white-space: nowrap; }
+.ds-nc .ds-big small { font-family: "Source Sans 3", sans-serif; font-size: 17px; color: #6b6b6b; }
+.ds-nc.ds-wide { grid-column: 1 / -1; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 8px 34px; align-items: center; }
+.ds-nc.ds-wide .ds-cap { display: block; font-family: "Source Sans 3", sans-serif; font-size: 14.5px; line-height: 1.4; color: #5f5a52; margin-top: 8px; }
+.ds-nc.ds-wide p { font-size: 16px; line-height: 1.5; color: #3a3a3a; margin: 8px 0 0; }
+.ds-nc.ds-wide .go { display: inline-block; font-family: var(--monof); font-size: 12px; color: #9a4a1f; margin-top: 10px; }
+.ds-acc { margin-top: 22px; border-top: 1px solid #dcd9cf; }
+.ds-acc details { border-bottom: 1px solid #dcd9cf; }
+.ds-acc summary { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; cursor: pointer; list-style: none; padding: 13px 2px; font-weight: 600; font-size: 17px; line-height: 1.35; }
+.ds-acc summary::-webkit-details-marker { display: none; }
+.ds-acc summary::after { content: "+"; flex: none; font-family: var(--monof); font-size: 17px; font-weight: 400; color: #9a4a1f; }
+.ds-acc details[open] summary::after { content: "−"; }
+.ds-acc summary:hover { color: #9a4a1f; }
+.ds-acc details > :not(summary) { font-size: 16px; line-height: 1.55; color: #3a3a3a; max-width: 780px; margin: 0 0 12px; padding: 0 2px; }
+.ds-acc details > :last-child { margin-bottom: 18px; }
+.ds-acc details b { color: #000; font-weight: 600; }
+.ds-acc ul { list-style: disc; padding-left: 20px !important; } .ds-acc ul li { margin: 5px 0; }
 
-.futs { display: grid; grid-template-columns: 1fr 1fr; gap: 30px 28px; margin-top: 26px; }
-.fut { margin: 0; }
-.fut div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; border-radius: 10px; overflow: hidden; }
-.fut ol { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; list-style: none; margin: 6px 0 0; padding: 0; font-size: 14px; color: #5f5a52; line-height: 1.3; }
-.fut figcaption { font-family: "Source Sans 3", sans-serif; font-size: 15.5px; line-height: 1.4; color: #000; margin: 0 0 8px; text-align: left; }
-.fut figcaption::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); margin-right: 7px; }
+/* a reasoning chain */
+.ds-chain { list-style: none; margin: 24px 0 0; padding: 0; display: grid; gap: 12px; }
+.ds-moment { display: grid; grid-template-columns: 172px minmax(0, 1.2fr) minmax(0, 1fr); gap: 0 24px; padding: 16px; align-items: start; }
+.ds-moment img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: #ece9df; }
+.ds-moment h3 { font-family: var(--monof); font-size: 11.5px; font-weight: 400; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; line-height: 1.4; margin: 12px 0 3px; }
+.ds-moment .ds-step { display: block; font-family: var(--display); font-size: 21px; line-height: 1.2; color: #9a4a1f; }
+.ds-moment p { font-size: 16px; line-height: 1.45; margin: 0; color: #1a1a1a; }
+.ds-moment .cmd { display: inline-block; font-weight: 600; background: #f5f4ef; border-radius: 6px; padding: 3px 10px 4px; }
+.ds-plan { border-left: 1px solid #ece9df; padding-left: 24px; align-self: stretch; }
+.ds-plan h3 { margin-top: 2px; }
+.ds-plan ul { list-style: none; margin: 6px 0 0; padding: 0; font-size: 15.5px; line-height: 1.35; }
+.ds-plan li { padding: 4px 0 4px 24px; position: relative; color: #77715f; }
+.ds-plan li::before { content: ""; position: absolute; left: 0; top: 7px; width: 13px; height: 13px; border: 1.5px solid #a39d8d; border-radius: 3px; box-sizing: border-box; }
+.ds-plan li.x { color: #000; }
+.ds-plan li.x::before { background: #3f7d3a; border-color: #3f7d3a; }
+.ds-plan li.x::after { content: ""; position: absolute; left: 4.5px; top: 9px; width: 3px; height: 6px; border: solid #fff; border-width: 0 1.6px 1.6px 0; transform: rotate(42deg); }
+.ds-plan .cnt { display: block; font-family: var(--monof); font-size: 12px; color: #6f6846; margin-top: 8px; }
+.ds-warn { margin-top: 18px; padding: 14px 18px; background: #fbf1e3; border: 1px solid #eadbc5; border-radius: 10px; font-size: 16px; line-height: 1.5; }
+.ds-warn b { font-weight: 600; }
+table.ds-check { width: 100%; border-collapse: collapse; font-size: 15.5px; }
+.ds-check td { padding: 6px 12px 6px 0; border-bottom: 1px solid #ece9df; vertical-align: middle; }
+.ds-check td:nth-child(2) { width: 58px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ds-check td:nth-child(3) { width: 42%; }
+.ds-check td:last-child { padding-right: 0; text-align: right; white-space: nowrap; }
+.ds-check .m { position: relative; height: 8px; border-radius: 4px; background: #ece9df; }
+.ds-check .m i { display: block; height: 100%; border-radius: 4px; background: #77715f; }
+.ds-check .m::after { content: ""; position: absolute; left: 33.33%; top: -4px; bottom: -4px; border-left: 2px solid #000; }
+.ds-check .ds-ok, .ds-check .ds-no { font-family: var(--monof); font-size: 11px; text-transform: uppercase; letter-spacing: .3px; border-radius: 99px; padding: 1px 8px; border: 1px solid #3f7d3a; color: #2f6a2b; }
+.ds-check .ds-no { border-color: #9a4a1f; color: #9a4a1f; }
 
-.hb { display: block; height: 9px; border-radius: 0 3px 3px 0; background: #a39d8d; margin-top: 6px; min-width: 2px; }
-.hb i { display: block; height: 100%; background: #d9d4c7; border-radius: 0 3px 3px 0; margin-left: auto; }
-#cmp td.h { width: 300px; } #cmp td.h small { font-size: 14px; color: #5f5a52; display: block; line-height: 1.35; margin-top: 4px; }
+/* future frames */
+.ds-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 22px; }
+.ds-fact { padding: 12px 16px 13px; }
+.ds-fact b { display: block; font-family: var(--display); font-weight: 400; font-size: 24px; line-height: 1.2; margin-top: 4px; white-space: nowrap; }
+.ds-fact span.w { display: block; font-size: 14px; line-height: 1.4; color: #5f5a52; margin-top: 3px; }
+.ds-futs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+.ds-fut { margin: 0; padding: 14px 14px 14px; }
+.ds .ds-fut figcaption { font-family: "Source Sans 3", sans-serif; font-style: normal; font-size: 16px; line-height: 1.35; color: #000; padding: 0; margin: 0 0 10px; }
+.ds-fut figcaption .rb { display: block; font-family: var(--monof); font-size: 11.5px; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; margin-bottom: 2px; }
+.ds-fut figcaption .rb::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 7px; }
+.ds-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; border-radius: 8px; overflow: hidden; background: #ece9df; }
+.ds-strip div { position: relative; }
+.ds .ds-strip img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border-radius: 0; }
+.ds-strip span { position: absolute; left: 6px; bottom: 6px; font-family: var(--monof); font-size: 11.5px; line-height: 1.5; color: #fff; background: rgba(30,26,22,.62); padding: 0 6px; border-radius: 4px; }
+
+/* next to other models */
+#cmp { min-width: 700px; }
+#cmp td.h { width: 320px; } #cmp td.h small { font-size: 14px; color: #5f5a52; display: block; line-height: 1.35; margin-top: 5px; }
 #cmp td b { font-weight: 600; } #cmp td.sz { white-space: nowrap; }
-#cmp tr.us td { background: #fffefb; } #cmp tr.us .hb { background: #1f1d1a; }
-#cmp tr.us td:first-child { box-shadow: -12px 0 0 #fffefb; } #cmp tr.us td:last-child { box-shadow: 12px 0 0 #fffefb; }
+.hb { display: block; height: 8px; border-radius: 4px; background: #a39d8d; margin-top: 7px; min-width: 2px; }
+.hb i { display: block; height: 100%; background: #d9d4c7; border-radius: 0 4px 4px 0; margin-left: auto; }
+#cmp tr.us td { background: #fbf1e3; } #cmp tr.us .hb { background: #9a4a1f; }
+#cmp .me { display: block; font-family: var(--monof); font-size: 10.5px; text-transform: uppercase; letter-spacing: .3px; color: #9a4a1f; margin-top: 2px; }
 
-
+@media (max-width: 900px) {
+  .ds-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ds-moment { grid-template-columns: 140px minmax(0, 1fr); gap: 0 18px; }
+  .ds-plan { grid-column: 1 / -1; border-left: 0; border-top: 1px solid #ece9df; padding: 2px 0 0; margin-top: 14px; }
+  .ds-plan h3 { margin-top: 12px; }
+}
 @media (max-width: 760px) {
-  main section { padding-top: 48px; }
-  .chain { grid-template-columns: 1fr; gap: 26px; }
-  .chain li.s { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 0 16px; }
-  .chain li.s img { grid-row: 1 / span 9; align-self: start; }
-  .chain li.s > :not(img) { grid-column: 2; }
-  .chain li.s h3:first-of-type { margin-top: 0; }
-  .futs { grid-template-columns: 1fr; }
-  table, tbody { display: block; } thead { display: none; }
-  tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 14px; padding: 11px 0; border-bottom: 1px solid #e4e1d7; }
-  td, #sets td:first-child, #cmp td.h { border: 0; padding: 0; width: auto; }
-  #sets td:nth-child(2) { grid-column: 1; grid-row: 2; } #sets td.l { grid-column: 1; grid-row: 3; width: auto; } #sets td.l small { display: inline; margin-left: 8px; } #sets td.h { grid-column: 2; grid-row: 1; }
-  #sets td.r { display: none; } #sets td.t { grid-column: 2; grid-row: 2; color: #5f5a52; }
-  #sets tr.g { padding: 26px 0 6px; border-color: #cfcabd; } #sets tr.g td { padding: 0; border: 0; }
-  #sets tr.g td:nth-child(2) { grid-row: 1; grid-column: 2; }
-  #sets tr.sum { border: 0; }
-  #cmp td.h, #cmp td.o { grid-column: 1 / -1; margin-top: 5px; } #cmp td.o { font-size: 15.5px; } #cmp td.o::before { content: "Can you get the data? "; color: #5f5a52; }
-  #cmp tr.us { background: #fffefb; margin: 0 -10px; padding: 11px 10px; } #cmp tr.us td { box-shadow: none !important; }
+  .ds main header { padding-top: 28px; }
+  .ds h1.title { font-size: 34px; }
+  .ds header .lede { font-size: 18.5px; margin-top: 18px; } .ds header .lede + .lede { font-size: 17px; }
+  .ds main section { padding-top: 54px; }
+  .ds main section#glance { padding-top: 26px; }
+  .ds-stats { gap: 10px; }
+  a.ds-stat { padding: 13px 14px 12px; }
+  .ds-stat .sv { font-size: 31px; } .ds-stat .sv small { font-size: 14px; }
+  .ds-stat .sl { font-size: 14px; } .ds-stat .s2 b { font-size: 18px; }
+  .ds-ask { padding: 16px; }
+  .qs { font-size: 20px; padding-left: 22px; } .qs span { font-size: 15px; }
+  .ans { font-size: 16px; overflow-wrap: anywhere; }
+  .ds-mixcard { padding: 16px 14px 4px; }
+  .ds-bar { height: 34px; gap: 2px; } .ds-seg { border-radius: 4px; } .ds-seg span { font-size: 12px; padding: 0 5px; }
+  .ds-bl b { font-size: 18px; }
+  table.ds-mix { font-size: 14.5px; } .ds-mix th { font-size: 10.5px; } .ds-mix .up { display: none; }
+  .ds-swipe { display: block; }
+  table.ds-t { font-size: 15px; }
+  .ds-t th, .ds-t td { padding-left: 12px; padding-right: 12px; }
+  .ds-t th:first-child, .ds-t td:first-child { position: sticky; left: 0; z-index: 1; padding-left: 14px; }
+  #sets th:first-child, #sets tbody td:first-child { width: 186px; min-width: 186px; max-width: 186px; }
+  #sets tbody td:first-child { box-shadow: inset -1px 0 0 #e4e1d7; }
+  #sets tr.g td:first-child { font-size: 19px; white-space: normal; }
+  #sets tr.g td.gs { text-align: left; }
+  #sets td .d { font-size: 13.5px; }
+  .ds-tag { margin: 3px 0 0; }
+  #cmp th:first-child, #cmp td:first-child { width: 112px; min-width: 112px; max-width: 112px; box-shadow: inset -1px 0 0 #e4e1d7; }
+  #cmp td.h { width: 250px; }
+  .ds-cards { grid-template-columns: 1fr; gap: 12px; }
+  .ds-nc { padding: 16px 16px 16px; } .ds-nc h3 { font-size: 23px; }
+  .ds-nc.ds-wide { grid-template-columns: 1fr; } .ds-nc .ds-big { font-size: 38px; }
+  .ds-moment { grid-template-columns: 104px minmax(0, 1fr); gap: 0 14px; padding: 13px; }
+  .ds-moment .ds-step { font-size: 19px; } .ds-moment p { font-size: 15px; }
+  .ds-moment h3 { margin-top: 9px; }
+  .ds-facts { grid-template-columns: 1fr; gap: 8px; }
+  .ds-fact { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; align-items: baseline; padding: 10px 14px; }
+  .ds-fact b { font-size: 20px; grid-column: 2; grid-row: 1; margin: 0; } .ds-fact span.w { grid-column: 1 / -1; }
+  .ds-futs { grid-template-columns: 1fr; gap: 12px; }
+  .ds-check td:nth-child(3) { width: 26%; }
 }
 </style>
+<script>
+  addEventListener("DOMContentLoaded", function () {
+    /* the side labels follow the scroll, as on the front page */
+    var links = [].slice.call(document.querySelectorAll("nav.toc a"));
+    function on() { var y = scrollY + 160, cur = links[0];
+      links.forEach(function (a) { var t = document.querySelector(a.getAttribute("href")); if (t && t.getBoundingClientRect().top + scrollY <= y) cur = a; });
+      links.forEach(function (a) { a.classList.toggle("on", a === cur); }); }
+    addEventListener("scroll", on, { passive: true }); on();
+
+    /* the mix bars: point at a colour to follow one group through all three bars */
+    var box = document.getElementById("mixbars"), read = document.getElementById("mixread");
+    if (!box || !read) return;
+    var idle = read.textContent;
+    function pick(g) {
+      [].forEach.call(box.querySelectorAll("[data-g]"), function (e) { e.classList.toggle("dim", !!g && e.getAttribute("data-g") !== g); });
+      var row = g && box.querySelector('tr[data-g="' + g + '"]');
+      read.textContent = row ? row.cells[0].textContent.trim() + ": " + row.cells[1].textContent.trim() + " we train on · " + row.cells[2].textContent.trim() + " of the main mix · " + row.cells[3].firstChild.textContent.trim() + " of the cool-down" : idle;
+    }
+    box.addEventListener("pointerover", function (e) { var t = e.target.closest("[data-g]"); pick(t ? t.getAttribute("data-g") : ""); });
+    box.addEventListener("pointerleave", function () { pick(""); });
+    /* a number is printed inside a block only where it fits */
+    function fit() { [].forEach.call(box.querySelectorAll(".ds-seg span"), function (s) { var w = s.parentNode.clientWidth;
+      s.className = ""; if (s.offsetWidth > w) s.className = "sm"; s.style.visibility = s.offsetWidth > w ? "hidden" : ""; }); }
+    fit(); addEventListener("resize", fit);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
+  });
+</script>
 </head>
-<body class="runpage">
+<body class="runpage ds">
+<div class="page">
+<aside class="side">
+  <nav class="toc" aria-label="On this page"><ul>
+    <li><a href="#glance">At a glance</a></li>
+    <li class="s"><a href="#ask">Two questions</a></li>
+    <li><a href="#mix">The mix &amp; cool-down</a></li>
+    <li><a href="#sets">Every dataset</a></li>
+    <li><a href="#notes">Data notes &amp; fixes</a></li>
+    <li class="s"><a href="#licences">Licences</a></li>
+    <li class="s"><a href="#caveats">Known problems</a></li>
+    <li class="s"><a href="#new-arm">A new arm</a></li>
+    <li class="s"><a href="#more-notes">More notes</a></li>
+    <li><a href="#reasoning">Reasoning chains</a></li>
+    <li><a href="#future">Future frames</a></li>
+    <li><a href="#compare">How it compares</a></li>
+  </ul></nav>
+</aside>
+
 <main>
 <div class="wrap">
   <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="index.html">about</a><a href="run.html">live run</a><a href="jepa.html">V&#8209;JEPA test</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="index.html">about</a><a href="run.html">live run</a><a href="jepa.html">V&#8209;JEPA test</a><a href="dataset.html" aria-current="page">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
   <header>
     <h1 class="title">open-π1 main run dataset</h1>
-    <p class="lede">open-π1 is a small open robot model. Its main run will learn from the roughly 3,950 hours of recordings below. About 3,030 hours are robot demonstrations to copy, 812 are human video, and 107 are robot attempts, right and wrong, that teach it to judge. Training has not started yet, and we want to ask you two things.</p>
+    <p class="lede">open-π1 is a small open robot model. Its main run will learn from about 3,950 hours of recordings: demonstrations from eight kinds of robot, human video, and robot attempts, right and wrong, that teach it to judge.</p>
+    <p class="lede">Training has not started yet. The <a href="index.html">project page</a> has the plan and the model, the <a href="run.html">live run</a> follows the smaller model we train now, and the <a href="jepa.html">V&#8209;JEPA test</a> explains how it predicts the future.</p>
+  </header>
+
+  <!-- ============ AT A GLANCE ============ -->
+  <section id="glance">
+    <div class="ds-stats">
+      <a class="ds-card ds-stat" href="#sets"><span class="ds-label sk">Everything we train on</span><span class="sv"><small>about</small> 3,950 <small>h</small></span><span class="sl">Recordings from 31 sets, after we drop the frozen, still and wrongly labelled ones.</span><span class="s2"><b>4,228.1 h</b><span>as packed, in 33 sets</span></span><span class="go">Every dataset →</span></a>
+      <a class="ds-card ds-stat bi" href="#mix"><span class="ds-label sk">Robot demonstrations</span><span class="sv"><small>about</small> 3,030 <small>h</small></span><span class="sl">Demonstrations to copy, from eight kinds of robot. About 1,940 of the hours have two arms.</span><span class="s2"><b>3,256.8 h</b><span>as packed</span></span><span class="go">The mix →</span></a>
+      <a class="ds-card ds-stat hu" href="#g-human"><span class="ds-label sk">Human video</span><span class="sv">812 <small>h</small></span><span class="sl">People working, cooking and building things. It teaches the model to predict what comes next.</span><span class="s2"><b>829.9 h</b><span>as packed</span></span><span class="go">The five sets →</span></a>
+      <a class="ds-card ds-stat va" href="#g-judge"><span class="ds-label sk">Judge data</span><span class="sv">107 <small>h</small></span><span class="sl">Robot attempts, right and wrong. They teach the model how well an attempt is going, not what to copy.</span><span class="s2"><b>141.4 h</b><span>as packed</span></span><span class="go">The seven sets →</span></a>
+    </div>
+
+    <div class="ds-ask" id="ask">
+      <p class="kicker">Two questions we'd love feedback on</p>
     <ol class="qs">
       <li>Can a 5.4B model work with about 3,950 hours, or are we underestimating how much data it needs? <span>Compare us with <a href="#compare">MolmoAct2 and π0</a>.</span></li>
       <li>Can you help us with data? <span>Robot recordings, compute to process them, or an open dataset we missed.</span></li>
     </ol>
     <p class="ans">Tell us on <a href="https://x.com/tarat_211">X</a>, on <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/">LinkedIn</a> or at <a href="mailto:tomartarun2001@gmail.com?subject=open-%CF%801%20dataset">tomartarun2001@gmail.com</a>.</p>
-  </header>
-
-  <section id="sets" style="padding-top:34px">
-    <table>
-      <thead><tr><th>Dataset</th><th>What it has</th><th>Licence</th><th class="n">Recordings</th><th class="n">Hours</th><th class="n t">Share of<br>training</th></tr></thead>
-      <tbody>
-        <tr class="g fr"><td colspan="4">Franka</td><td class="n" colspan="2">434.2 hours, 20.09%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid">DROID</a></td><td>Everyday tasks in homes, offices and labs</td><td class="l">CC BY 4.0</td><td class="n r">74,682</td><td class="n h">368.2 h</td><td class="n t">15.7%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-household">MolmoAct home</a></td><td>Household chores</td><td class="l">Apache-2.0</td><td class="n r">7,529</td><td class="n h">18.4 h</td><td class="n t">1.49%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fmb">FMB</a></td><td>Picking up shapes and fitting them into a board</td><td class="l">CC BY 4.0</td><td class="n r">4,563</td><td class="n h">26.7 h</td><td class="n t">1.85%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-tabletop">MolmoAct table</a></td><td>Simple tabletop tasks</td><td class="l">Apache-2.0</td><td class="n r">2,959</td><td class="n h">6.9 h</td><td class="n t">0.58%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-hydra">Stanford HYDRA</a></td><td>Three long tasks: make coffee, make toast, stack dishes</td><td class="l">MIT</td><td class="n r">570</td><td class="n h">10.0 h</td><td class="n t">0.47%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play">TACO Play</a></td><td>Blocks and a drawer on one desk</td><td class="l">CC BY 4.0</td><td class="n r">3,242</td><td class="n h">4.0 h</td><td class="n t">0%</td></tr>
-        <tr class="g gr"><td colspan="4">Google robot</td><td class="n" colspan="2">503.3 hours, 12.79%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fractal">RT-1</a></td><td>Cans, snacks, fruit and drawers in office kitchens</td><td class="l">CC BY 4.0</td><td class="n r">87,204</td><td class="n h">350.6 h</td><td class="n t">10.28%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z">BC-Z</a></td><td>104 tabletop tasks, each repeated many times. Leaves the mix at launch, see below</td><td class="l">CC BY 4.0</td><td class="n r">39,350</td><td class="n h">152.7 h</td><td class="n t">2.51%</td></tr>
-        <tr class="g wx"><td colspan="4">WidowX</td><td class="n" colspan="2">75.0 hours, 6.14%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">Bridge V2</a></td><td>Moving, folding and opening things in toy kitchens and on tables</td><td class="l">CC BY 4.0</td><td class="n r">36,145</td><td class="n h">68.1 h</td><td class="n t">5.55%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bridge-ivy">Bridge V2, new text</a></td><td>More Bridge recordings. They had no instruction, so an AI model, GPT 6.1 Sol, wrote one for each</td><td class="l">CC BY 4.0</td><td class="n r">3,726</td><td class="n h">6.9 h</td><td class="n t">0.59%</td></tr>
-        <tr class="g so"><td colspan="4">SO-100 and SO-101</td><td class="n" colspan="2">219.0 hours, 10.96%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v1">SO-100 community 1</a></td><td>116 small sets that people recorded and shared</td><td class="l">Apache-2.0</td><td class="n r">10,263</td><td class="n h">41.3 h</td><td class="n t">2.23%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v2">SO-100 community 2</a></td><td>287 more small sets</td><td class="l">Apache-2.0</td><td class="n r">10,404</td><td class="n h">48.1 h</td><td class="n t">2.28%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v3">SO-100 community 3</a></td><td>525 more small sets</td><td class="l">Apache-2.0</td><td class="n r">26,545</td><td class="n h">126.1 h</td><td class="n t">6.17%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench">ArmNetBench, right</a></td><td>8 tasks, only the attempts that worked</td><td class="l">Apache-2.0</td><td class="n r">915</td><td class="n h">3.5 h</td><td class="n t">0.29%</td></tr>
-        <tr class="g bi"><td colspan="4">Two arms</td><td class="n" colspan="2">2,025.3 hours, 25.02%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-yam-abc">ABC-130k</a></td><td>Two YAM arms. 196 tasks, up to 5 hours of each</td><td class="l">Apache-2.0</td><td class="n r">33,133</td><td class="n h">899.7 h</td><td class="n t">9.83%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fineart">FineART</a></td><td>Two ALOHA arms. 149 tasks, up to 4 hours of each</td><td class="l">CC BY 4.0</td><td class="n r">11,071</td><td class="n h">448.3 h</td><td class="n t">5.42%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta">AgiBot World</a></td><td>AgiBot G1, a robot with two arms. 192 tasks, cut into short steps</td><td class="l">CC BY-NC-SA 4.0<small>private</small></td><td class="n r">140,485</td><td class="n h">349.6 h</td><td class="n t">4.2%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-yam-molmoact">MolmoAct2 YAM</a></td><td>Two YAM arms. An even slice of a larger set</td><td class="l">Apache-2.0</td><td class="n r">2,418</td><td class="n h">52.4 h</td><td class="n t">1.82%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0">Galaxea R1 Lite</a></td><td>Two arms of a Galaxea R1 Lite, seen from its head camera</td><td class="l">CC BY-NC-SA 4.0<small>private</small></td><td class="n r">7,012</td><td class="n h">129.1 h</td><td class="n t">1.45%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/configinc/HABIT">HABIT</a></td><td>Two Franka arms doing chores, with a person working opposite</td><td class="l">CC BY 4.0<small>private</small></td><td class="n r">8,240</td><td class="n h">124.2 h</td><td class="n t">1.45%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/TRI-ML/raiden-multitask-teleop">TRI Raiden</a></td><td>Two YAM arms. 9 tasks, driven by a person</td><td class="l">CC BY-NC 4.0<small>private</small></td><td class="n r">1,800</td><td class="n h">22.0 h</td><td class="n t">0.85%</td></tr>
-        <tr class="g hu"><td colspan="4">Human video</td><td class="n" colspan="2">829.9 hours, 15%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">Human-1M, real places</a></td><td>People at work in real workplaces and homes, filmed from the head, with both hands tracked</td><td class="l">CC BY 4.0</td><td class="n r">19,809</td><td class="n h">350.0 h</td><td class="n t">6.5%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">Human-1M, studio</a></td><td>People doing tasks in a studio, filmed from the head and the wrists, with both hands tracked</td><td class="l">CC BY 4.0</td><td class="n r">12,211</td><td class="n h">200.0 h</td><td class="n t">3.5%</td></tr>
-        <tr><td><a href="https://github.com/apple/ml-egodex">EgoDex</a></td><td>Hands doing tabletop tasks, filmed from the head, with both hands tracked</td><td class="l">CC BY-NC-ND 4.0<small>private</small></td><td class="n r">63,653</td><td class="n h">149.3 h</td><td class="n t">2%</td></tr>
-        <tr><td><a href="https://epic-kitchens.github.io">EPIC-KITCHENS</a></td><td>34 people cooking and cleaning in their own kitchens</td><td class="l">CC BY-NC 4.0<small>private</small></td><td class="n r">48,997</td><td class="n h">62.6 h</td><td class="n t">2%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-holoassist">HoloAssist</a></td><td>Building furniture and setting up printers, cameras and coffee machines</td><td class="l">CDLA-Permissive-2.0</td><td class="n r">69,971</td><td class="n h">68.0 h</td><td class="n t">1%</td></tr>
-        <tr class="g va"><td colspan="4">Judge data, right and wrong attempts</td><td class="n" colspan="2">141.4 hours, 10%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid-fail">DROID, wrong</a></td><td>Franka. Only failures</td><td class="l">CC BY 4.0</td><td class="n r">3,186</td><td class="n h">17.2 h</td><td class="n t">0%</td></tr>
-        <tr><td><a href="https://github.com/rail-berkeley/soar">SOAR</a></td><td>WidowX. Tasks the arm tried on its own, half done right and half failed</td><td class="l">none stated<small>private</small></td><td class="n r">11,038</td><td class="n h">62.7 h</td><td class="n t">4.97%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-roboarena-paired">RoboArena pairs</a></td><td>Franka. 1,169 pairs from other robot models, one success and one failure in each</td><td class="l">MIT</td><td class="n r">2,338</td><td class="n h">15.0 h</td><td class="n t">1.56%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum">RoboColosseum, Franka</a></td><td>758 pairs like RoboArena’s</td><td class="l">Apache-2.0</td><td class="n r">1,516</td><td class="n h">22.3 h</td><td class="n t">1.74%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum">RoboColosseum, YAM</a></td><td>518 pairs with two YAM arms</td><td class="l">Apache-2.0</td><td class="n r">1,036</td><td class="n h">7.6 h</td><td class="n t">0.71%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench-fail">ArmNetBench, wrong</a></td><td>SO-101. The same 8 tasks, only the attempts that failed</td><td class="l">Apache-2.0</td><td class="n r">1,532</td><td class="n h">11.9 h</td><td class="n t">0.52%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/TRI-ML/raiden-multitask-eval-rollouts">TRI Raiden pairs</a></td><td>135 pairs with two YAM arms, one success and one failure in each</td><td class="l">CC BY-NC 4.0<small>private</small></td><td class="n r">270</td><td class="n h">4.7 h</td><td class="n t">0.5%</td></tr>
-        <tr class="sum"><td colspan="3">Total</td><td class="n r">747,813</td><td class="n h">4,228.1 h</td><td class="n t">100%</td></tr>
-      </tbody>
-    </table>
-    <ul class="notes">
-      <li><b>Share of training</b> is how often the model sees a set, which we choose by hand. The demonstrations come from eight kinds of robot, and no robot is the main one.</li>
-      <li><b>Hours</b> in this table are before we drop frozen, still or wrongly labelled recordings and set some aside for checks. About 3,950 hours are left to train on. For Bridge we count only the recordings with an instruction that we train and check on.</li>
-      <li><b>Human video</b> teaches the model to predict what comes next. About 700 of its 830 hours, from Human-1M and EgoDex, also come with tracked hands, and there it learns how the wrists move.</li>
-      <li><b>Judge data</b> teaches it how well an attempt is going, not what to copy.</li>
-      <li><b>Packed but unused:</b> TACO Play and “DROID, wrong” are packed, but the final mix does not use them.</li>
-      <li><b>BC-Z leaves the mix at launch.</b> In 41% of its episodes where the jaws move, the stored gripper command stays "open" while the jaws close or hold something (3,028 of the 7,401 such episodes in the quarter we checked). A model that copies it would learn the wrong command. Its 2.51% goes to the other robot demonstrations, in proportion. The tables on this page show the mix before this change, which takes out up to about 150 hours.</li>
-      <li><b>Google robot wordings.</b> Many Google robot instructions repeat word for word, so an AI model, Qwen 3.5 397B, wrote 6,813 other wordings for the 682 instructions. The model sees one of them 30% of the time. They are <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-google-paraphrases">public</a>.</li>
-      <li><b>Six sets stay private,</b> and we never pass them on: SOAR, EgoDex, EPIC-KITCHENS, AgiBot World, Galaxea and TRI Raiden. SOAR states no licence for its data, and we use it with approval. The other five allow non-commercial use only. Their links go to the original makers or the copy we read. Human-1M and HABIT are open, but our copies stay private for now because people can be seen in them, so their links go to the original releases. Every other link in the table goes to our public copy.</li>
-      <li><b>Left out:</b> Something-Something v2. Its research licence forbids public weights and mixing it with other data.</li>
-      <li><b>Licence of the trained weights:</b> to be decided. The model is trained partly on non-commercial data, listed per dataset in the table.</li>
-    </ul>
-  </section>
-
-  <section id="mix">
-    <h2>The mix, and the cool-down</h2>
-    <p>The first column of percentages is the mix for most of the run. The second is the cool-down, the last 12% of the steps. There the learning rate falls, and the model sees more robot demonstrations and less of everything else. Hours here are what we train on, after our filters.</p>
-    <table>
-      <thead><tr><th>Group</th><th class="n">Hours</th><th class="n">Main mix</th><th class="n">Cool-down</th></tr></thead>
-      <tbody>
-        <tr><td>Franka</td><td class="n">414 h</td><td class="n">20.09%</td><td class="n">24.5%</td></tr>
-        <tr><td>Google robot</td><td class="n">448 h</td><td class="n">12.79%</td><td class="n">15.6%</td></tr>
-        <tr><td>WidowX</td><td class="n">70 h</td><td class="n">6.14%</td><td class="n">7.5%</td></tr>
-        <tr><td>SO-100 and SO-101</td><td class="n">157 h</td><td class="n">10.96%</td><td class="n">13.4%</td></tr>
-        <tr><td>Two arms</td><td class="n">1,943 h</td><td class="n">25.02%</td><td class="n">30.5%</td></tr>
-        <tr><td>Human video</td><td class="n">812 h</td><td class="n">15%</td><td class="n">4.5%</td></tr>
-        <tr><td>Judge data, right and wrong attempts</td><td class="n">107 h</td><td class="n">10%</td><td class="n">4%</td></tr>
-      </tbody>
-    </table>
-    <ul class="notes">
-      <li><b>Inside the robot demonstrations,</b> every set grows by the same factor in the cool-down. Shares are rounded. The run is 750,000 steps at a batch of 256.</li>
-      <li><b>Picture questions.</b> On every 4th step the model also trains on questions about pictures. Of these, 55.5% ask about boxes in Bridge pictures, 4% are boxes and points from <a href="https://huggingface.co/datasets/IPEC-COMMUNITY/EO-Data1.5M">EO-Data</a>, and 5% are general questions about photos.</li>
-      <li><b>SO-100 and SO-101.</b> This data comes from 240 owners, and some recorded far more than others. For the main run we spread the draws more evenly: by our count, they now weigh like about 142 equal owners instead of about 75. Half of the samples are mirrored left to right, unless the text names a side or a chess square. In a fifth of the samples with a wrist view, we hide the main picture, so the model also learns to use the wrist camera. No full run has used these three changes yet.</li>
-      <li><b>Your own arm needs about ten demos.</b> Our 1.7B model did not work on arms from owners it had never seen. So we fine-tuned it on eight such SO-101 sets, one model for each, with 8 demos to train on and 2 to test. After about 15 minutes on one GPU, all eight got better. The average match with the held-out demos rose from 0.53 to 0.84, where 1 is perfect. These are recordings. We have not tried it on a real arm yet.</li>
-    </ul>
-  </section>
-
-  <section id="reasoning">
-    <h2>A reasoning chain</h2>
-    <p>The model also learns to write down what it sees, what to do next, and which steps are done. Another AI model, Qwen 3.5 397B, wrote this text for 33,970 recordings from Bridge, DROID and RT-1. Here are four moments from one chain, word for word. The chain joins four Bridge recordings made one after another.</p>
-    <ol class="chain">
-      <li class="s"><img src="assets/dataset/chain-1.jpg" alt="The arm lifts a yellow corn above a wooden table with a blue towel, a silver pot and a green spatula" width="256" height="256">
-        <h3>What it sees</h3><p>The gripper (656, 379) holds the yellow corn and moves left toward the blue towel (456, 617). The corn is lifted clear of the table.</p>
-        <h3>What to do now</h3><p class="cmd">move corn toward towel</p>
-        <h3>The plan</h3><ul><li>place corn in between spatula and towel</li><li>put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul></li>
-      <li class="s"><img src="assets/dataset/chain-2.jpg" alt="The arm holds the silver pot above the blue towel" width="256" height="256" loading="lazy">
-        <h3>What it sees</h3><p>The gripper (523, 641) holds the silver pot (442, 552) above the blue towel, ready to release. The pot is positioned correctly.</p>
-        <h3>What to do now</h3><p class="cmd">place the silver pot on the blue towel</p>
-        <h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li>put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul></li>
-      <li class="s"><img src="assets/dataset/chain-3.jpg" alt="The arm holds the green spatula at the lower right corner of the table" width="256" height="256" loading="lazy">
-        <h3>What it sees</h3><p>The gripper (758, 555) holds the green spatula over the lower right corner, ready to release. The position is correct.</p>
-        <h3>What to do now</h3><p class="cmd">position spatula in lower right corner</p>
-        <h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li class="x">put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul></li>
-      <li class="s"><img src="assets/dataset/chain-4.jpg" alt="The corn rests in the silver pot and the arm has moved away" width="256" height="256" loading="lazy">
-        <h3>What it sees</h3><p>The yellow vegetable rests inside the silver pot (455, 611). The gripper (410, 473) is open and retracted. All steps are complete.</p>
-        <h3>What to do now</h3><p class="cmd">done</p>
-        <h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li class="x">put vessel on the blue cloth</li><li class="x">move green spatula to lower right corner</li><li class="x">place the yellow vegetable in the silver pot</li></ul></li>
-    </ol>
-    <p class="small">The numbers in brackets are places in the picture, from 0 to 1,000 across and down. Read all the text: <a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Bridge</a>.</p>
-    <p class="small">About 5% of what v2 trains on carries reasoning like this. It comes from the five sources that passed our final check, where fewer than 20% of the steps may be wrong: Bridge (17.6% wrong), ArmNetBench (16.5%), SO-100 community 1 (14.6%), MolmoAct home (12.4%) and MolmoAct table (9.0%). HYDRA (56%) and FMB (33%) failed, so only their robot data stays. In another 2.9%, the model learns the name of the current step from Galaxea and HABIT, which people wrote.</p>
-    <p class="small">The DROID and RT-1 text failed our check too, so v2 does not use it. Please do not train on it. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them.</p>
-  </section>
-
-  <section id="future">
-    <h2>Future frames</h2>
-    <p>While it learns to move, the model also learns to predict what comes a moment later: 0.8 and 1.6 seconds ahead on robots, and 0.6 and 1.2 seconds ahead in human video, because hands move faster. It does not draw pictures. It predicts features, the numbers that V-JEPA 2.1, a frozen vision model from Meta, gives for those later frames. <a href="index.html#main-future">How this works.</a> The pictures below are real later frames from our recordings, taken 1 and 2 seconds later to show the idea. They are not predictions.</p>
-    <div class="futs">
-      <figure class="fut wx"><figcaption>WidowX: put the corn in the pot</figcaption><div><img src="assets/dataset/future-widowx-0.jpg" alt="WidowX arm near the corn" loading="lazy"><img src="assets/dataset/future-widowx-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-widowx-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
-      <figure class="fut fr"><figcaption>Franka: put three cloves of garlic in the bowl</figcaption><div><img src="assets/dataset/future-franka-0.jpg" alt="Franka arm over a kitchen counter" loading="lazy"><img src="assets/dataset/future-franka-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-franka-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
-      <figure class="fut gr"><figcaption>Google robot: move the apple near the snack bar</figcaption><div><img src="assets/dataset/future-google-0.jpg" alt="Google robot holding an apple" loading="lazy"><img src="assets/dataset/future-google-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-google-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
-      <figure class="fut so"><figcaption>SO-100: drop the lemon into the red bowl</figcaption><div><img src="assets/dataset/future-so100-0.jpg" alt="SO-100 arm gripping a lemon" loading="lazy"><img src="assets/dataset/future-so100-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-so100-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
     </div>
   </section>
 
+  <!-- ============ THE MIX ============ -->
+  <section id="mix">
+    <h2>The mix, and the cool-down <span class="h2s">how often the model sees each group</span></h2>
+    <p>Share of training is how often the model sees a group. We choose it by hand, so it does not follow the hours: two-arm robots have about half of the hours and a quarter of the main mix. The cool-down is the last 12% of the steps. There the learning rate falls, and the model sees more robot demonstrations and less of everything else.</p>
+
+    <div class="ds-card ds-mixcard" id="mixbars">
+      <div role="img" aria-label="Three stacked bars, one block per group. Hours we train on: Franka 414, Google robot 448, WidowX 70, SO-100 and SO-101 157, two arms 1,943, human video 812, judge data 107. Main mix: Franka 20.09%, Google robot 12.79%, WidowX 6.14%, SO-100 and SO-101 10.96%, two arms 25.02%, human video 15%, judge data 10%. Cool-down: Franka 24.5%, Google robot 15.6%, WidowX 7.5%, SO-100 and SO-101 13.4%, two arms 30.5%, human video 4.5%, judge data 4%. The table below has the same numbers.">
+        <div class="ds-brow"><div class="ds-bl"><b>Hours we train on</b><span class="ds-label">about 3,950 h, after our filters</span></div>
+          <div class="ds-bar"><div class="ds-seg fr" data-g="fr" style="flex:414 1 0"><span>414 h</span></div><div class="ds-seg gr" data-g="gr" style="flex:448 1 0"><span>448 h</span></div><div class="ds-seg wx" data-g="wx" style="flex:70 1 0"><span>70 h</span></div><div class="ds-seg so" data-g="so" style="flex:157 1 0"><span>157 h</span></div><div class="ds-seg bi" data-g="bi" style="flex:1943 1 0"><span>1,943 h</span></div><div class="ds-seg hu" data-g="hu" style="flex:812 1 0"><span>812 h</span></div><div class="ds-seg va" data-g="va" style="flex:107 1 0"><span>107 h</span></div></div></div>
+        <div class="ds-brow"><div class="ds-bl"><b>Main mix</b><span class="ds-label">most of the run</span></div>
+          <div class="ds-bar"><div class="ds-seg fr" data-g="fr" style="flex:20.09 1 0"><span>20.09%</span></div><div class="ds-seg gr" data-g="gr" style="flex:12.79 1 0"><span>12.79%</span></div><div class="ds-seg wx" data-g="wx" style="flex:6.14 1 0"><span>6.14%</span></div><div class="ds-seg so" data-g="so" style="flex:10.96 1 0"><span>10.96%</span></div><div class="ds-seg bi" data-g="bi" style="flex:25.02 1 0"><span>25.02%</span></div><div class="ds-seg hu" data-g="hu" style="flex:15 1 0"><span>15%</span></div><div class="ds-seg va" data-g="va" style="flex:10 1 0"><span>10%</span></div></div></div>
+        <div class="ds-brow"><div class="ds-bl"><b>Cool-down</b><span class="ds-label">the last 12% of the steps</span></div>
+          <div class="ds-bar"><div class="ds-seg fr" data-g="fr" style="flex:24.5 1 0"><span>24.5%</span></div><div class="ds-seg gr" data-g="gr" style="flex:15.6 1 0"><span>15.6%</span></div><div class="ds-seg wx" data-g="wx" style="flex:7.5 1 0"><span>7.5%</span></div><div class="ds-seg so" data-g="so" style="flex:13.4 1 0"><span>13.4%</span></div><div class="ds-seg bi" data-g="bi" style="flex:30.5 1 0"><span>30.5%</span></div><div class="ds-seg hu" data-g="hu" style="flex:4.5 1 0"><span>4.5%</span></div><div class="ds-seg va" data-g="va" style="flex:4 1 0"><span>4%</span></div></div></div>
+      </div>
+      <p class="ds-read" id="mixread" aria-hidden="true">Point at a colour, or tap it, to follow one group through the three bars.</p>
+      <table class="ds-mix">
+      <thead><tr><th>Group</th><th class="n">Hours</th><th class="n">Main mix</th><th class="n">Cool-down</th></tr></thead>
+      <tbody>
+        <tr class="fr" data-g="fr"><td>Franka</td><td class="n">414 h</td><td class="n">20.09%</td><td class="n">24.5%</td></tr>
+        <tr class="gr" data-g="gr"><td>Google robot</td><td class="n">448 h</td><td class="n">12.79%</td><td class="n">15.6%</td></tr>
+        <tr class="wx" data-g="wx"><td>WidowX</td><td class="n">70 h</td><td class="n">6.14%</td><td class="n">7.5%</td></tr>
+        <tr class="so" data-g="so"><td>SO-100 and SO-101</td><td class="n">157 h</td><td class="n">10.96%</td><td class="n">13.4%</td></tr>
+        <tr class="bi" data-g="bi"><td>Two arms</td><td class="n">1,943 h</td><td class="n">25.02%</td><td class="n">30.5%</td></tr>
+        <tr class="hu" data-g="hu"><td>Human video</td><td class="n">812 h</td><td class="n">15%</td><td class="n">4.5%</td></tr>
+        <tr class="va" data-g="va"><td>Judge data, right and wrong attempts</td><td class="n">107 h</td><td class="n">10%</td><td class="n">4%</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="ds-note">Inside the robot demonstrations, every set grows by the same factor in the cool-down. Shares are rounded. The run is 750,000 steps at a batch of 256. BC-Z leaves the mix at launch, and the bars and tables on this page show the mix before that. <a href="#caveats">Why it leaves.</a></p>
+  </section>
+
+  <!-- ============ EVERY DATASET ============ -->
+  <section id="sets">
+    <h2>Every dataset <span class="h2s">33 sets in seven groups, with hours as packed</span></h2>
+    <p>The demonstrations come from eight kinds of robot, and no robot is the main one. Each name links to the data: to our public copy where we may share it, and to the original makers where our copy stays private.</p>
+    <p class="ds-swipe">Swipe the table sideways to see all of it →</p>
+    <div class="ds-card ds-scroll">
+    <table class="ds-t">
+      <thead><tr><th>Dataset</th><th>Licence</th><th class="n">Recordings</th><th class="n">Hours</th><th class="t">Share of training</th></tr></thead>
+      <tbody class="fr" id="g-franka">
+        <tr class="g"><td>Franka</td><td class="gs" colspan="4"><b>434.2 h</b> packed · <b>20.09%</b> of training</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid">DROID</a><span class="d">Everyday tasks in homes, offices and labs</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">74,682</td><td class="n">368.2 h</td><td class="t">15.7%<i style="width:100.0%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-household">MolmoAct home</a><span class="d">Household chores</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">7,529</td><td class="n">18.4 h</td><td class="t">1.49%<i style="width:9.5%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fmb">FMB</a><span class="d">Picking up shapes and fitting them into a board</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">4,563</td><td class="n">26.7 h</td><td class="t">1.85%<i style="width:11.8%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-molmoact-tabletop">MolmoAct table</a><span class="d">Simple tabletop tasks</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">2,959</td><td class="n">6.9 h</td><td class="t">0.58%<i style="width:3.7%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-hydra">Stanford HYDRA</a><span class="d">Three long tasks: make coffee, make toast, stack dishes</span></td><td><span class="ds-lic">MIT</span></td><td class="n">570</td><td class="n">10.0 h</td><td class="t">0.47%<i style="width:3.0%"></i></td></tr>
+        <tr class="off"><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play">TACO Play</a><span class="ds-tag">packed, not used</span><span class="d">Blocks and a drawer on one desk</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">3,242</td><td class="n">4.0 h</td><td class="t">0%</td></tr>
+      </tbody>
+      <tbody class="gr" id="g-google">
+        <tr class="g"><td>Google robot</td><td class="gs" colspan="4"><b>503.3 h</b> packed · <b>12.79%</b> of training</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fractal">RT-1</a><span class="d">Cans, snacks, fruit and drawers in office kitchens</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">87,204</td><td class="n">350.6 h</td><td class="t">10.28%<i style="width:65.5%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z">BC-Z</a><a class="ds-tag warn" href="#caveats">leaves at launch</a><span class="d">104 tabletop tasks, each repeated many times</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">39,350</td><td class="n">152.7 h</td><td class="t">2.51%<i style="width:16.0%"></i></td></tr>
+      </tbody>
+      <tbody class="wx" id="g-widowx">
+        <tr class="g"><td>WidowX</td><td class="gs" colspan="4"><b>75.0 h</b> packed · <b>6.14%</b> of training</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">Bridge V2</a><span class="d">Moving, folding and opening things in toy kitchens and on tables</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">36,145</td><td class="n">68.1 h</td><td class="t">5.55%<i style="width:35.4%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bridge-ivy">Bridge V2, new text</a><span class="d">More Bridge recordings. They had no instruction, so an AI model, GPT 6.1 Sol, wrote one for each</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">3,726</td><td class="n">6.9 h</td><td class="t">0.59%<i style="width:3.8%"></i></td></tr>
+      </tbody>
+      <tbody class="so" id="g-so100">
+        <tr class="g"><td>SO-100 and SO-101</td><td class="gs" colspan="4"><b>219.0 h</b> packed · <b>10.96%</b> of training</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v1">SO-100 community 1</a><span class="d">116 small sets that people recorded and shared</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">10,263</td><td class="n">41.3 h</td><td class="t">2.23%<i style="width:14.2%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v2">SO-100 community 2</a><span class="d">287 more small sets</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">10,404</td><td class="n">48.1 h</td><td class="t">2.28%<i style="width:14.5%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-so100-v3">SO-100 community 3</a><span class="d">525 more small sets</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">26,545</td><td class="n">126.1 h</td><td class="t">6.17%<i style="width:39.3%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench">ArmNetBench, right</a><span class="d">8 tasks, only the attempts that worked</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">915</td><td class="n">3.5 h</td><td class="t">0.29%<i style="width:1.8%"></i></td></tr>
+      </tbody>
+      <tbody class="bi" id="g-twoarms">
+        <tr class="g"><td>Two arms</td><td class="gs" colspan="4"><b>2,025.3 h</b> packed · <b>25.02%</b> of training</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-yam-abc">ABC-130k</a><span class="d">Two YAM arms. 196 tasks, up to 5 hours of each</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">33,133</td><td class="n">899.7 h</td><td class="t">9.83%<i style="width:62.6%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fineart">FineART</a><span class="d">Two ALOHA arms. 149 tasks, up to 4 hours of each</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">11,071</td><td class="n">448.3 h</td><td class="t">5.42%<i style="width:34.5%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta">AgiBot World</a><span class="d">AgiBot G1, a robot with two arms. 192 tasks, cut into short steps</span></td><td><span class="ds-lic nc">CC BY-NC-SA 4.0</span><span class="ds-lic priv">private</span></td><td class="n">140,485</td><td class="n">349.6 h</td><td class="t">4.2%<i style="width:26.8%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-yam-molmoact">MolmoAct2 YAM</a><span class="d">Two YAM arms. An even slice of a larger set</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">2,418</td><td class="n">52.4 h</td><td class="t">1.82%<i style="width:11.6%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0">Galaxea R1 Lite</a><span class="d">Two arms of a Galaxea R1 Lite, seen from its head camera</span></td><td><span class="ds-lic nc">CC BY-NC-SA 4.0</span><span class="ds-lic priv">private</span></td><td class="n">7,012</td><td class="n">129.1 h</td><td class="t">1.45%<i style="width:9.2%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/configinc/HABIT">HABIT</a><span class="d">Two Franka arms doing chores, with a person working opposite</span></td><td><span class="ds-lic">CC BY 4.0</span><span class="ds-lic priv soft">private for now</span></td><td class="n">8,240</td><td class="n">124.2 h</td><td class="t">1.45%<i style="width:9.2%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/TRI-ML/raiden-multitask-teleop">TRI Raiden</a><span class="d">Two YAM arms. 9 tasks, driven by a person</span></td><td><span class="ds-lic nc">CC BY-NC 4.0</span><span class="ds-lic priv">private</span></td><td class="n">1,800</td><td class="n">22.0 h</td><td class="t">0.85%<i style="width:5.4%"></i></td></tr>
+      </tbody>
+      <tbody class="hu" id="g-human">
+        <tr class="g"><td>Human video</td><td class="gs" colspan="4"><b>829.9 h</b> packed · <b>15%</b> of training</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">Human-1M, real places</a><span class="d">People at work in real workplaces and homes, filmed from the head, with both hands tracked</span></td><td><span class="ds-lic">CC BY 4.0</span><span class="ds-lic priv soft">private for now</span></td><td class="n">19,809</td><td class="n">350.0 h</td><td class="t">6.5%<i style="width:41.4%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">Human-1M, studio</a><span class="d">People doing tasks in a studio, filmed from the head and the wrists, with both hands tracked</span></td><td><span class="ds-lic">CC BY 4.0</span><span class="ds-lic priv soft">private for now</span></td><td class="n">12,211</td><td class="n">200.0 h</td><td class="t">3.5%<i style="width:22.3%"></i></td></tr>
+        <tr><td><a href="https://github.com/apple/ml-egodex">EgoDex</a><span class="d">Hands doing tabletop tasks, filmed from the head, with both hands tracked</span></td><td><span class="ds-lic nc">CC BY-NC-ND 4.0</span><span class="ds-lic priv">private</span></td><td class="n">63,653</td><td class="n">149.3 h</td><td class="t">2%<i style="width:12.7%"></i></td></tr>
+        <tr><td><a href="https://epic-kitchens.github.io">EPIC-KITCHENS</a><span class="d">34 people cooking and cleaning in their own kitchens</span></td><td><span class="ds-lic nc">CC BY-NC 4.0</span><span class="ds-lic priv">private</span></td><td class="n">48,997</td><td class="n">62.6 h</td><td class="t">2%<i style="width:12.7%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-holoassist">HoloAssist</a><span class="d">Building furniture and setting up printers, cameras and coffee machines</span></td><td><span class="ds-lic">CDLA-Permissive-2.0</span></td><td class="n">69,971</td><td class="n">68.0 h</td><td class="t">1%<i style="width:6.4%"></i></td></tr>
+      </tbody>
+      <tbody class="va" id="g-judge">
+        <tr class="g"><td>Judge data, right and wrong attempts</td><td class="gs" colspan="4"><b>141.4 h</b> packed · <b>10%</b> of training</td></tr>
+        <tr class="off"><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-droid-fail">DROID, wrong</a><span class="ds-tag">packed, not used</span><span class="d">Franka. Only failures</span></td><td><span class="ds-lic">CC BY 4.0</span></td><td class="n">3,186</td><td class="n">17.2 h</td><td class="t">0%</td></tr>
+        <tr><td><a href="https://github.com/rail-berkeley/soar">SOAR</a><span class="d">WidowX. Tasks the arm tried on its own, half done right and half failed</span></td><td><span class="ds-lic none">none stated</span><span class="ds-lic priv">private</span></td><td class="n">11,038</td><td class="n">62.7 h</td><td class="t">4.97%<i style="width:31.7%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-roboarena-paired">RoboArena pairs</a><span class="d">Franka. 1,169 pairs from other robot models, one success and one failure in each</span></td><td><span class="ds-lic">MIT</span></td><td class="n">2,338</td><td class="n">15.0 h</td><td class="t">1.56%<i style="width:9.9%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum">RoboColosseum, Franka</a><span class="d">758 pairs like RoboArena’s</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">1,516</td><td class="n">22.3 h</td><td class="t">1.74%<i style="width:11.1%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-robocolosseum">RoboColosseum, YAM</a><span class="d">518 pairs with two YAM arms</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">1,036</td><td class="n">7.6 h</td><td class="t">0.71%<i style="width:4.5%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-armnetbench-fail">ArmNetBench, wrong</a><span class="d">SO-101. The same 8 tasks, only the attempts that failed</span></td><td><span class="ds-lic">Apache-2.0</span></td><td class="n">1,532</td><td class="n">11.9 h</td><td class="t">0.52%<i style="width:3.3%"></i></td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/TRI-ML/raiden-multitask-eval-rollouts">TRI Raiden pairs</a><span class="d">135 pairs with two YAM arms, one success and one failure in each</span></td><td><span class="ds-lic nc">CC BY-NC 4.0</span><span class="ds-lic priv">private</span></td><td class="n">270</td><td class="n">4.7 h</td><td class="t">0.5%<i style="width:3.2%"></i></td></tr>
+      </tbody>
+      <tbody><tr class="sum"><td colspan="2">Total</td><td class="n">747,813</td><td class="n">4,228.1 h</td><td class="t">100%</td></tr></tbody>
+    </table>
+    </div>
+    <div class="ds-key"><span><span class="ds-lic">CC BY 4.0</span>open licence</span><span><span class="ds-lic nc">CC BY-NC 4.0</span>non-commercial use only</span><span><span class="ds-lic priv">private</span>we never pass our copy on</span><span><span class="ds-lic priv soft">private for now</span>open data, but people can be seen in it</span></div>
+    <p class="ds-note">Hours in this table are before we drop frozen, still or wrongly labelled recordings and set some aside for checks. About 3,950 hours are left to train on. For Bridge we count only the recordings with an instruction that we train and check on.</p>
+  </section>
+
+  <!-- ============ NOTES ============ -->
+  <section id="notes">
+    <h2>Data notes and fixes <span class="h2s">what we release, what is wrong, and what we changed</span></h2>
+    <div class="ds-cards">
+      <div class="ds-card ds-nc" id="licences">
+        <span class="ds-label">Licences</span>
+        <h3>What we release, and what stays private</h3>
+        <ul>
+          <li><b>Six sets stay private,</b> and we never pass them on: SOAR, EgoDex, EPIC-KITCHENS, AgiBot World, Galaxea and TRI Raiden. Five of them allow non-commercial use only. SOAR states no licence for its data, and we use it with approval.</li>
+          <li><b>Human-1M and HABIT are open,</b> but our copies stay private for now because people can be seen in them.</li>
+          <li><b>Every other set is public.</b> Its link in the table goes to our copy.</li>
+          <li><b>Licence of the trained weights:</b> to be decided. The model is trained partly on non-commercial data, listed per dataset in the table.</li>
+        </ul>
+      </div>
+      <div class="ds-card ds-nc" id="caveats">
+        <span class="ds-label">Known problems</span>
+        <h3>BC-Z leaves the mix at launch</h3>
+        <ul>
+          <li><span class="ds-big">41%</span><br>of the BC-Z episodes where the jaws move store the wrong gripper command: it stays "open" while the jaws close or hold something (3,028 of the 7,401 such episodes in the quarter we checked). A model that copies it would learn the wrong command.</li>
+          <li><b>Its 2.51% goes to the other robot demonstrations,</b> in proportion. This takes out up to about 150 hours. The bars and tables on this page show the mix before this change.</li>
+          <li><b>Packed but unused:</b> TACO Play and “DROID, wrong” are packed, but the final mix does not use them.</li>
+          <li><b>Reasoning text:</b> four sources failed our check. <a href="#reasoning-check">See which.</a></li>
+        </ul>
+      </div>
+      <div class="ds-card ds-nc ds-wide" id="new-arm">
+        <div><span class="ds-label">A new arm, 8 demos</span><div class="ds-big"><small>0.53 →</small> 0.84</div><span class="ds-cap">Average match with the held-out demos, where 1 is perfect.</span></div>
+        <div>
+          <h3>Your own arm needs about ten demos</h3>
+          <p>Our 1.7B model did not work on arms from owners it had never seen. So we fine-tuned it on eight such SO-101 sets, one model for each, with 8 demos to train on and 2 to test. After about 15 minutes on one GPU, all eight got better. These are recordings. We have not tried it on a real arm yet.</p>
+          <a class="go" href="run.html#tests">The checkpoint tests →</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="ds-acc" id="more-notes">
+      <details>
+        <summary>How to read the numbers</summary>
+        <ul>
+          <li><b>Share of training</b> is how often the model sees a set, which we choose by hand.</li>
+          <li><b>Hours</b> in the dataset table are as packed. The stat cards and the mix use the hours left after our filters, about 3,950 in all.</li>
+          <li><b>Human video</b> teaches the model to predict what comes next. About 700 of its 830 hours, from Human-1M and EgoDex, also come with tracked hands, and there it learns how the wrists move.</li>
+          <li><b>Judge data</b> teaches it how well an attempt is going, not what to copy.</li>
+        </ul>
+      </details>
+      <details>
+        <summary>Picture questions on every 4th step</summary>
+        <p>On every 4th step the model also trains on questions about pictures. Of these, 55.5% ask about boxes in Bridge pictures, 4% are boxes and points from <a href="https://huggingface.co/datasets/IPEC-COMMUNITY/EO-Data1.5M">EO-Data</a>, and 5% are general questions about photos.</p>
+      </details>
+      <details>
+        <summary>How we balance SO-100 and SO-101</summary>
+        <p>This data comes from 240 owners, and some recorded far more than others. For the main run we spread the draws more evenly: by our count, they now weigh like about 142 equal owners instead of about 75.</p>
+        <p>Half of the samples are mirrored left to right, unless the text names a side or a chess square. In a fifth of the samples with a wrist view, we hide the main picture, so the model also learns to use the wrist camera. No full run has used these three changes yet.</p>
+      </details>
+      <details>
+        <summary>New wordings for the Google robot instructions</summary>
+        <p>Many Google robot instructions repeat word for word, so an AI model, Qwen 3.5 397B, wrote 6,813 other wordings for the 682 instructions. The model sees one of them 30% of the time. They are <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-google-paraphrases">public</a>.</p>
+      </details>
+      <details>
+        <summary>A set we left out</summary>
+        <p>Something-Something v2. Its research licence forbids public weights and mixing it with other data.</p>
+      </details>
+    </div>
+  </section>
+
+  <!-- ============ REASONING ============ -->
+  <section id="reasoning">
+    <h2>A reasoning chain <span class="h2s">what it sees, what to do next, which steps are done</span></h2>
+    <p>The model also learns to write down what it sees, what to do next, and which steps are done. Another AI model, Qwen 3.5 397B, wrote this text for 33,970 recordings from Bridge, DROID and RT-1. Here are four moments from one chain, word for word. The chain joins four Bridge recordings made one after another.</p>
+    <ol class="ds-chain">
+      <li class="ds-card ds-moment"><img src="assets/dataset/chain-1.jpg" alt="The arm lifts a yellow corn above a wooden table with a blue towel, a silver pot and a green spatula" width="256" height="256">
+        <div><span class="ds-step">Moment 1 of 4</span>
+        <h3>What it sees</h3><p>The gripper (656, 379) holds the yellow corn and moves left toward the blue towel (456, 617). The corn is lifted clear of the table.</p>
+        <h3>What to do now</h3><p class="cmd">move corn toward towel</p></div>
+        <div class="ds-plan"><h3>The plan</h3><ul><li>place corn in between spatula and towel</li><li>put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul><span class="cnt">0 of 4 steps done</span></div></li>
+      <li class="ds-card ds-moment"><img src="assets/dataset/chain-2.jpg" alt="The arm holds the silver pot above the blue towel" width="256" height="256" loading="lazy">
+        <div><span class="ds-step">Moment 2 of 4</span>
+        <h3>What it sees</h3><p>The gripper (523, 641) holds the silver pot (442, 552) above the blue towel, ready to release. The pot is positioned correctly.</p>
+        <h3>What to do now</h3><p class="cmd">place the silver pot on the blue towel</p></div>
+        <div class="ds-plan"><h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li>put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul><span class="cnt">1 of 4 steps done</span></div></li>
+      <li class="ds-card ds-moment"><img src="assets/dataset/chain-3.jpg" alt="The arm holds the green spatula at the lower right corner of the table" width="256" height="256" loading="lazy">
+        <div><span class="ds-step">Moment 3 of 4</span>
+        <h3>What it sees</h3><p>The gripper (758, 555) holds the green spatula over the lower right corner, ready to release. The position is correct.</p>
+        <h3>What to do now</h3><p class="cmd">position spatula in lower right corner</p></div>
+        <div class="ds-plan"><h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li class="x">put vessel on the blue cloth</li><li>move green spatula to lower right corner</li><li>place the yellow vegetable in the silver pot</li></ul><span class="cnt">2 of 4 steps done</span></div></li>
+      <li class="ds-card ds-moment"><img src="assets/dataset/chain-4.jpg" alt="The corn rests in the silver pot and the arm has moved away" width="256" height="256" loading="lazy">
+        <div><span class="ds-step">Moment 4 of 4</span>
+        <h3>What it sees</h3><p>The yellow vegetable rests inside the silver pot (455, 611). The gripper (410, 473) is open and retracted. All steps are complete.</p>
+        <h3>What to do now</h3><p class="cmd">done</p></div>
+        <div class="ds-plan"><h3>The plan</h3><ul><li class="x">place corn in between spatula and towel</li><li class="x">put vessel on the blue cloth</li><li class="x">move green spatula to lower right corner</li><li class="x">place the yellow vegetable in the silver pot</li></ul><span class="cnt">4 of 4 steps done</span></div></li>
+    </ol>
+    <p class="ds-note">The numbers in brackets are places in the picture, from 0 to 1,000 across and down. Read all the text: <a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Bridge</a>.</p>
+    <p>About 5% of what v2 trains on carries reasoning like this. It comes from the five sources that passed our final check, where fewer than 20% of the steps may be wrong. In another 2.9%, the model learns the name of the current step from Galaxea and HABIT, which people wrote.</p>
+    <div class="ds-warn"><p><b>Please do not train on our DROID and RT-1 reasoning text.</b> It failed our check, so v2 does not use it.</p></div>
+    <div class="ds-acc" id="reasoning-check">
+      <details>
+        <summary>Which sources passed our check</summary>
+        <p>The share of steps that are wrong, by source. The black line marks our limit of 20%.</p>
+        <table class="ds-check">
+          <tbody>
+            <tr><td>MolmoAct table</td><td>9.0%</td><td><div class="m"><i style="width:15%"></i></div></td><td><span class="ds-ok">passed</span></td></tr>
+            <tr><td>MolmoAct home</td><td>12.4%</td><td><div class="m"><i style="width:20.67%"></i></div></td><td><span class="ds-ok">passed</span></td></tr>
+            <tr><td>SO-100 community 1</td><td>14.6%</td><td><div class="m"><i style="width:24.33%"></i></div></td><td><span class="ds-ok">passed</span></td></tr>
+            <tr><td>ArmNetBench</td><td>16.5%</td><td><div class="m"><i style="width:27.5%"></i></div></td><td><span class="ds-ok">passed</span></td></tr>
+            <tr><td>Bridge</td><td>17.6%</td><td><div class="m"><i style="width:29.33%"></i></div></td><td><span class="ds-ok">passed</span></td></tr>
+            <tr><td>FMB</td><td>33%</td><td><div class="m"><i style="width:55%"></i></div></td><td><span class="ds-no">failed</span></td></tr>
+            <tr><td>Stanford HYDRA</td><td>56%</td><td><div class="m"><i style="width:93.33%"></i></div></td><td><span class="ds-no">failed</span></td></tr>
+            <tr><td>DROID and RT-1</td><td></td><td></td><td><span class="ds-no">failed</span></td></tr>
+          </tbody>
+        </table>
+        <p>HYDRA and FMB failed, so only their robot data stays. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them.</p>
+      </details>
+    </div>
+  </section>
+
+  <!-- ============ FUTURE FRAMES ============ -->
+  <section id="future">
+    <h2>Future frames <span class="h2s">the model predicts features of later frames, not pictures</span></h2>
+    <p>While it learns to move, the model also learns to predict what comes a moment later. Hands move faster than robots, so in human video it looks less far ahead. It does not draw pictures. It predicts features, the numbers that V-JEPA 2.1, a frozen vision model from Meta, gives for those later frames. <a href="index.html#main-future">How this works.</a></p>
+    <div class="ds-facts">
+      <div class="ds-card ds-fact"><span class="ds-label">On robots</span><b>+0.8 s and +1.6 s</b><span class="w">how far ahead the model predicts</span></div>
+      <div class="ds-card ds-fact"><span class="ds-label">In human video</span><b>+0.6 s and +1.2 s</b><span class="w">because hands move faster</span></div>
+      <div class="ds-card ds-fact"><span class="ds-label">Pictures below</span><b>+1 s and +2 s</b><span class="w">real later frames, to show the idea</span></div>
+    </div>
+    <div class="ds-futs">
+      <figure class="ds-card ds-fut wx"><figcaption><span class="rb">WidowX</span>put the corn in the pot</figcaption><div class="ds-strip"><div><img src="assets/dataset/future-widowx-0.jpg" alt="WidowX arm near the corn" loading="lazy"><span>now</span></div><div><img src="assets/dataset/future-widowx-1.jpg" alt="One second later" loading="lazy"><span>+1 s</span></div><div><img src="assets/dataset/future-widowx-2.jpg" alt="Two seconds later" loading="lazy"><span>+2 s</span></div></div></figure>
+      <figure class="ds-card ds-fut fr"><figcaption><span class="rb">Franka</span>put three cloves of garlic in the bowl</figcaption><div class="ds-strip"><div><img src="assets/dataset/future-franka-0.jpg" alt="Franka arm over a kitchen counter" loading="lazy"><span>now</span></div><div><img src="assets/dataset/future-franka-1.jpg" alt="One second later" loading="lazy"><span>+1 s</span></div><div><img src="assets/dataset/future-franka-2.jpg" alt="Two seconds later" loading="lazy"><span>+2 s</span></div></div></figure>
+      <figure class="ds-card ds-fut gr"><figcaption><span class="rb">Google robot</span>move the apple near the snack bar</figcaption><div class="ds-strip"><div><img src="assets/dataset/future-google-0.jpg" alt="Google robot holding an apple" loading="lazy"><span>now</span></div><div><img src="assets/dataset/future-google-1.jpg" alt="One second later" loading="lazy"><span>+1 s</span></div><div><img src="assets/dataset/future-google-2.jpg" alt="Two seconds later" loading="lazy"><span>+2 s</span></div></div></figure>
+      <figure class="ds-card ds-fut so"><figcaption><span class="rb">SO-100</span>drop the lemon into the red bowl</figcaption><div class="ds-strip"><div><img src="assets/dataset/future-so100-0.jpg" alt="SO-100 arm gripping a lemon" loading="lazy"><span>now</span></div><div><img src="assets/dataset/future-so100-1.jpg" alt="One second later" loading="lazy"><span>+1 s</span></div><div><img src="assets/dataset/future-so100-2.jpg" alt="Two seconds later" loading="lazy"><span>+2 s</span></div></div></figure>
+    </div>
+    <p class="ds-note">The pictures are real later frames from our recordings. They are not predictions.</p>
+  </section>
+
+  <!-- ============ COMPARE ============ -->
   <section id="compare">
-    <h2>Next to open models of a similar size</h2>
+    <h2>Next to open models of a similar size <span class="h2s">how many hours each one had, and whether you can get them</span></h2>
     <p>We have about three times as many hours as MolmoAct2 and about two fifths of what π0 used. All five models below have public weights.</p>
-    <table id="cmp">
+    <p class="ds-swipe">Swipe the table sideways to see all of it →</p>
+    <div class="ds-card ds-scroll">
+    <table id="cmp" class="ds-t">
       <thead><tr><th>Model</th><th>Size</th><th>Robot data</th><th>Can you get the data?</th></tr></thead>
       <tbody>
-        <tr class="us"><td><b>open-π1 main run</b></td><td class="sz">5.4B</td><td class="h">about 3,950 hours<span class="hb" style="width:39.5%"></span><small>about 1,940 of them with two arms, and 812 are human video</small></td><td class="o">Yes, but some sets only from their makers</td></tr>
+        <tr class="us"><td><b>open-π1 main run</b><span class="me">this project</span></td><td class="sz">5.4B</td><td class="h">about 3,950 hours<span class="hb" style="width:39.5%"></span><small>about 1,940 of them with two arms, and 812 are human video</small></td><td class="o">Yes, but some sets only from their makers</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2605.02881">MolmoAct2</a></td><td class="sz">5.4B</td><td class="h">about 1,230 hours in its 3 main sets<span class="hb" style="width:12.3%"></span><small>720 of them with two arms. It also uses 4 public sets</small></td><td class="o">Yes</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2607.01586">VLAFlow</a></td><td class="sz">about 5.3B</td><td class="h">5,018 hours<span class="hb" style="width:50.2%"><i style="width:70%"></i></span><small>3,512 of them (light) are edited copies that show another robot</small></td><td class="o">Yes, it uses public sets</td></tr>
         <tr><td><a href="https://arxiv.org/abs/2410.24164">π0</a></td><td class="sz">3.3B</td><td class="h">about 10,000 hours, plus public sets<span class="hb" style="width:100%"></span></td><td class="o">No, only the public sets</td></tr>
@@ -249,11 +575,13 @@ th:last-child, td:last-child { padding-right: 0; }
         <tr><td><a href="https://arxiv.org/abs/2501.15830">SpatialVLA</a></td><td class="sz">3.5B</td><td class="h">1.1 million recordings<small>The paper gives no hours</small></td><td class="o">Yes, it uses public sets</td></tr>
       </tbody>
     </table>
-    <p class="small">Size is the number of parameters, in billions. We took the numbers from each paper. Two are our own count: MolmoAct2’s hours (720 + 184 + 329, the last from its frame count at 15 frames a second) and the sizes of MolmoAct2 and VLAFlow (from their weights). Many of these models share the same public sets, such as Bridge, RT-1 and DROID.</p>
+    </div>
+    <p class="ds-note">The bars show hours on one scale, where π0's 10,000 hours fill the column. Size is the number of parameters, in billions. We took the numbers from each paper. Two are our own count: MolmoAct2’s hours (720 + 184 + 329, the last from its frame count at 15 frames a second) and the sizes of MolmoAct2 and VLAFlow (from their weights). Many of these models share the same public sets, such as Bridge, RT-1 and DROID.</p>
   </section>
 
   <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. The numbers on this page are in <a href="dataset.json">dataset.json</a>, and <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">data.md</a> has the details. <a href="index.html">Back to the open-π1 page</a>.</footer>
 </div>
 </main>
+</div>
 </body>
 </html>

@@ -87,7 +87,7 @@
     box.textContent = ""; box.hidden = !r;
     if (!r) return;
     add(box,
-      el("p", "blab", "Our best zero-shot score on SimplerEnv, a simulator copy of the robot and its table"),
+      el("p", "blab", "The pilot's zero-shot score on SimplerEnv, a simulator copy of the robot and its table"),
       el("b", "bbig", pct1(share(r))),
       el("p", "bsub", num(r.wins) + " of " + num(r.tries) + " tries, over " + r.rounds + " test round" + (r.rounds === 1 ? "" : "s")));
     var ul = el("ul", "btasks");
