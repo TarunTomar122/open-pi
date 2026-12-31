@@ -21,7 +21,7 @@
       "key": "54k EMA",
       "step": 54179,
       "pending": "EMA not tested",
-      "summary": "WidowX keeps climbing: 4.9% at 10k, 19.4% at 26k and 26.0% with the smoothed (EMA) weights at step 54,179. On SO-100 arms it trains on, the match holds at 0.80. On arms from owners it has never seen it stays flat at 0.52 zero-shot, but a 15-minute fine-tune on a few demos lifted all 8 unseen arm sets we tried, from 0.53 to 0.85."
+      "summary": "WidowX keeps climbing: 4.9% at 10k, 19.4% at 26k and 26.0% with the smoothed (EMA) weights at step 54,179. On SO-100 arms it trains on, the match holds at 0.80. On arms from owners it has never seen it stays flat at 0.52 zero-shot, but a 15-minute fine-tune on a few demos lifted all 8 unseen arm sets we tried, from 0.53 to 0.84."
     }
   ],
   "tests": [
@@ -91,7 +91,7 @@
         "50k raw": 0.52
       },
       "notes": {
-        "54k EMA": "Raw weights at step 50,888: 0.52, still not better than holding the arm still. A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried, from 0.53 to 0.85."
+        "54k EMA": "Raw weights at step 50,888: 0.52, still not better than holding the arm still. A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried, from 0.53 to 0.84."
       }
     }
   ]

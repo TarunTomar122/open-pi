@@ -11,7 +11,7 @@
 <meta property="og:url" content="https://taruntomar122.github.io/open-pi/run.html">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f5f4ef'/%3E%3Ctext x='16' y='24' font-family='Georgia,serif' font-size='25' font-style='italic' text-anchor='middle' fill='%239a4a1f'%3E%CF%80%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="assets/css/site.css">
@@ -41,7 +41,7 @@
 <div class="wrap">
   <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="index.html">about</a><a href="dataset.html">dataset</a></span>
+    <span class="links"><a href="index.html">about</a><a href="jepa.html">V&#8209;JEPA test</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
   <header>
@@ -96,7 +96,7 @@
       <div class="testgrid" id="tests-sim"></div>
       <p class="fine">Some arms have grippers that open wider than most. Telling the model the arm's real range cuts its gripper error from 23.7 to 12.9.</p>
     </div>
-    <p>We test again at about steps 50,000 and 80,000. If unseen arms are still flat, each friend will record a few demos for a short extra training round first.</p>
+    <p>At step 50,888 the model still did not work on arms from owners it had never seen. So each friend will first record about ten demos, and we will fine-tune the model on them. We tried this with recordings from eight unseen SO&#8209;101 owners. After about 15 minutes on one GPU, all eight got better, and the average match rose from 0.53 to 0.84. No real arm has tried it yet.</p>
   </section>
 
   <section id="inside" class="part subpart">
@@ -188,8 +188,8 @@
   <section id="next" class="part">
     <h2>What's next</h2>
     <ol class="nexts">
-      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. Until then we train the two smaller 1.7B models at the top of this page. The two-robot run should end around 1 January, and then our friends will try that model on their real SO-100 arms. <a href="index.html#main-small">See its steps.</a></p></div></li>
-      <li><b class="when">Next</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot, some with two arms. The goal is one open model that works across many arms and tasks.</p></div></li>
+      <li><b class="when">Now</b><div><h3>Getting v2 ready</h3><p>The 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. Its <a href="index.html#main-future">design</a> is now final, and a 400-step launch drill comes next. The main run waits for our final go. Until then we train the smaller 1.7B model at the top of this page. That run should end around 1 January, and then our friends will try that model on their real SO-100 arms. <a href="index.html#main-small">See its steps.</a></p></div></li>
+      <li><b class="when">Next</b><div><h3>The 5.4B generalist, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot, some with two arms. It starts from a text-only language model, Qwen3-4B, and it predicts V&#8209;JEPA&nbsp;2.1 features of the next frames instead of video. The goal is one open model that works across many arms and tasks.</p></div></li>
       <li><b class="when">Then</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>Short tests of the pilot on these low-cost arms did not yet beat simply holding the arm still, on demos from people it had not seen. v2 learns from about 220 hours of their community demos from the start. Then we will release a base model and a LeRobot kit for them on Hugging Face. A first version of the <a href="https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit">kit</a> is written, but it has not been tried on a real arm yet.</p></div></li>
     </ol>
   </section>

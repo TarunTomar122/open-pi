@@ -2,6 +2,8 @@
 
 This file records the choices made after research and review on 19 and 20 December 2026. Where another document in this repository disagrees with this file, this file is right and the other document should be fixed.
 
+**Changed on 31 December 2026.** v2 predicts V-JEPA 2.1 features of the next frames instead of Wan video latents, and BC-Z leaves its mix (section 19). Section 19 overrides sections 9, 10 and 13 to 15 for v2 only, where they speak of video or BC-Z.
+
 **Changed on 24 December 2026.** v1 gets its own stage 4, which continues stage 3 from its checkpoint at step 20,800 instead of starting from stage 2a (section 18). Section 18 overrides section 10 for v1 only.
 
 **Changed a third time on 21 December 2026: no bolt-ons, and two runs.** Stages 4 and 5 are no longer fine-tunes. Reasoning (π1's full stack, with our own labelled dataset) and a value expert trained with the policy join the joint run from the same stage-2a checkpoint, as video did in section 9; each piece is measured by switching it off at test time or against a separately trained run (sections 10 to 12). The work now runs twice: v1, Bridge-only, now; v2, the full π1-style run with broad robot data, visual memory, video, reasoning, the value expert and simulator long demos, once the preparation is done (sections 10 and 13 to 15). A long-task test (section 16) and a stage-gating rule (section 17) are added. Sections 10 to 17 override sections 1 to 7 where they differ.
@@ -459,3 +461,33 @@ We keep the weights at 22,000, 24,000, 26,000, 28,000 and 30,000 steps, and run 
 **What we can and cannot compare.** Stage 3's last test is the one at 20,000 steps: 31.2% plain and 37.5% with adaptive decoding. So 20,000 is the last step for stage 3 against stage 2b. A stage-4 score above stage 3's does not show which addition helped, because stage 4 also has more training steps and the cool-down. The fair tests are inside stage 4: reasoning on against off, and best-of-N against N = 1, on the same checkpoint.
 
 **What we publish.** Stage 4 uses private data, so it has no public run page or weights for now. Results will be posted; weights stay private for now.
+
+## 19. v2 predicts V-JEPA 2.1 features, not video (31 Dec 2026)
+
+**The decision, in plain words.** π1 predicts video, and v1's stage 3 did the same with Wan 2.1 latents. v2 predicts the features of V-JEPA 2.1 instead, a frozen vision model (ViT-L, MIT licence, run at 256 pixels). The rest stays: a text-only Qwen3-4B, SigLIP 2, FAST tokens, a flow-matching action expert, reasoning and the value expert. **The 4B model has not been trained with this design yet.**
+
+**How it works.**
+
+- **64 future rows in the action expert.** They form an 8 × 8 grid over the picture. Each row starts from what the language model sees in its own square, and the rows are read out after three quarters of the layers. In one forward pass they predict two things: the change in features from now to 0.8 and 1.6 seconds ahead (0.6 and 1.2 on human video), and the features of two-frame clips [now, later]. The actions read the rows, on 85% of the samples in training. The rows never read the actions.
+- **64 future queries in the language model.** They predict the same targets, so this loss also trains Qwen3, the projector and SigLIP 2. No other token reads them. They exist in training only.
+- **On the robot** V-JEPA 2.1 never runs, nothing is decoded and the 64 queries are dropped. The 64 rows stay, because the actions read them, and they add a little work. The Wan VAE, which the earlier v2 design ran on the current frame, is gone.
+
+**Why.**
+
+| Question | What we measured | Reading |
+|---|---|---|
+| Does future prediction with V-JEPA help? | 1-to-1 test with V-JEPA 2 at 1.7B, 288 tries: +10.4 points at step 10,000 (95% range 4.9 to 16.0), higher at every EMA checkpoint, and 42.4% against 37.2% at step 27,172 (+5.2, range -2.1 to 12.2) | Clear early, within noise at the end. One seed each. |
+| Which encoder gives a clean target? | One grey level of pixel noise, as a share of what real motion does, on 1,000 windows from 500 Bridge episodes: V-JEPA 2 last layer 40.6%, V-JEPA 2 layer 12 9.6%, V-JEPA 2.1 at 256 pixels 0.9%. Same encoder speed | 2.1 is much cleaner. |
+| Does 2.1 give better actions? | 1,400 steps at 1.7B, one seed: action loss 0.2215 with 2.1, 0.2236 with V-JEPA 2 layer 12. A step about 4% slower | Too close to call. We chose 2.1 for its target. |
+| Does the final code run? | One GPU, 1.7B model: no NaN, losses within noise, about 6% faster a step with three speed options together, over 20 steps | It runs. 4B on 8 GPUs is not tested. |
+
+**The settings.** `--no-video --jepa-future 1 --jepa-look 1 --jepa-weight 0.1 --jepa-joint 0.5 --jepa-lm-queries 0.1 --jepa-side 256 --jepa-human-weight 1 --jepa-sample-cap 4 --reason-denom 390`. `--jepa-human-weight` and `--jepa-sample-cap` share the loss fairly. Human video was 17 to 18% of the samples but about 25 to 34% of the prediction loss, so robots and people now get their own score, weighted by their samples. One sample can count for at most 4 times the median change of its group.
+
+**The data changes.**
+
+- **BC-Z goes to 0.** In 3,028 of 7,401 episodes where the jaws move (41%, in the quarter of the set we checked), the stored gripper command stays "open" while the jaws close or hold. Its 2.51% goes to the other demonstration sets in proportion. The value data, human video and ArmNetBench keep their shares.
+- **SO-100 and SO-101** (`--so100-mirror 0.5 --so100-owner-power 0.5 --so100-cam-drop 0.2`): half of the samples are mirrored, unless the text names a side or a chess square; the 240 owners weigh like about 142 equal ones instead of about 75; and a fifth of the samples with a wrist view lose the main picture. No full run has used these yet.
+
+**A new arm needs a fine-tune.** The 1.7B model does not work on arms from owners it has never seen. We fine-tuned it for 500 steps on each of eight such SO-101 sets, with 8 demos to train on and 2 held out. All eight got better: the average match rose from 0.53 to 0.84 and the average error fell from 13.5 to 7.6 degrees, in 13.5 to 16.2 minutes on one GPU. These are recordings; no real arm has tried it yet.
+
+**Still to do before launch.** A 400-step drill of the 4B model on 8 GPUs with these settings. It measures the real speed. Until then, 18 to 19 days on 8 H100s for 750,000 steps is an estimate.

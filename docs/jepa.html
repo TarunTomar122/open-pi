@@ -14,7 +14,7 @@
 <meta property="og:url" content="https://taruntomar122.github.io/open-pi/jepa.html">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f5f4ef'/%3E%3Ctext x='16' y='24' font-family='Georgia,serif' font-size='25' font-style='italic' text-anchor='middle' fill='%239a4a1f'%3E%CF%80%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="assets/css/site.css">
@@ -49,7 +49,7 @@
 <div class="wrap">
   <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="index.html">about</a><a href="run.html">live run</a><a href="dataset.html">dataset</a></span>
+    <span class="links"><a href="index.html">about</a><a href="run.html">live run</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
   <header>
@@ -198,13 +198,15 @@
 
   <section id="next" class="part">
     <h2>6. What's next</h2>
-    <p>Our next 4B run, on many robots and human video, predicts V&#8209;JEPA&nbsp;2 features instead of video. Three upgrades for it are written, tested so far on small models only:</p>
+    <p>Our next 4B run, on many robots and human video, predicts V&#8209;JEPA features instead of video. It has not been trained yet. Everything below was measured on the encoder alone or on our 1.7B model.</p>
     <ul class="dots">
-      <li><b>Layer-12 target.</b> One grey level of pixel noise moves today's target by 52% of what 1.6&nbsp;s of real motion does. At V&#8209;JEPA&nbsp;2's layer 12 that falls to 29%, and the encoder does half the work.</li>
-      <li><b>Joint [now, future] target.</b> A second head on the same 64 rows predicts V&#8209;JEPA&nbsp;2 features of the 2-frame clips [now, +0.8&nbsp;s] and [now, +1.6&nbsp;s].</li>
-      <li><b>Language-model future queries.</b> 64 learned rows behind the language model's sequence predict the same target, so the loss also trains Qwen3 and SigLIP&nbsp;2. They are used only in training, so serving costs nothing extra.</li>
+      <li><b>V&#8209;JEPA&nbsp;2.1 as the target.</b> We ran both encoders on the same 1,000 windows from 500 Bridge episodes. One grey level of pixel noise moves the V&#8209;JEPA&nbsp;2 target by 40.6% of what real motion does. With V&#8209;JEPA&nbsp;2.1 at 256&nbsp;pixels it is 0.9%, at the same speed. The arm's movement is also easier to read from the features with a linear fit (R&sup2; of 0.667, against 0.464).</li>
+      <li><b>No clear gain in actions yet.</b> We trained two 1.7B models for 1,400 steps, one with V&#8209;JEPA&nbsp;2's layer 12 and one with V&#8209;JEPA&nbsp;2.1. The action losses were 0.2236 and 0.2215, which is too close to call with one run each. A step was about 4% slower with 2.1. We chose 2.1 for its cleaner target.</li>
+      <li><b>Joint [now, future] target.</b> The same 64 rows also predict the features of two-frame clips: now with +0.8&nbsp;s, and now with +1.6&nbsp;s.</li>
+      <li><b>Language-model future queries.</b> 64 learned rows behind the language model's sequence predict the same targets, so the loss also trains Qwen3 and SigLIP&nbsp;2. We use them only in training and drop them on the robot. The 64 rows in the action expert do stay, because the actions read them, and they add a little work.</li>
+      <li><b>A fair share for human video.</b> Human video was 17 to 18% of the samples but about 25 to 34% of the prediction loss, because heads and hands move a lot. Robots and people now each get their own score, weighted by their number of samples. One sample, such as a head that turns fast, can count for at most 4 times the median change of its group.</li>
     </ul>
-    <p>The <a href="run.html">live run page</a> follows the two-robot run, which uses the same future rows.</p>
+    <p>The <a href="run.html">live run page</a> follows the two-robot run, which uses the same future rows. <a href="index.html#arch">See the whole 4B model.</a></p>
   </section>
 
       <details class="tech" id="ab-gaps">

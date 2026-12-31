@@ -11,7 +11,7 @@
   ],
   "updated": "2026-12-31T07:12Z",
   "current": 6,
-  "next": "Stage 5 practice is done: after four rounds, our v1 model finishes 76.4% of the standard test tries, up from 40.3% before practice. This is practice on the test tasks, so the zero-shot score stays 37.2%. The dress rehearsal of the main run is finished. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. The three small tests of the reasoning loss are done: averaging the loss over each plan cut the gradient spikes from 23 to 3, so the 4B run uses it; dropping the context text did not help, so it stays off. Our 1-to-1 test of V-JEPA 2 future prediction against v1 is finished (full write-up on the V-JEPA 2 page, jepa.html): it led clearly early (+10.4 points at step 10,000) and scored higher at every EMA checkpoint, ending +5.2 points at step 27,172, which is still within noise. The 4B main run now switches its future-prediction part to V-JEPA 2 with three upgrades (a layer-12 target, a joint now-and-future target, and future queries in the language model), tested so far on small models. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It is past step 50,000 of 112,000 and should end around 1 January.",
+  "next": "The pilot is done: 37.2% in the simulator, and 76.4% after practice on the test tasks. The 4B main run is ready for its last check, a 400-step launch drill on 8 GPUs, and then waits for our final go. Meanwhile a 1.7B version trains for real SO-100 arms.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -522,10 +522,10 @@
           "link_text": "code"
         },
         {
-          "name": "Run v2: train video, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
+          "name": "Run v2: train future prediction, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
           "status": "doing",
-          "note": "Its new 2a with Qwen3-4B is done: 2,000 steps, gate passed on 26 December (65.8% on VQAv2, 83.6% of Bridge boxes found). The main run is 750,000 steps at batch 256, about 25 days on 8 H100s or about 13 on 16; it starts from that 2a and waits for our final go.",
+          "note": "The 4B stage 2a passed its gate on 26 December. The 750,000 steps should take about 18 to 19 days on 8 H100s, and wait for our final go.",
           "progress": 0.05
         },
         {
@@ -565,7 +565,7 @@
   "plan": {
     "_about": "The plan timeline on the front page. Days count from the first day of training; blocks span days from..to (inclusive). status: done | now | next | ready | todo; progress (0-1) fills a 'now' block. 'open' picks the block shown first. The big % is by planned time: prep_days (setup, data and code, done before day 1) plus the days of every block in a lane with gpu: true, each block counting its progress; off-GPU lanes run alongside and add no days. A block may hold 'steps' (same fields as v2_prep items): the page shows them as a tracker whose % is their mean. The 1.7B block (v2s) does not count in the main run's %.",
     "days": 14,
-    "now": "Stage 5 works: after four rounds of practice in the simulator, our v1 model finishes 76.4% of the standard SimplerEnv WidowX tries, up from 40.3% before practice. We restarted it on 27 December, practising the four test tasks directly at new start positions, so this is not a zero-shot score. The zero-shot score stays 37.2%. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Stage 5 is done. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. Four new datasets are now in the training mix. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built. The systems check on 8 H100s is done, and we fixed the causes of the step stalls. Three ideas failed their tests, so we leave them out: a lower reasoning weight, drawing wrist turns more often, and predicting the grasp angle. The three small tests of the reasoning loss are done: averaging the loss over each plan cut the gradient spikes from 23 to 3, so the 4B run uses it; dropping the context text did not help, so it stays off. Our 1-to-1 test of V-JEPA 2 future prediction against v1 is finished (full write-up on the V-JEPA 2 page, jepa.html): it led clearly early (+10.4 points at step 10,000) and scored higher at every EMA checkpoint, ending +5.2 points at step 27,172, which is still within noise. The 4B main run now switches its future-prediction part to V-JEPA 2 with three upgrades (a layer-12 target, a joint now-and-future target, and future queries in the language model), tested so far on small models. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It is past step 50,000 of 112,000 and should end around 1 January.",
+    "now": "The pilot is done: 37.2% in the simulator, and 76.4% after practice on the test tasks. The 4B main run is ready for its last check, a 400-step launch drill on 8 GPUs, and then waits for our final go. Meanwhile a 1.7B version trains for real SO-100 arms.",
     "open": "4",
     "lanes": [
       {
@@ -606,10 +606,10 @@
                 ]
               ],
               "pass": "passed: both scores rose well past the step-400 baseline, and both fall when the picture is swapped",
-              "text": "We joined SigLIP 2 to the text-only Qwen3 through a new projector and trained them on picture questions, so the language model learned to see. Done: it boxes 69% of objects well and answers 59% of questions."
+              "text": "The text-only Qwen3 learned to see, through SigLIP 2 and a new projector."
             },
             "status": "done",
-            "status_note": "2,000 steps in 7 h 40 min; gate passed",
+            "status_note": "it boxes 69% of objects well and answers 59% of questions",
             "name": "2a · learn to see"
           },
           {
@@ -651,10 +651,10 @@
                 ]
               ],
               "pass": "a real SimplerEnv score at 5k and actions that react to the instruction; then we train on to ~30k",
-              "text": "The 2a model learns to move the arm: an action expert reads the language model's view of the camera and the instruction and outputs the next 8 moves. At 5,000 steps we get its first simulator score."
+              "text": "An action expert learned to turn what the model sees into the next 8 moves."
             },
             "status": "done",
-            "status_note": "official SimplerEnv score at step 10,000: 26% (spoon 50%, carrot 25%, stack 21%, eggplant 8%), 28% with adaptive action ensembling, up from 8% (15%) at step 5,000; at step 15,000: 27%, 30% with adaptive ensembling and 35% when the gripper follows the newest chunk; resumed at 15,450 with a learning-rate cool-down over the last 30% of the run, on to 30,000; at step 20,000: 34.4%; none of four new test-time tricks beat adaptive ensembling on the practice layouts; we stopped it at step 27,172 on 25 Dec, as its last steps were learning Bridge by heart rather than getting better at the test, and the A100 now tests the fixed rerun; at step 27,172: 37.2% over three test seeds (107 of 288 tries; 95% range 30% to 44%)",
+            "status_note": "37.2% of 288 test tries at step 27,172 (95% range 30% to 44%)",
             "progress": 1,
             "name": "2b · learn to act"
           },
@@ -689,7 +689,7 @@
                 ]
               ],
               "pass": "enough wins and fails on each task to train a value head on",
-              "text": "The best v1 model plays our practice scenes in the simulator. Every win and every fail becomes training data for the value model."
+              "text": "The pilot played our practice scenes in the simulator, to collect wins and fails."
             },
             "status": "done",
             "name": "Practice runs in the simulator",
@@ -733,11 +733,11 @@
                 ]
               ],
               "pass": "same or better SimplerEnv score than 2b at the same step count",
-              "text": "The same recipe from the same 2a checkpoint, with one extra target: the action expert also predicts what the camera will see 1 s and 2 s later. We compare it with 2b at the same step."
+              "text": "The same recipe, but the model also predicts video 1 and 2 seconds ahead."
             },
             "status": "done",
             "progress": 1.0,
-            "status_note": "stopped at step 21,200 on 24 Dec, and Stage 4 continues from its step 20,800 checkpoint. Its last official SimplerEnv test, at step 20,000, gave 31.2%, and 37.5% with adaptive decoding. At step 15,000 it had 32%, against 27% for 2b, a lead inside the noise. The 2b test at 20,000 is still to come",
+            "status_note": "31% to 38% at step 20,000, against 32% to 34% without video, so no clear gain",
             "name": "3 · imagine the future (video)"
           },
           {
@@ -779,11 +779,11 @@
                 ]
               ],
               "pass": "the value checks pass before best-of-N is used; every kept checkpoint gets a simulator score",
-              "text": "Stage 4 continues Stage 3 and adds three things to the same model. It learns to write a short plan before it acts, a value expert learns how good each moment and each action is, and best-of-N picks the best of several action chunks. We use best-of-N only if the value expert passes its checks."
+              "text": "The model also learned to write short plans, and a value expert learned to judge actions."
             },
             "status": "done",
             "progress": 1.0,
-            "status_note": "finished step 30,000 at 12:36 UTC on 25 Dec, on 2 H100s, from Stage 3's checkpoint at step 20,800. Tests on the 30k checkpoint are running. Reading its runs, we found four things to fix in how v1 trains: padding after an episode's end added fake arm motion, extreme arm poses were cut off, the reasoning markers had no word vectors of their own, and the reasoning text said a task was done too early. A short fixed run from Stage 3 is next, and all four fixes go into v2. Weights stay private for now",
+            "status_note": "done at step 30,000; it showed us four bugs in training, all fixed for v2",
             "name": "4 · reason and judge"
           },
           {
@@ -821,11 +821,11 @@
                 ]
               ],
               "pass": "reasoning on should match or beat reasoning off on the same 96 episodes",
-              "text": "A short rerun of stage 4 from an earlier stage 3 checkpoint, with the four fixes we found. It tells us whether the fixes work before we use them in the main run."
+              "text": "A short rerun of stage 4 with the four fixes."
             },
             "status": "done",
             "progress": 1,
-            "status_note": "started on 25 Dec from stage 3's checkpoint at step 21,042, with the four fixes we found in stage 4. Over three test seeds (288 tries) it scored 33.0% with reasoning off and 33.7% with it on at 5,000 steps (33.3% and 32.3% at 2,500), so reasoning no longer hurts control, but it does not help yet and the fixes did not beat stage 2b's 37.2%. The text is more honest: 53% of failures end on a false \"done\", down from 95% before the fixes",
+            "status_note": "33.0% with reasoning off and 33.7% with it on, so the fixes did not beat stage 2b's 37.2%",
             "name": "4 · fixed rerun"
           },
           {
@@ -895,11 +895,11 @@
                 ]
               ],
               "pass": "a higher score on the held-out standard test positions than before practice",
-              "text": "After four rounds of practice, the robot finishes 76.4% of the standard test tries, up from 40.3% before practice. All four rounds practised in simulation on the same four test tasks, from new random starts, with the test starts held out. So this measures practice on the test tasks. It does not show that the robot can do new tasks. In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time. Our zero-shot score stays 37.2%."
+              "text": "Four rounds of practice on the four test tasks lifted the score from 40.3% to 76.4%."
             },
             "status": "done",
             "progress": 1.0,
-            "status_note": "done after four rounds, on 28 December; round 4 won 220 of 288 test tries",
+            "status_note": "220 of 288 test tries, from held-out start positions. This is practice on the test tasks, so the zero-shot score stays 37.2%",
             "name": "5 · practise the test tasks"
           }
         ]
@@ -913,7 +913,7 @@
             "to": 13,
             "cls": "v2",
             "title": "v2 · Qwen3-4B · new 2a at full size",
-            "sub": "many robots · 5-frame memory · reasoning · video · value expert",
+            "sub": "many robots · 5-frame memory · reasoning · future prediction · value expert",
             "detail": {
               "title": "Run v2 · all of π1 in one model",
               "when": "days 8–13",
@@ -927,6 +927,10 @@
                 [
                   "memory",
                   "256 tokens for the current frame and 16 for each of 5 past frames at 1 s (336 image tokens)"
+                ],
+                [
+                  "future prediction",
+                  "V-JEPA 2.1 features 0.8 and 1.6 s ahead, in one pass"
                 ],
                 [
                   "reasoning",
@@ -954,11 +958,11 @@
                 ]
               ],
               "pass": "beats v1 on the WidowX tasks and does not fall apart on the other robots",
-              "text": "One run trains everything from the 2a checkpoint: several robots, the last 5 frames as memory, plans and thoughts in words, future frames and a value model."
+              "text": "One run trains everything together: many robots, memory, reasoning, a value expert, and V-JEPA 2.1 future prediction in place of video."
             },
             "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the dress rehearsal of the 4B model is finished, and the main run waits for our final go. The rehearsal ran 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare. Two things are not good yet at this early point: the model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. We will watch both in the main run. Checkpoint saves now take about 40 seconds instead of about 3 minutes. Before launch, we also make the start-up check faster. It will start from the 4B stage 2a, which passed its gate on 26 December: 65.8% on VQAv2 questions (39.0% before) and 83.6% of Bridge boxes found (1.0% before). The loss weights and speed settings are now chosen: image-text every 4th step with weight 0.4, and 4 noise draws per action sample. The reasoning weight stays at 0.8. We tested two fixes for turning the wrist, and neither helped, so both stay out"
+            "status_note": "the 4B stage 2a passed (83.6% of boxes found, 65.8% on VQAv2), and so did the 3,000-step rehearsal on 8 GPUs with our older video design. The final code has run on one GPU with the 1.7B model. Next is a 400-step drill at 4B, then about 18 to 19 days on 8 H100s"
           },
           {
             "k": "ev",
@@ -991,7 +995,7 @@
                 ]
               ],
               "pass": "every checkpoint scored and uploaded",
-              "text": "Every final model from both runs takes the full simulator test, and we publish the result of every episode."
+              "text": "Every final model takes the full simulator test, and we publish every episode's result."
             },
             "status": "todo",
             "name": "Final tests and release"
@@ -1012,7 +1016,7 @@
             "sub": "SO-100/101 and WidowX · wrist camera",
             "status": "now",
             "progress": 0.647,
-            "status_note": "training since 29 December, past step 55,000 of 112,000 late on 30 December; it should end around 1 January. At the 50k tests it still improves on the arms it trains on, but arms from owners it has never seen stay flat. The smoothed (EMA) weights at step 54,179 finish 26% of the 288 WidowX tries, clearly above the raw weights (16.7%). A 15-minute fine-tune on a few demos lifted all 8 unseen arm sets we tried (match 0.53 to 0.85), so friends can adapt it to their own arm",
+            "status_note": "26.0% of the WidowX tries at step 54,179. It does not work yet on arms it has never seen, but a 15-minute fine-tune lifted all 8 we tried (match 0.53 to 0.84)",
             "detail": {
               "title": "v2 on the 1.7B model, for real SO-100 arms",
               "when": "from 28 Dec",
@@ -1060,46 +1064,46 @@
                   "the SO-101 simulator, the same 288 SimplerEnv WidowX tries as v1, and real SO-100 arms"
                 ]
               ],
-              "text": "While the 4B main run waits for its machine, we train a 1.7B version of v2 on our free A100. We first trained it on WidowX data only. On 29 December we changed course, so that friends can try it on their real SO-100 arms. The bar shows how far the new run is."
+              "text": "A smaller v2 that friends can try on their real SO-100 arms. The bar shows how far it is."
             },
             "steps": [
               {
                 "name": "Stage 2a: learn to see",
                 "status": "done",
                 "progress": 1.0,
-                "note": "done on 28 December, and the gate passed: 2,000 steps in 4.5 hours on a university GPU. It boxes 79.8% of objects well (69.5% with 64 image tokens, 83.6% for the 4B model). It answers 63.4% of VQAv2 questions right (58.7% with 64 tokens, 65.8% for the 4B model)"
+                "note": "it boxes 79.8% of objects well, up from 69.5% in the pilot"
               },
               {
                 "name": "First stage 2b: WidowX only",
                 "status": "stopped",
-                "note": "we stopped it on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead"
+                "note": "stopped on 29 December to train for real SO-100 arms instead"
               },
               {
                 "name": "Stage 2b for SO-100 arms",
                 "status": "now",
-                "progress": 0.2437,
-                "note": "training since 29 December, 08:36 UTC. About 60% of the robot data is SO-100 and SO-101, and 40% is Bridge. The wrist camera is on and reasoning is off. On 30 December we moved it, with no lost steps, from our free 80 GB GPU to a faster university GPU, where a step takes about 1.7 seconds instead of 3.8. It should reach 112,000 steps around 1 January. At step 25,000 its held-out action loss was 0.145, down from 0.174 at step 10,000. <a href=\"run.html\">See the run page</a>"
+                "progress": 0.647,
+                "note": "60% SO-100 and SO-101 data, 40% Bridge, wrist camera on; ends around 1 January. <a href=\"run.html\">Live run</a>"
               },
               {
                 "name": "Predict the future with V-JEPA 2",
                 "status": "now",
-                "progress": 0.2437,
-                "note": "learning slowly. This new part of the same run replaces the video loss. 64 rows in the action expert predict how the features of V-JEPA 2, a video model from Meta, change over the next frames, and the actions read them. Its error on held-out data, where 1.000 means no better than predicting no change, fell from 0.984 at step 10,000 to 0.954 at step 25,000, and to 0.905 where the scene moves most. We are also testing a version whose rows read the planned actions too, on Bridge only, against the v1 pilot. <a href=\"jepa.html\">See its own page</a>"
+                "progress": 0.647,
+                "note": "learning slowly; it now beats guessing that nothing changes. <a href=\"jepa.html\">1-to-1 test</a>"
               },
               {
                 "name": "Simulator test for the SO-101",
                 "status": "done",
-                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval\">test</a> is written: a simulated SO-101 arm in MuJoCo that picks and places objects. The model finished 0 of 120 tries at both step 10,055 and step 25,908; a scripted arm finishes 30 of 30"
+                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval\">test</a> works, but the model finished 0 of 120 tries at step 25,908"
               },
               {
                 "name": "Kit for real SO-100 and SO-101 arms",
                 "status": "done",
-                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit\">kit</a> is written. It connects the model to an arm through LeRobot, with speed limits and a slow start. It has not been tried on a real arm yet"
+                "note": "the <a href=\"https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit\">kit</a> is written, not yet tried on a real arm"
               },
               {
                 "name": "Test the finished model",
                 "status": "todo",
-                "note": "in the SO-101 simulator, on the same 288 SimplerEnv WidowX tries as v1, and on our friends' real SO-100 arms. We include the WidowX tries because 40% of the robot data is Bridge, which uses that arm"
+                "note": "in both simulators and on our friends' arms"
               }
             ]
           }
@@ -1147,10 +1151,10 @@
                 ]
               ],
               "pass": "labels done and checked before v2 starts on day 8",
-              "text": "An open 397B model writes a plan and short thoughts for each Bridge episode. v2 learns to say them before it acts."
+              "text": "An open 397B model wrote a plan and short thoughts for our robot data."
             },
             "status": "done",
-            "status_note": "Bridge is done and public. Five sources passed our final check and go into v2: Bridge, ArmnetBench, one SO-100 set, and MolmoAct Household and Tabletop. The reasoning for Hydra, FMB, Fractal, DROID, YAM and the other two SO-100 sets failed and stays out. Their robot data stays. The new SO-100 labels are published: 2,005 episodes with 17,653 reasoning steps after the checks. We also found 258 more episodes with wrong instructions, and they leave the training mix. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
+            "status_note": "five sources passed our final check and go into v2",
             "name": "Reasoning dataset",
             "progress": 1.0
           },
@@ -1185,10 +1189,10 @@
                 ]
               ],
               "pass": "packed, stats computed and loader tested before day 8",
-              "text": "Robot data from Google, Franka, SO-100 and two-armed robots joins Bridge, with human video beside it, so the main run learns from many robots and cameras. We clean it, add grounding questions and reasoning chains, and check samples by hand."
+              "text": "Robot data from eight kinds of robot, human video, and right and wrong attempts, all cleaned."
             },
             "status": "now",
-            "status_note": "about 3,950 hours are in the mix after our filters, including four new datasets: Galaxea R1 Lite (7,012 episodes, 129 hours), EO-Data (91,416 records of boxes and points), HABIT (8,240 episodes, 124 hours) and TRI Raiden (1,800 demos, 22 hours, plus 135 success and failure pairs). The action tokenizer is refitted and passes for all 20 robot types. Two of the six two-armed stores now have a true picture for each wrist; the other four wait for our decision. The shortcut probe, the last data check, passed on the launch mix with no flags. The index that training reads from is built",
+            "status_note": "about 3,950 hours are ready and passed the last data check",
             "name": "v2 robot data"
           }
         ]
@@ -1425,157 +1429,177 @@
       {
         "name": "Six robot sets packed",
         "status": "done",
-        "note": "DROID, Fractal, BC-Z, Taco Play and two SO-100 sets, about 15M frames beside Bridge; all backed up on Hugging Face"
+        "note": "DROID, Fractal, BC-Z, Taco Play and two SO-100 sets"
       },
       {
         "name": "Automatic filters and calibration checks",
         "status": "done",
-        "note": "still, frozen, mislabelled and badly calibrated clips dropped; SO-100 sets checked one by one; all filter lists rebuilt on 27 December with a fairer rule for turning arms, which keeps 1,245 more DROID episodes"
+        "note": "still, frozen, mislabelled and badly calibrated clips are out"
       },
       {
         "name": "New robot sets",
         "status": "done",
-        "note": "all six are packed, filtered and public on Hugging Face: Stanford Hydra (9.5 h), FMB (26 h), MolmoAct Tabletop (7 h) and Household (18 h), ArmnetBench (3.5 h of wins, 11 h of failures) and RoboArena (64 h of failures for the value expert). 6,644 SO-100 episodes carry Ai2's checked task text. SOAR is in too, for the value expert only: 5,519 WidowX successes paired with 5,519 failures, used with approval and never shared",
+        "note": "Hydra, FMB, two MolmoAct sets, ArmnetBench, RoboArena and SOAR",
         "progress": 1.0
       },
       {
         "name": "Wrist-camera views",
         "status": "done",
         "progress": 1.0,
-        "note": "optional second camera for the robots that have one. Done and public for DROID, Hydra, FMB, MolmoAct, ArmnetBench, RoboArena, Taco Play and about 40% of SO-100 frames. Fractal and BC-Z have no wrist camera"
+        "note": "a second camera for the robots that have one"
       },
       {
         "name": "Separate wrist pictures for two-armed robots",
         "status": "now",
         "progress": 0.33,
-        "note": "two stores of two-armed data (Human-1M studio and RoboColosseum YAM) now have a true picture for each wrist, instead of one squeezed side-by-side picture. Four stores still use the squeezed picture (YAM ABC, FineART, AgiBot and MolmoAct YAM, about 21% of draws). Fixing them needs a very large download, so that waits for our decision. The main run can train on the squeezed pictures, as the dress rehearsal did"
+        "note": "2 of 6 stores done; the other 4 (about 21% of draws) keep both wrists in one picture for now"
       },
       {
         "name": "Video check with Ivy",
         "status": "done",
-        "note": "Interlatent's Ivy watched clips and wrote 3,881 new instructions for Bridge tries that had none, checked 5 clips from each of the 403 SO-100 sets (26 sets had wrong text and are dropped), confirmed 88% of 1,000 DROID successes and three quarters of our failures",
+        "note": "26 SO-100 sets with wrong text are out; 88% of 1,000 DROID successes confirmed",
         "progress": 1.0
       },
       {
         "name": "Grounding and spatial questions",
         "status": "done",
-        "note": "5.8M questions on 3.1M images from MolmoAct, Robo2VLM, RoboPoint, GQA, RefSpatial and Localized Narratives, built on cloud CPUs"
+        "note": "5.8M questions on 3.1M pictures"
       },
       {
         "name": "Two-armed robots",
         "status": "done",
-        "note": "1,750 hours: ABC-130k (900 h) and MolmoAct2 (52 h) on YAM arms, FineART (448 h) on ALOHA arms and AgiBot World (350 h). AgiBot World is non-commercial, so our copy stays private"
+        "note": "1,750 hours from YAM, ALOHA and AgiBot arms"
       },
       {
         "name": "Human video",
         "status": "done",
-        "note": "830 hours: Human-1M (550 h) and EgoDex (149 h) with tracked hands, plus EPIC-KITCHENS (63 h) and HoloAssist (68 h). It teaches future frames 0.6 and 1.2 seconds ahead (0.8 and 1.6 on robots). EgoDex and EPIC-KITCHENS are non-commercial, so our copies stay private"
+        "note": "830 hours, 700 of them with tracked hands"
       },
       {
         "name": "Four more datasets packed and prepared",
         "status": "done",
         "progress": 1.0,
-        "note": "Galaxea R1 Lite arm demonstrations (7,012 episodes, 129 h), EO-Data boxes and points (91,416 records), HABIT, two-arm Franka chores (8,240 episodes, 124 h), and TRI Raiden (1,800 teleoperated demos, 22 h, for the policy, plus 135 matched success and failure pairs, 4.7 h, for the value expert). We checked all 49 HABIT task texts against the video and fixed two. We also looked for steps done by the person instead of the robot and found none. All four are fully prepared. HABIT was the last: we kept all 8,240 episodes and added text embeddings and video latents"
+        "note": "Galaxea, EO-Data, HABIT and TRI Raiden"
       },
       {
         "name": "Add the new datasets to the mix",
         "status": "done",
-        "note": "all four are in the mix since 28 December. Galaxea R1 Lite and HABIT get 1.45% of the draws each, and TRI Raiden 0.85% for its demonstrations and 0.5% for its pairs. Every other robot set gives up a twentieth of its share. EO-Data makes up 4% of the picture questions. The mix holds about 3,950 hours after our filters",
+        "note": "all four are in; about 3,950 hours after our filters",
         "progress": 1.0
       },
       {
         "name": "Rebuild the index of the new mix",
         "status": "done",
-        "note": "training reads its samples through an index, and the new sets changed it. We built it for the launch on 28 December: 13.5 GB for training, in 23 minutes, and 0.5 GB for validation",
+        "note": "built on 28 December",
         "progress": 1.0
       },
       {
         "name": "Shortcut probe",
         "status": "done",
-        "note": "passed on the launch mix with no flags. It tests whether the value expert could tell wins from failures without looking at the pictures",
+        "note": "passed: the value expert finds no way to tell wins from fails without the pictures",
         "progress": 1.0
       },
       {
         "name": "Multi-robot reasoning chains",
         "status": "done",
-        "note": "the labels are finished. A separate model read 20 sample chains from each new set, and a set had to be under 20% wrong to go in. After the final check, five sources go into v2: Bridge (17.6% wrong steps), ArmnetBench (16.5%), one SO-100 set (14.6%), MolmoAct Household (12.4%) and Tabletop (9.0%). Hydra (56%), FMB (33%), Fractal, DROID, YAM and the other two SO-100 sets failed, so their reasoning stays out and only their robot data is used. Reasoning is about 5% of what v2 trains on, and another 2.9% carries only the name of the current step. The new SO-100 labels are published: 2,005 episodes with 17,653 reasoning steps after the checks. We also found 258 more episodes with wrong instructions, and they leave the training mix. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them",
+        "note": "5 sources passed our check of under 20% wrong steps; the others stay out",
         "progress": 1.0
       },
       {
         "name": "Shared action tokenizer and statistics",
         "status": "done",
-        "note": "we refitted one FAST tokenizer on every source of the final mix, including the three new robots. It passes for all 20 robot types: the largest error is under 0.15, and under 2% of action chunks need more than 48 codes. The closest to that limit is human video with both hands, at 1.32%",
+        "note": "one FAST tokenizer passes for all 20 robot types",
         "progress": 1.0
       },
       {
         "name": "Full check on 8 H100s",
         "status": "done",
-        "note": "passed on 25 December: 2.33 seconds a step (median), validation about 2% of the time, a clean stop saves all 8 GPUs within a minute, and a resumed run gives the same losses, weights and averaged weights"
+        "note": "2.33 seconds a step with the older video design; stops and resumes cleanly"
       },
       {
         "name": "Dress rehearsal of the 4B model",
         "status": "done",
         "progress": 1.0,
-        "note": "it ran 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare. Two things are not good yet at this early point: the model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. We will watch both in the main run"
+        "note": "box score 74.9 (we require 73.6); it still rarely turns the wrist"
       },
       {
         "name": "Check A: can the model see the angle of an object?",
         "status": "done",
         "progress": 1.0,
-        "note": "yes. The vision side of our v1 model reads the angle with an error of about 1 degree. So the fixes for turning the wrist go to the action side, not to vision"
+        "note": "yes, with an error of about 1 degree"
       },
       {
         "name": "Check B: reasoning weight",
         "status": "done",
         "progress": 1.0,
-        "note": "a lower weight did not help, so we keep 0.8. At 4,000 steps, a weight of 0.3 found more boxes, but its actions were slightly worse (1.5% more error)"
+        "note": "a lower weight did not help, so it stays at 0.8"
       },
       {
         "name": "Check C: turn boost",
         "status": "done",
         "progress": 1.0,
-        "note": "it did not help. Drawing turning moments twice as often barely raised how often the 1.7B model turns its wrist (5.4% to 6.1%), and the angle got worse, so we leave it out. A study found the model locates objects but ignores their angle"
+        "note": "did not help, so it stays out"
       },
       {
         "name": "3-hour test: predicting the grasp angle (wrist-turn fix)",
         "status": "done",
-        "note": "it did not help, so we stopped it at its check at step 2,000 and leave it out. We added a part that predicts the grasp pose, and drew the moments before a grasp 5 times as often. It chose a turn in only 5.4% of cases (we required 8%), and the wrist angle error was 9.8% worse. What is left to try is more data with turns, or Stage 5 practice",
+        "note": "did not help, so it stays out",
         "progress": 1.0
       },
       {
         "name": "Three small tests of the reasoning loss",
         "status": "done",
         "progress": 1.0,
-        "note": "done, with the 1.7B model, 4,000 steps each. Averaging the loss over each plan cut the gradient spikes from 23 to 3, so the 4B launch uses it (--reason-denom 390). Dropping the context text did not help, so it stays off"
+        "note": "averaging over each plan cut gradient spikes from 23 to 3"
       },
       {
         "name": "8 x H100 systems check (step stalls and speed flags)",
         "status": "done",
         "progress": 1.0,
-        "note": "we found and fixed the causes of the 2 to 14 s step stalls. The launch now also compiles the image encoder (about 2% faster a step) and saves checkpoints in the background (about 40 s instead of about 3 min a save). We pushed the code on 28 December"
+        "note": "step stalls fixed; saves take 40 seconds instead of 3 minutes"
+      },
+      {
+        "name": "Future prediction: V-JEPA 2.1 chosen",
+        "status": "done",
+        "note": "pixel noise moves its target by 0.9%, against 40.6% for V-JEPA 2; action error is level"
+      },
+      {
+        "name": "Fine-tune for an arm it has never seen",
+        "status": "done",
+        "note": "10 demos and 15 minutes: match 0.53 to 0.84 on 8 of 8 recorded SO-101 sets"
+      },
+      {
+        "name": "One-GPU test of the final training code",
+        "status": "done",
+        "note": "clean at 1.7B, and about 6% faster a step; 4B not run yet"
+      },
+      {
+        "name": "BC-Z gripper check and SO-100 balance",
+        "status": "done",
+        "note": "BC-Z leaves the mix: its gripper command is wrong in 41% of the episodes checked"
       },
       {
         "name": "Fixes from the dress rehearsal",
         "status": "next",
-        "note": "Still to do: the final 400-step Day-1 launch drill on the full setup, with the launch flags (V-JEPA 2 future prediction with its three upgrades, and --reason-denom 390). It also checks the faster start-up."
+        "note": "the 400-step launch drill of the final 4B setup on 8 GPUs"
       },
       {
         "name": "Fixes from four data audits",
         "status": "done",
         "progress": 1.0,
-        "note": "wrong-arm wrist views, mislabelled grippers, duplicate clips, wrong-object boxes, instruction shortcuts the value expert could cheat on, and failures that must never train the policy: all fixed and tested (128 tests) on 26 December"
+        "note": "wrong wrist views, grippers, boxes and duplicates fixed"
       },
       {
         "name": "Loss weight check",
         "status": "done",
         "progress": 1.0,
-        "note": "the model keeps its box skill best when it trains on image-text every 4th step with loss weight 0.3. The box score was 63.7 at step 4,000, against 39.8 for the other schedule we compared, at no cost to the robot losses. The main run uses the same schedule with weight 0.4. In the 4B dress rehearsal the box score was 77.3 at step 1,000, above the 73.6 we require"
+        "note": "picture questions every 4th step keep its box skill"
       },
       {
         "name": "Speed options",
         "status": "done",
         "progress": 1.0,
-        "note": "settings that do not change the results make training about 1.3 times faster. We dropped FP8, a lower-precision number format. We also tested 4 noise draws per action sample on two seeds: the action loss was 6.3% and 8.0% lower, each step was about 2% slower, and box and value losses moved no more than noise. The main run uses 4 draws"
+        "note": "about 1.3 times faster with the same results; 4 noise draws a sample"
       }
     ]
   }

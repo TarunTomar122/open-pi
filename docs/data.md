@@ -971,6 +971,8 @@ These are the sources the run trains on, the same list as on the [dataset page](
 
 **Still left out:** Something-Something v2 (its licence forbids public weights and combining it with other data), Galaxea and the non-commercial parts of RH20T (never added), and ShareRobot (no licence stated).
 
+**Changed on 31 December 2026.** BC-Z leaves the mix at launch: in 41% of its episodes where the jaws move, the stored gripper command stays "open" while the jaws close or hold something. Its share goes to the other demonstration sets. SO-100 and SO-101 draws are spread more evenly over owners, half of them are mirrored, and a fifth of those with a wrist view lose the main picture. v2's future targets are V-JEPA 2.1 features, made during training, so it needs no Wan latents ([decisions.md](decisions.md), section 19). The current mix, with the four newest sets, is on the [dataset page](https://taruntomar122.github.io/open-pi/dataset.html).
+
 ### 12b. Files v2 builds
 
 | # | Item | Built by | Licence it inherits | Size | What it is for | Track |

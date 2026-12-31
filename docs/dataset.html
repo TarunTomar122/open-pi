@@ -13,6 +13,7 @@
 <meta name="twitter:title" content="open-π1 main run dataset">
 <meta name="twitter:description" content="About 3,950 hours of robot recordings and human video for the open-π1 main run. Is that enough, and can you help us with data?">
 <meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/dataset/card.jpg?v=2">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f5f4ef'/%3E%3Ctext x='16' y='24' font-family='Georgia,serif' font-size='25' font-style='italic' text-anchor='middle' fill='%239a4a1f'%3E%CF%80%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="assets/css/site.css">
@@ -23,6 +24,7 @@
 .wx { --c: #257de0; } .fr { --c: #f47230; } .gr { --c: #00b894; } .so { --c: #f2a600; } .bi { --c: #8a5cc9; } .hu { --c: #d4467c; } .va { --c: #77715f; }
 .runpage main .wrap { max-width: 940px; }
 header { padding-top: 44px; }
+.runpage header .lede { font-family: "Source Sans 3", sans-serif; font-weight: 400; font-size: 19px; line-height: 1.55; color: #1a1a1a; max-width: 720px; margin-top: 16px; }
 .qs { margin: 18px 0 0; padding: 0 0 0 26px; max-width: 720px; font-family: var(--display); font-size: 25px; line-height: 1.32; }
 .qs li { padding: 5px 0 5px 4px; } .qs li::marker { color: #9a4a1f; }
 .qs span { display: block; font-family: "Source Sans 3", sans-serif; font-size: 16.5px; color: #5f5a52; margin-top: 2px; }
@@ -30,6 +32,10 @@ header { padding-top: 44px; }
 main section { padding-top: 60px; }
 main section > p { max-width: 680px; margin-top: 10px; }
 .small { font-size: 15px; line-height: 1.45; color: #5f5a52; }
+ul.notes { list-style: none; margin: 18px 0 0; padding: 0; max-width: 720px; font-size: 15px; line-height: 1.5; color: #4d4942; }
+ul.notes li { padding: 9px 0 9px 14px; border-left: 2px solid #dcd9cf; }
+ul.notes li + li { margin-top: 6px; }
+ul.notes b { color: #000; font-weight: 600; }
 table { width: 100%; border-collapse: collapse; margin-top: 26px; font-size: 16.5px; line-height: 1.4; }
 th { text-align: left; font-weight: 600; font-size: 14px; color: #5f5a52; padding: 6px 16px 6px 0; border-bottom: 1px solid #cfcabd; vertical-align: bottom; }
 td { padding: 10px 16px 10px 0; border-bottom: 1px solid #e4e1d7; vertical-align: top; }
@@ -96,7 +102,7 @@ th:last-child, td:last-child { padding-right: 0; }
 <div class="wrap">
   <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="run.html">live run</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="index.html">about</a><a href="run.html">live run</a><a href="jepa.html">V&#8209;JEPA test</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
   <header>
     <h1 class="title">open-π1 main run dataset</h1>
@@ -121,7 +127,7 @@ th:last-child, td:last-child { padding-right: 0; }
         <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-taco-play">TACO Play</a></td><td>Blocks and a drawer on one desk</td><td class="l">CC BY 4.0</td><td class="n r">3,242</td><td class="n h">4.0 h</td><td class="n t">0%</td></tr>
         <tr class="g gr"><td colspan="4">Google robot</td><td class="n" colspan="2">503.3 hours, 12.79%</td></tr>
         <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-fractal">RT-1</a></td><td>Cans, snacks, fruit and drawers in office kitchens</td><td class="l">CC BY 4.0</td><td class="n r">87,204</td><td class="n h">350.6 h</td><td class="n t">10.28%</td></tr>
-        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z">BC-Z</a></td><td>104 tabletop tasks, each repeated many times</td><td class="l">CC BY 4.0</td><td class="n r">39,350</td><td class="n h">152.7 h</td><td class="n t">2.51%</td></tr>
+        <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bc-z">BC-Z</a></td><td>104 tabletop tasks, each repeated many times. Leaves the mix at launch, see below</td><td class="l">CC BY 4.0</td><td class="n r">39,350</td><td class="n h">152.7 h</td><td class="n t">2.51%</td></tr>
         <tr class="g wx"><td colspan="4">WidowX</td><td class="n" colspan="2">75.0 hours, 6.14%</td></tr>
         <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-frames">Bridge V2</a></td><td>Moving, folding and opening things in toy kitchens and on tables</td><td class="l">CC BY 4.0</td><td class="n r">36,145</td><td class="n h">68.1 h</td><td class="n t">5.55%</td></tr>
         <tr><td><a href="https://huggingface.co/datasets/tarat122/open-pi-v2-bridge-ivy">Bridge V2, new text</a></td><td>More Bridge recordings. They had no instruction, so an AI model, GPT 6.1 Sol, wrote one for each</td><td class="l">CC BY 4.0</td><td class="n r">3,726</td><td class="n h">6.9 h</td><td class="n t">0.59%</td></tr>
@@ -155,9 +161,18 @@ th:last-child, td:last-child { padding-right: 0; }
         <tr class="sum"><td colspan="3">Total</td><td class="n r">747,813</td><td class="n h">4,228.1 h</td><td class="n t">100%</td></tr>
       </tbody>
     </table>
-    <p class="small">The demonstrations come from eight kinds of robot. Share of training is how often the model sees a set, which we choose by hand. No robot is the main one. From all human video the model learns to predict the next pictures. About 700 of its 830 hours, from Human-1M and EgoDex, also come with tracked hands, and there it learns how the wrists move. The judge data teaches it how well an attempt is going, not what to copy. Hours in this table are before we drop frozen, still or wrongly labelled recordings and set some aside for checks. About 3,950 hours are left to train on. TACO Play and “DROID, wrong” are packed, but the final mix does not use them. For Bridge we count only the recordings with an instruction that we train and check on.</p>
-    <p class="small">Many Google robot instructions repeat word for word, so an AI model, Qwen 3.5 397B, wrote 6,813 other wordings for the 682 instructions. The model sees one of them 30% of the time. They are <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-google-paraphrases">public</a>.</p>
-    <p class="small">Six sets stay private, and we never pass them on: SOAR, EgoDex, EPIC-KITCHENS, AgiBot World, Galaxea and TRI Raiden. SOAR states no licence for its data, and we use it with approval. The other five allow non-commercial use only. Their links go to the original makers or the copy we read. Human-1M and HABIT are open, but our copies stay private for now because people can be seen in them, so their links go to the original releases. Every other link in the table goes to our public copy. We left out Something-Something v2: its research licence forbids public weights and mixing it with other data. Licence of the trained weights: to be decided. The model is trained partly on non-commercial data, listed per dataset in the table.</p>
+    <ul class="notes">
+      <li><b>Share of training</b> is how often the model sees a set, which we choose by hand. The demonstrations come from eight kinds of robot, and no robot is the main one.</li>
+      <li><b>Hours</b> in this table are before we drop frozen, still or wrongly labelled recordings and set some aside for checks. About 3,950 hours are left to train on. For Bridge we count only the recordings with an instruction that we train and check on.</li>
+      <li><b>Human video</b> teaches the model to predict what comes next. About 700 of its 830 hours, from Human-1M and EgoDex, also come with tracked hands, and there it learns how the wrists move.</li>
+      <li><b>Judge data</b> teaches it how well an attempt is going, not what to copy.</li>
+      <li><b>Packed but unused:</b> TACO Play and “DROID, wrong” are packed, but the final mix does not use them.</li>
+      <li><b>BC-Z leaves the mix at launch.</b> In 41% of its episodes where the jaws move, the stored gripper command stays "open" while the jaws close or hold something (3,028 of the 7,401 such episodes in the quarter we checked). A model that copies it would learn the wrong command. Its 2.51% goes to the other robot demonstrations, in proportion. The tables on this page show the mix before this change, which takes out up to about 150 hours.</li>
+      <li><b>Google robot wordings.</b> Many Google robot instructions repeat word for word, so an AI model, Qwen 3.5 397B, wrote 6,813 other wordings for the 682 instructions. The model sees one of them 30% of the time. They are <a href="https://huggingface.co/datasets/tarat122/open-pi-v2-google-paraphrases">public</a>.</li>
+      <li><b>Six sets stay private,</b> and we never pass them on: SOAR, EgoDex, EPIC-KITCHENS, AgiBot World, Galaxea and TRI Raiden. SOAR states no licence for its data, and we use it with approval. The other five allow non-commercial use only. Their links go to the original makers or the copy we read. Human-1M and HABIT are open, but our copies stay private for now because people can be seen in them, so their links go to the original releases. Every other link in the table goes to our public copy.</li>
+      <li><b>Left out:</b> Something-Something v2. Its research licence forbids public weights and mixing it with other data.</li>
+      <li><b>Licence of the trained weights:</b> to be decided. The model is trained partly on non-commercial data, listed per dataset in the table.</li>
+    </ul>
   </section>
 
   <section id="mix">
@@ -175,8 +190,12 @@ th:last-child, td:last-child { padding-right: 0; }
         <tr><td>Judge data, right and wrong attempts</td><td class="n">107 h</td><td class="n">10%</td><td class="n">4%</td></tr>
       </tbody>
     </table>
-    <p class="small">Inside the robot demonstrations, every set grows by the same factor in the cool-down. Shares are rounded. The run is 750,000 steps at a batch of 256.</p>
-    <p class="small">On every 4th step the model also trains on questions about pictures. Of these, 55.5% ask about boxes in Bridge pictures, 4% are boxes and points from <a href="https://huggingface.co/datasets/IPEC-COMMUNITY/EO-Data1.5M">EO-Data</a>, and 5% are general questions about photos.</p>
+    <ul class="notes">
+      <li><b>Inside the robot demonstrations,</b> every set grows by the same factor in the cool-down. Shares are rounded. The run is 750,000 steps at a batch of 256.</li>
+      <li><b>Picture questions.</b> On every 4th step the model also trains on questions about pictures. Of these, 55.5% ask about boxes in Bridge pictures, 4% are boxes and points from <a href="https://huggingface.co/datasets/IPEC-COMMUNITY/EO-Data1.5M">EO-Data</a>, and 5% are general questions about photos.</li>
+      <li><b>SO-100 and SO-101.</b> This data comes from 240 owners, and some recorded far more than others. For the main run we spread the draws more evenly: by our count, they now weigh like about 142 equal owners instead of about 75. Half of the samples are mirrored left to right, unless the text names a side or a chess square. In a fifth of the samples with a wrist view, we hide the main picture, so the model also learns to use the wrist camera. No full run has used these three changes yet.</li>
+      <li><b>Your own arm needs about ten demos.</b> Our 1.7B model did not work on arms from owners it had never seen. So we fine-tuned it on eight such SO-101 sets, one model for each, with 8 demos to train on and 2 to test. After about 15 minutes on one GPU, all eight got better. The average match with the held-out demos rose from 0.53 to 0.84, where 1 is perfect. These are recordings. We have not tried it on a real arm yet.</li>
+    </ul>
   </section>
 
   <section id="reasoning">
@@ -207,7 +226,7 @@ th:last-child, td:last-child { padding-right: 0; }
 
   <section id="future">
     <h2>Future frames</h2>
-    <p>While it learns to move, the model also learns to predict what the camera will see a moment later: 0.8 and 1.6 seconds ahead on robots, and 0.6 and 1.2 seconds ahead in human video, because hands move faster. The pictures below are real later frames from our recordings, taken 1 and 2 seconds later to show the idea. They are not predictions.</p>
+    <p>While it learns to move, the model also learns to predict what comes a moment later: 0.8 and 1.6 seconds ahead on robots, and 0.6 and 1.2 seconds ahead in human video, because hands move faster. It does not draw pictures. It predicts features, the numbers that V-JEPA 2.1, a frozen vision model from Meta, gives for those later frames. <a href="index.html#main-future">How this works.</a> The pictures below are real later frames from our recordings, taken 1 and 2 seconds later to show the idea. They are not predictions.</p>
     <div class="futs">
       <figure class="fut wx"><figcaption>WidowX: put the corn in the pot</figcaption><div><img src="assets/dataset/future-widowx-0.jpg" alt="WidowX arm near the corn" loading="lazy"><img src="assets/dataset/future-widowx-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-widowx-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>
       <figure class="fut fr"><figcaption>Franka: put three cloves of garlic in the bowl</figcaption><div><img src="assets/dataset/future-franka-0.jpg" alt="Franka arm over a kitchen counter" loading="lazy"><img src="assets/dataset/future-franka-1.jpg" alt="One second later" loading="lazy"><img src="assets/dataset/future-franka-2.jpg" alt="Two seconds later" loading="lazy"></div><ol><li>now</li><li>1 second later</li><li>2 seconds later</li></ol></figure>

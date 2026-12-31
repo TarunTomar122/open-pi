@@ -13,6 +13,7 @@
 <meta name="twitter:title" content="open-π1">
 <meta name="twitter:description" content="Building an open version of π1 all by myself, with crowdfunded compute. We are rebuilding each idea from the π1 robot report in a smaller model, testing it in a simulator and explaining it in plain words.">
 <meta name="twitter:image" content="https://taruntomar122.github.io/open-pi/assets/hero.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f5f4ef'/%3E%3Ctext x='16' y='24' font-family='Georgia,serif' font-size='25' font-style='italic' text-anchor='middle' fill='%239a4a1f'%3E%CF%80%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,400;1,500&family=Crimson+Pro:ital,wght@0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;1,400&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
@@ -142,9 +143,9 @@
   .uni { background: #cfdbe6; }
   .barras { background: #bcd7b4; }
   .nidus { background: #f3c98b; }
-  .promised { background: #ddd0ea; }
+  .committed { background: #ddd0ea; }
   .cthanks { font-size: 19px; color: #444; margin: 4px 0 26px; max-width: 760px; }
-  .momentum { background: #a9d4cf; }
+  .confirmed { background: #a9d4cf; }
   .sbar .miss, .skey i.miss { background: repeating-linear-gradient(45deg, #fff 0 6px, #f6dcd2 6px 12px); box-shadow: inset 0 0 0 1.5px #c9774f; }
   .sbar .miss b { color: #a2431a; }
   .skey { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; font-size: 15px; color: var(--ink-soft); }
@@ -177,6 +178,18 @@
   .overall { color: var(--ink-soft); margin-top: 14px; }
   .nowfig { margin-top: 18px; }
   .figscroll { overflow-x: auto; }
+  /* arch: drawn by build.py */
+  .arch text{font:16px "Source Sans 3","Helvetica Neue",Arial,sans-serif;fill:#2b2925}.arch text.s{font-size:15px;fill:#57534a}.arch text.b,.arch text.green,.arch text.blue,.arch text.orange,.arch text.red{font-weight:600}.arch text.lane{font:400 25px Newsreader,Georgia,serif}.arch text.on{fill:#fff;font-size:15px;font-weight:600}.arch .sub{font-size:11px;font-style:normal}.arch text.turn{writing-mode:vertical-rl}.arch .f.ink,.arch .g.ink{fill:#2b2925}.arch .g.ink{stroke:#2b2925}.arch .w.ink{stroke:#2b2925}.arch text.ink{fill:#2b2925}.arch .f.green,.arch .g.green{fill:#3c7350}.arch .g.green{stroke:#3c7350}.arch .w.green{stroke:#3c7350}.arch text.green{fill:#3c7350}.arch .f.blue,.arch .g.blue{fill:#1f5a8c}.arch .g.blue{stroke:#1f5a8c}.arch .w.blue{stroke:#1f5a8c}.arch text.blue{fill:#1f5a8c}.arch .f.orange,.arch .g.orange{fill:#b9570a}.arch .g.orange{stroke:#b9570a}.arch .w.orange{stroke:#b9570a}.arch text.orange{fill:#b9570a}.arch .f.plum,.arch .g.plum{fill:#7d3f74}.arch .g.plum{stroke:#7d3f74}.arch .w.plum{stroke:#7d3f74}.arch text.plum{fill:#7d3f74}.arch .f.grey,.arch .g.grey{fill:#8b867a}.arch .g.grey{stroke:#8b867a}.arch .w.grey{stroke:#8b867a}.arch text.grey{fill:#8b867a}.arch .f.red,.arch .g.red{fill:#a2431a}.arch .g.red{stroke:#a2431a}.arch .w.red{stroke:#a2431a}.arch text.red{fill:#a2431a}.arch .box{fill:#fff;stroke:#bdb8aa;stroke-width:1.3}.arch .box.big{fill:#fbfaf6}.arch .box.bl{stroke:#1f5a8c}.arch .box.or{stroke:#b9570a}.arch .box.pl{stroke:#7d3f74}.arch .box.loss{stroke-width:2.6}.arch .w{fill:none;stroke-linejoin:round}.arch .dots{stroke-dasharray:2 5}.arch .wall{stroke-dasharray:7 5}.arch .g{stroke-width:1;stroke-linejoin:round}
+  /* end arch */
+  main .wide.arch { max-width: 1290px; margin-top: 26px; }
+  .arch .scroll { overflow-x: auto; } .arch svg { display: block; width: 100%; min-width: 1040px; height: auto; }
+  .arch .archbar { display: flex; align-items: center; gap: 12px 22px; flex-wrap: wrap; margin: 0 0 24px; }
+  .arch .switch { display: inline-flex; flex: none; margin: 0; border: 1px solid #2b2925; border-radius: 8px; overflow: hidden; }
+  .arch .switch button { font: 600 17px "Source Sans 3", sans-serif; border: 0; background: none; color: #2b2925; padding: 8px 18px; cursor: pointer; }
+  .arch .switch button[aria-pressed=true] { background: #2b2925; color: #f5f4ef; }
+  .arch .switch button:focus-visible { outline: 3px solid #1f5a8c; outline-offset: -3px; }
+  .arch[data-mode=train] .robot, .arch[data-mode=robot] .train { display: none; }
+  .arch .cap { font-family: "Source Sans 3", sans-serif; font-size: 15px; line-height: 1.45; color: #6b6b6b; margin: 16px 0 0; max-width: 90ch; }
   p.more { margin-top: 18px; }
   @media (max-width: 760px) {
     ol.line { grid-template-columns: 1fr; gap: 14px; }
@@ -210,12 +223,7 @@
   .drows > div { display: grid; grid-template-columns: 90px 1fr 46px; gap: 12px; align-items: center; font-size: 15px; }
   .drows b { font-family: var(--monof); font-size: 13px; font-weight: 400; text-align: right; }
   .dnote { font-size: 14px; color: #6b6b6b; margin: 12px 0 0; }
-  #main-data p + p { margin-top: 14px; }
-  ul.hours { list-style: none; padding: 0; margin: 14px 0 18px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; }
-  ul.hours li { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; border-bottom: 1px solid var(--line-strong); padding: 6px 0; }
-  ul.hours b { font-family: var(--display); font-weight: 500; font-size: 18px; white-space: nowrap; }
-  ul.hours span { font-size: 14.5px; color: var(--muted); text-align: right; }
-  @media (max-width: 600px) { ul.hours { grid-template-columns: 1fr; } }
+  #main-data p + p, #main-future p + p, #pilot-practice p + p { margin-top: 14px; }
   table.mix { width: 100%; border-collapse: collapse; margin: 14px 0 18px; font-size: 16px; line-height: 1.4; }
   table.mix th { text-align: left; font-weight: 600; font-size: 14px; color: var(--muted); }
   table.mix th, table.mix td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line-strong); vertical-align: top; }
@@ -245,6 +253,7 @@
   .pt p { font-size: 15px; line-height: 1.45; color: #3a3a3a; margin: 6px 0 0; }
   @media (max-width: 760px) { .parts { grid-template-columns: 1fr; } }
   .proof { margin-top: 22px; }
+  details.folded { margin-top: 16px; } details.folded summary { cursor: pointer; font-size: 15px; color: #9a4a1f; }
   main .wide { max-width: 1040px; }
   #hf ul.hflist, ul.hflist { margin: 6px 0 10px 18px; padding: 0; } ul.hflist li { margin: 3px 0; }
   .tsub { display: block; font-size: .5em; line-height: 1.3; color: #3a3a3a; margin-top: 8px; }
@@ -276,6 +285,66 @@
     .dc .ct { padding: 10px 12px; } .dc .ct p { font-size: 13.5px; }
     .tsub { font-size: .58em; }
   }
+
+  /* landing: the first screen. What we do, best results, what we need, where we are, go deeper. */
+  main header { padding: 56px 0 0; }
+  .what { font-size: 20px; line-height: 1.55; color: #000; margin: 26px 0 0; }
+  .what + .what { margin-top: 12px; }
+  .what b { font-weight: 600; }
+  section#intro.part { padding-top: 44px; }
+  #intro h3.sub3 { margin-top: 44px; }
+  #intro > h3.sub3:first-child { margin-top: 0; }
+  #facts { margin-top: 44px; padding-top: 22px; border-top: 1px solid #dcd9cf; }
+  #facts dl.meta { margin: 0 0 12px; }
+  #facts .fine { margin: 0; }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+  a.stat, a.hc { display: flex; flex-direction: column; background: #fff; border-radius: 12px; text-decoration: none; color: inherit; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); transition: box-shadow .15s, transform .15s; }
+  a.stat:hover, a.hc:hover { box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 14px 34px rgba(0,0,0,.1); transform: translateY(-2px); }
+  a.stat:focus-visible, a.hc:focus-visible { outline: 3px solid #1f5a8c; outline-offset: 2px; }
+  a.stat { padding: 16px 18px 14px; }
+  .stat .sk, .hc .hk { font-family: var(--monof); font-size: 11.5px; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; }
+  .stat .sv { font-family: var(--display); font-size: 42px; line-height: 1.1; color: #9a4a1f; margin-top: 10px; white-space: nowrap; }
+  .stat .sv small { font-family: "Source Sans 3", sans-serif; font-size: 17px; color: #6b6b6b; }
+  .stat .sl { font-size: 15.5px; line-height: 1.4; color: #000; margin-top: 8px; }
+  .stat .sc { flex: 1; font-size: 14px; line-height: 1.45; color: #555; margin-top: 8px; }
+  .stat .s2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; border-top: 1px solid #ece9df; margin-top: 14px; padding-top: 10px; font-size: 13.5px; line-height: 1.4; color: #555; }
+  .stat .s2 b { font-family: var(--display); font-weight: 400; font-size: 21px; line-height: 1.3; color: #000; white-space: nowrap; }
+  .stat .go, .hc .go { font-family: var(--monof); font-size: 12px; color: #9a4a1f; margin-top: 12px; }
+  #intro .stats + .fine { margin: 12px 0 0; }
+  .askline { font-family: var(--display); font-size: 28px; line-height: 1.25; color: #000; margin: 6px 0 16px; }
+  .askline b { font-weight: 400; color: #9a4a1f; }
+  .asknote { font-size: 16px; line-height: 1.5; color: #3a3a3a; margin: 14px 0 0; }
+  .need2 ul.dots { font-size: 16px; }
+  .need2 p.help { margin-top: 12px; }
+  #intro .donebox { margin-top: 12px; }
+  .drows span a { text-decoration-color: #c9c5b8; }
+  .prows.steps4 { border-top: 1px solid #ece9df; margin-top: 18px; padding-top: 16px; gap: 10px; }
+  .prows.steps4 .prow { grid-template-columns: 74px 1fr; }
+  .prow.next .chip { color: #3a3a3a; }
+  .hub { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+  a.hc { padding: 14px 18px 14px; }
+  .hc b { font-family: var(--display); font-weight: 500; font-size: 22px; line-height: 1.2; margin-top: 4px; }
+  .hc p { flex: 1; font-size: 15px; line-height: 1.45; color: #3a3a3a; margin: 6px 0 0; }
+  .hubmore { font-size: 16px; color: #3a3a3a; margin: 14px 0 0; }
+  #sponsors { margin-top: 36px; } #sponsors h3.sub3 { margin-top: 0; }
+  #sponsors .cthanks { margin-bottom: 14px; }
+  /* small gaps the mono labels and subtitles were missing */
+  main h2 .h2s { line-height: 1.5; margin-top: 8px; } h2:has(.h2s) + p { margin-top: 14px; }
+  h3.sub3 + p, h3.sub3 + ul.dots { margin-top: 6px; }
+  .arch .mode { flex: 1 1 320px; font: 15.5px/1.45 "Source Sans 3", sans-serif; color: #3a3a3a; margin: 0; max-width: 64ch; }
+  .arch .swipe { display: none; font-family: var(--monof); font-size: 12px; color: #6f6846; margin: 0 0 10px; }
+  @media (max-width: 1100px) { .arch .swipe { display: block; } }
+  @media (max-width: 760px) {
+    main header { padding-top: 28px; }
+    .what { font-size: 18.5px; margin-top: 20px; }
+    .stats, .hub { grid-template-columns: 1fr; gap: 10px; }
+    .stat .sc { flex: none; }
+    .askline { font-size: 24px; }
+    /* the days bar stays one bar on a phone */
+    .sbar.days { flex-direction: row; }
+    .sbar.days .seg { flex: 1 1 0 !important; padding: 8px 10px; }
+    .arch .switch button { padding: 8px 14px; }
+  }
 </style>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=9">
@@ -294,12 +363,15 @@
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul>
-    <li><a href="#intro">Intro</a></li>
-    <li class="s"><a href="#done">How far we are</a></li>
+    <li><a href="#intro">At a glance</a></li>
+    <li class="s"><a href="#results">Best results</a></li>
+    <li class="s"><a href="#main-compute">What we need</a></li>
+    <li class="s"><a href="#done">Where we are</a></li>
+    <li class="s"><a href="#deeper">Go deeper</a></li>
     <li class="s"><a href="#sponsors">Our sponsors</a></li>
     <li><a href="#main">Main run</a></li>
     <li class="s"><a href="#main-model">The model</a></li>
-    <li class="s"><a href="#main-compute">Compute</a></li>
+    <li class="s"><a href="#main-future">V&#8209;JEPA 2.1</a></li>
     <li class="s"><a href="#main-data">The data</a></li>
     <li class="s"><a href="#main-small">SO&#8209;100 run</a></li>
     <li class="s"><a href="#main-goal">End goal</a></li>
@@ -320,100 +392,154 @@
 <div class="wrap">
   <nav class="top">
     <a class="name" href="#">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="run.html">live run</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="run.html">live run</a><a href="jepa.html">V&#8209;JEPA test</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
   <header>
     <h1 class="title">Building an open version of π1 all by myself <span class="tsub">(with crowdfunded compute <span class="emo">🙏</span>)</span></h1>
-    <dl class="meta">
-      <dt>Started</dt><dd>19 December 2026</dd>
-      <dt>Status</dt><dd>the pilot scores 37.2% in the simulator with no practice there, and <a href="#pilot-practice">76.4% after four rounds of practice on the test tasks</a>; the main run is being prepared: its dress rehearsal is finished, the new data mix passed its last data check, and three small tests of the reasoning loss are running; meanwhile, <a href="#main-small">a 1.7B version of v2 trains for real SO&#8209;100 arms</a></dd>
-      <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
-      <dt>Data</dt><dd><a href="dataset.html">what is in the v2 dataset</a> · <a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
-      <dt>Compute</dt><dd><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a> · <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> · <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></dd>
-      <dt>Data checks</dt><dd><a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a> (Ivy)</dd>
-      <dt>Contact</dt><dd><a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a></dd>
-    </dl>
+    <p class="what">π1 is the robot model Physical Intelligence released in December 2026, with a report but no code, weights or data. We are rebuilding it in the open.</p>
+    <p class="what">A text-only <b>Qwen3&#8209;4B</b> learns to see through <b>SigLIP&nbsp;2</b>. A <b>flow-matching action expert</b> moves the arm, and looks ahead by predicting <b>V&#8209;JEPA&nbsp;2.1</b> features in one pass. No ready-made vision-language model, and no video to generate.</p>
   </header>
 
-  <!-- ============ INTRO ============ -->
+  <!-- ============ AT A GLANCE ============ -->
   <section id="intro" class="part">
-    <p class="kicker">Intro</p>
-    <p class="intro">π1 is the robot model Physical Intelligence released in December 2026. It can look at a table, work out the steps of a task and move a robot arm to do them. They published a report about it, but no code, no weights and no data, so we are rebuilding it in the open, one idea at a time, with our code under the Apache-2.0 licence.</p>
-    <p class="intro">We are not starting from a vision-language model that someone else already trained. We start from Qwen3, a language model that has only ever read text, teach it to see, and then teach it to move the arm. We do it in two runs: a small <a href="#pilot">pilot run</a> on one robot to test the recipe cheaply, then the <a href="#main">main run</a>, full-size and on many robots. Our code, training logs and checkpoints go public as we go, so anyone can take the final model and fine-tune it on one big GPU for their own arm, like an SO-101, a Franka or a WidowX.</p>
-    <p class="intro">We also publish our copy of every main run robot and human video set whose licence allows it, such as DROID, RT-1, ABC-130k and FineART. Four sets stay private: SOAR, EgoDex, EPIC-KITCHENS and AgiBot World. Our copy of Human-1M also stays private for now, because people can be seen in it. Licence of the main run’s weights: to be decided, because the model is trained partly on non-commercial data. <a href="dataset.html">The dataset page</a> lists the licence of each dataset.</p>
-    <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
+    <h3 class="sub3" id="results">Our best results so far</h3>
+    <div class="stats">
+      <a class="stat" href="jepa.html">
+        <span class="sk">Future prediction, 1-to-1</span>
+        <span class="sv">42.4% <small>vs 37.2%</small></span>
+        <span class="sl">Simulator tries finished with V&#8209;JEPA&nbsp;2 future rows, against the same 1.7B model without them.</span>
+        <span class="sc">A clear lead early: +10.4 points at step 10,000. The final +5.2 is within the noise of 288 tries. EMA weights, one run each.</span>
+        <span class="s2"><b>40.6% → 0.9%</b><span>pixel noise in the target, as a share of real motion, from V&#8209;JEPA&nbsp;2 to 2.1</span></span>
+        <span class="go">The 1-to-1 test →</span>
+      </a>
+      <a class="stat" href="run.html#tests">
+        <span class="sk">A new arm, 8 demos</span>
+        <span class="sv"><small>0.53 →</small> 0.84</span>
+        <span class="sl">Match with held-out demos (1 is perfect) after a 15-minute fine-tune on 8 demos from an SO&#8209;101 arm it had never seen.</span>
+        <span class="sc">All 8 arms we tried got better. This is on recordings: no real arm has run it yet.</span>
+        <span class="s2"><b id="glance-wx">26.0%</b><span id="glance-wx-note">live two-robot run in the WidowX simulator, step 54,179, EMA weights</span></span>
+        <span class="go">The live run →</span>
+      </a>
+      <a class="stat" href="#pilot-practice">
+        <span class="sk">Pilot, after practice</span>
+        <span class="sv"><small>40.3% →</small> 76.4%</span>
+        <span class="sl">Simulator tries finished after four rounds of practice on the four test tasks.</span>
+        <span class="sc">The robot practised the test tasks themselves, from new start positions, so this is not a zero-shot score.</span>
+        <span class="s2"><b>37.2%</b><span>the pilot's zero-shot score, which stays as it is</span></span>
+        <span class="go">How the practice went →</span>
+      </a>
+    </div>
+    <p class="fine">Simulator scores are the share of 288 WidowX tries finished in SimplerEnv. The 4B main model is not trained yet.</p>
 
+    <div id="main-compute" class="need2">
+      <h3 class="sub3">What we need</h3>
+      <p class="askline">The main run still needs <b>6 to 8 days</b> on 8 H100s.</p>
+      <div class="sbar days" aria-label="Where the main run's compute comes from">
+        <div class="seg confirmed" style="flex:7"><b>7 days</b><small>confirmed</small></div>
+        <div class="seg committed" style="flex:4.5"><b>4 to 5 days</b><small>committed</small></div>
+        <div class="seg miss" style="flex:7"><b>6 to 8 days</b><small>still needed</small></div>
+      </div>
+      <p class="asknote">The whole run is about 18 to 19 days on 8 H100s, or about 3,500 to 3,700 H100-hours. This is our estimate: the 4B model is not timed yet with the final code, and the launch drill will measure it.</p>
+      <ul class="dots">
+        <li><b>Even 1 day on 8 H100s helps directly.</b> The run can stop and carry on from its last checkpoint on another machine with 8 GPUs.</li>
+        <li><b>4 H100s help too,</b> with our tests and smaller runs.</li>
+      </ul>
+      <p class="help">The pilot is covered <span class="emo">🙌</span>. To lend compute, message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>.</p>
+    </div>
+
+    <h3 class="sub3" id="where">Where we are</h3>
     <div id="done" class="donebox">
-      <div class="dhead"><span class="dl">How far we are</span><span class="dpct" id="pct-all">…</span></div>
+      <div class="dhead"><span class="dl">The whole project</span><span class="dpct" id="pct-all">…</span></div>
       <div class="dbar"><i id="bar-all"></i></div>
       <div class="drows">
-        <div><span>Main run</span><div class="dbar sm"><i id="bar-main"></i></div><b id="pct-main">…</b></div>
-        <div><span>Pilot run</span><div class="dbar sm"><i id="bar-pilot"></i></div><b id="pct-pilot">…</b></div>
+        <div><span><a href="#pilot">Pilot run</a></span><div class="dbar sm"><i id="bar-pilot"></i></div><b id="pct-pilot">…</b></div>
+        <div><span><a href="#main">Main run</a></span><div class="dbar sm"><i id="bar-main"></i></div><b id="pct-main">…</b></div>
       </div>
-      <p class="dnote">The pilot counts for 20% of the work and the main run for 80%, as the pilot is about a quarter the size of the main run. Each stage counts by its share of training steps done.</p>
+      <div class="prows steps4">
+        <div class="prow done"><span class="chip">done</span><div><b>The 2.5B pilot on one robot</b><p>37.2% zero-shot in the simulator, 76.4% after practice on the test tasks.</p></div></div>
+        <div class="prow now"><span class="chip">now</span><div><b>Last checks before the 4B main run</b><p>The design is final. A 400-step launch drill comes next.</p></div></div>
+        <div class="prow now"><span class="chip">now</span><div><b>A 1.7B run for real SO&#8209;100 arms</b><p>Training, with tests at each saved checkpoint. <a href="run.html">Live run</a></p></div></div>
+        <div class="prow next"><span class="chip">next</span><div><b>The main run</b><p>750,000 steps on eight kinds of robot and human video.</p></div></div>
+      </div>
+      <p class="dnote">In the total, the pilot counts for 20% and the main run for 80%.</p>
+    </div>
+
+    <h3 class="sub3" id="deeper">Go deeper</h3>
+    <div class="hub">
+      <a class="hc" href="jepa.html"><span class="hk">Technical note</span><b>Architecture and the V&#8209;JEPA&nbsp;2 test</b><p>How 64 rows predict the future in one pass, and the 1-to-1 test against our old model.</p><span class="go">Read the note →</span></a>
+      <a class="hc" href="run.html"><span class="hk">Live</span><b>The live run, for real SO&#8209;100 arms</b><p>Loss curves and checkpoint tests of the 1.7B model, in simulators and on recordings from real arms.</p><span class="go">Open the run page →</span></a>
+      <a class="hc" href="dataset.html"><span class="hk">Data</span><b>The 3,950-hour dataset</b><p>Every set with its hours and its licence, and how we cleaned it.</p><span class="go">See the dataset →</span></a>
+      <a class="hc" href="https://github.com/TarunTomar122/open-pi"><span class="hk">Code</span><b>Training method and code</b><p>Every script is open under Apache-2.0: data, training, tests and serving.</p><span class="go">Open GitHub →</span></a>
+    </div>
+    <p class="hubmore">Or stay on this page: <a href="#main-model">the model diagram</a> switches between training and running on the robot.</p>
+
+    <div id="facts">
+    <dl class="meta">
+      <dt>Started</dt><dd>19 December 2026</dd>
+      <dt>Code</dt><dd><a href="https://github.com/TarunTomar122/open-pi">github.com/TarunTomar122/open-pi</a></dd>
+      <dt>Data</dt><dd><a href="dataset.html">what is in the v2 dataset</a> · <a href="https://huggingface.co/tarat122">huggingface.co/tarat122</a></dd>
+      <dt>Contact</dt><dd><a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a></dd>
+    </dl>
+    <p class="fine">This project is not affiliated with Physical Intelligence, and it is not their openpi repository.</p>
     </div>
 
     <div id="sponsors">
       <h3 class="sub3">Our sponsors</h3>
-      <p class="cthanks">Every GPU-hour and tool here was given to us. A huge thank you to these four for backing an open rebuild of π1 <span class="emo">🙏</span></p>
+      <p class="cthanks">Every GPU-hour and tool here was given to us. Thank you <span class="emo">🙏</span></p>
       <div class="spons">
-        <div class="sp"><b><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></b><span>an 80 GB A100 for two weeks</span><p>It trained the pilot's stage 2b to step 18,800, about twice as fast per example as our university card, and it gave us our first real grasps.</p></div>
-        <div class="sp"><b><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></b><span>H100 time on Modal</span><p>About 500 H100-hours. It keeps the pilot running while our university cluster is down and helps power the main run.</p></div>
-        <div class="sp"><b><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></b><span>8 H100s on GCP</span><p>They power the main run: full multi-robot Qwen3-4B training with memory, video prediction, reasoning and learning from failures.</p></div>
-        <div class="sp"><b><a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a></b><span>Ivy, for data quality</span><p>Ivy watches our multi-robot video clips with an open-weights vision model, so we can audit, filter and verify them before the main run learns from them.</p></div>
+        <div class="sp"><b><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></b><span>an 80 GB A100 for two weeks</span><p>It trained the pilot and gave us our first real grasps.</p></div>
+        <div class="sp"><b><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></b><span>H100 time on Modal</span><p>About 500 H100-hours for the pilot and the main run.</p></div>
+        <div class="sp"><b><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></b><span>8 H100s on GCP</span><p>They power the main run.</p></div>
+        <div class="sp"><b><a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a></b><span>Ivy, for data quality</span><p>Ivy watches our robot clips and finds the bad ones before we train.</p></div>
       </div>
-      <p class="help">The pilot is covered <span class="emo">🙌</span>. The main run is about half covered: we still need about 2,300 to 2,700 H100-hours to train all 750,000 steps without cutting them short. If you can lend some, message me on <a href="https://x.com/tarat_211" target="_blank" rel="noopener">X</a> or <a href="https://www.linkedin.com/in/tarun-tomar-4ab0b5193/" target="_blank" rel="noopener">LinkedIn</a>, or email <a href="mailto:tomartarun2001@gmail.com">tomartarun2001@gmail.com</a>.</p>
     </div>
   </section>
 
   <!-- ============ MAIN RUN ============ -->
   <section id="main" class="part">
     <p class="kicker">Part 1</p>
-    <h2>Main run <span class="h2s">about 5.4B, many robots, about 4,900 H100-hours</span></h2>
-    <p>The main run is full-size π1. It takes the recipe the pilot proved, scales the language model up from Qwen3-1.7B to Qwen3-4B, and trains on many robots at once with every idea from the π1 report switched on, all in one run from one checkpoint. It runs 750,000 steps of 256 examples, about 25 days on 8 H100s or about 13 on 16.</p>
-    <p><b>The dress rehearsal passed its main checks.</b> The 4B model trained for 3,000 steps on 8 GPUs. The box score averaged 74.9 over steps 1,000, 2,000 and 3,000, above the 73.6 we require. Training stayed stable when we unfroze the model, a stopped and resumed run gave the same losses, it saved its work before the time limit, and the model runs in our simulator test. A step took about 2.5 seconds, with memory to spare.</p>
-    <p><b>Two things are not good yet.</b> The model rarely turns the wrist (1.9%, against 13.7% for v1's finished model), and its moves are a bit worse with reasoning on than off. It is early in training, so we will watch both in the main run. Checkpoint saves now take about 40 seconds instead of about 3 minutes. Before launch, we also make the start-up check faster. The main run waits for our final go.</p>
-    <p><b>The code is checked.</b> On 25 December the v2 code passed its check on 8 H100s. A step takes 2.33 seconds (median). Validation takes about 2% of the training time. A clean stop saves the work of all 8 GPUs within a minute. A resumed run gives the same losses, weights and averaged weights. Only rounding differences are left, in the optimiser's running averages.</p>
+    <h2>Main run <span class="h2s">about 5.4B, many robots, about 3,500 to 3,700 H100-hours</span></h2>
+    <p>The main run is full-size π1: one model, many robots, and every idea from the π1 report, trained together for 750,000 steps. We change one idea. Where π1 predicts video, our model predicts <a href="#main-future">V&#8209;JEPA&nbsp;2.1 features</a>.</p>
+    <ul class="dots">
+      <li><b>Passed:</b> a 3,000-step rehearsal at 4B on 8 GPUs, with our older video design. Its box score was 74.9, and we require 73.6.</li>
+      <li><b>Not good yet:</b> it rarely turned the wrist (1.9%, against 13.7% for the pilot), and it moved slightly worse with reasoning on.</li>
+      <li><b>Next:</b> a 400-step launch drill of the final 4B setup. So far the final code has run only with the 1.7B model.</li>
+    </ul>
   </section>
 
   <div id="main-model">
     <h3 class="sub3">The model</h3>
-    <p>Qwen3-4B-Base starts text-only and learns to see in a fresh stage 2a. SigLIP 2 gives it 256 tokens for the current frame and 16 for each of the last five seconds, so it remembers what it just saw. A 0.82B action expert turns that into the next 8 moves for any of the robots. In the same run, it also learns to predict what the camera sees 0.8 and 1.6 seconds ahead, to write a plan and a thought for each step, and a 0.20B value expert learns which actions lead to success.</p>
+    <p>Qwen3-4B starts text-only and sees through SigLIP 2, with a short memory of the last five seconds. A 0.82B action expert turns that into the next 8 moves. In training, the model also learns to write short plans, to judge actions and to predict what comes next.</p>
   </div>
 </div>
 
-<div class="wide">
-  <a href="assets/architecture-v2.png"><img class="pic" src="assets/architecture-v2.png" alt="Diagram of the main run model: the camera now and the last 5 seconds go through SigLIP 2 and a projector (256 tokens now, 16 per past frame) into Qwen3-4B-Base with the instruction and arm state; an action expert outputs the next 8 moves and, in training, future frames; reasoning and FAST tokens come out of the language model; a value expert learns how good each action is." loading="lazy"></a>
+<div class="wide arch" id="arch" data-mode="train">
+  <div class="archbar"><div class="switch" role="group" aria-label="Show the model"><button type="button" data-m="train" aria-pressed="true">Training</button><button type="button" data-m="robot" aria-pressed="false">On the robot</button></div>
+  <p class="mode"><span class="train">Everything that trains. V&#8209;JEPA&nbsp;2.1, on the right, is frozen and only gives the future targets.</span><span class="robot">What runs on the arm: Qwen once, then the action expert in 10 small steps. V&#8209;JEPA&nbsp;2.1, the value expert and every loss are gone.</span></p></div>
+  <p class="swipe">Swipe sideways to see all of it →</p>
+  <div class="scroll"><!-- arch: drawn by build.py --><svg viewBox="4 0 1250 1130" role="img" aria-label="The planned 4B model. Left: the camera pictures go through SigLIP 2 into Qwen3-4B, which starts text-only, with the text and the arm state. Middle: each layer of the action expert reads the keys and values of the same Qwen layer, and gradients stop between them. It holds 64 future rows, one for each cell of the picture, and 8 action tokens that read them. Right, in training only: a frozen V-JEPA 2.1 turns the later pictures into two targets, the change and now and later together. The 64 rows and 64 extra queries in Qwen learn to predict them. A value expert also trains beside the policy."><defs><marker id="m-ink" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2b2925"/></marker><marker id="m-green" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="#3c7350"/></marker><marker id="m-blue" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1f5a8c"/></marker><marker id="m-orange" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="#b9570a"/></marker><marker id="m-plum" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7d3f74"/></marker></defs><text x="30" y="30" class="lane">Qwen3-4B, starts text-only</text><image x="30" y="50" width="100" height="100" href="assets/arch/now.jpg" clip-path="inset(0 round 6px)"><title>The current camera picture</title></image><text x="30" y="169" class="s">now, wrist, 5 past</text><path d="M132 100H157" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><rect x="160" y="78" width="108" height="44" rx="8" class="box"/><text x="214" y="105.5" text-anchor="middle" class="b">SigLIP 2</text><path d="M268 100H296" class="w green" stroke-width="2" marker-end="url(#m-green)"/><path class="g green" opacity="0.4" d="M357.3 51.5h4.2v4.2h-4.2zM375.9 51.5h4.2v4.2h-4.2zM394.5 51.5h4.2v4.2h-4.2zM320.1 57.7h4.2v4.2h-4.2zM332.5 57.7h4.2v4.2h-4.2zM382.1 57.7h4.2v4.2h-4.2zM394.5 57.7h4.2v4.2h-4.2zM320.1 63.9h4.2v4.2h-4.2zM326.3 63.9h4.2v4.2h-4.2zM357.3 70.1h4.2v4.2h-4.2zM375.9 70.1h4.2v4.2h-4.2zM394.5 70.1h4.2v4.2h-4.2zM338.7 76.3h4.2v4.2h-4.2zM344.9 76.3h4.2v4.2h-4.2zM332.5 82.5h4.2v4.2h-4.2zM394.5 82.5h4.2v4.2h-4.2zM369.7 88.7h4.2v4.2h-4.2zM338.7 94.9h4.2v4.2h-4.2zM394.5 94.9h4.2v4.2h-4.2zM301.5 101.1h4.2v4.2h-4.2zM394.5 101.1h4.2v4.2h-4.2zM320.1 107.3h4.2v4.2h-4.2zM363.5 107.3h4.2v4.2h-4.2zM307.7 119.7h4.2v4.2h-4.2zM326.3 119.7h4.2v4.2h-4.2zM369.7 119.7h4.2v4.2h-4.2zM375.9 119.7h4.2v4.2h-4.2zM382.1 119.7h4.2v4.2h-4.2zM388.3 119.7h4.2v4.2h-4.2zM394.5 119.7h4.2v4.2h-4.2zM313.9 125.9h4.2v4.2h-4.2zM375.9 125.9h4.2v4.2h-4.2zM301.5 132.1h4.2v4.2h-4.2zM313.9 138.3h4.2v4.2h-4.2zM375.9 138.3h4.2v4.2h-4.2zM326.3 144.5h4.2v4.2h-4.2zM338.7 144.5h4.2v4.2h-4.2zM344.9 144.5h4.2v4.2h-4.2zM357.3 144.5h4.2v4.2h-4.2zM363.5 144.5h4.2v4.2h-4.2zM369.7 144.5h4.2v4.2h-4.2zM388.3 144.5h4.2v4.2h-4.2z"/><path class="g green" opacity="0.5" d="M332.5 51.5h4.2v4.2h-4.2zM351.1 51.5h4.2v4.2h-4.2zM301.5 57.7h4.2v4.2h-4.2zM344.9 57.7h4.2v4.2h-4.2zM375.9 57.7h4.2v4.2h-4.2zM301.5 63.9h4.2v4.2h-4.2zM338.7 63.9h4.2v4.2h-4.2zM326.3 70.1h4.2v4.2h-4.2zM332.5 70.1h4.2v4.2h-4.2zM363.5 76.3h4.2v4.2h-4.2zM382.1 76.3h4.2v4.2h-4.2zM394.5 76.3h4.2v4.2h-4.2zM313.9 82.5h4.2v4.2h-4.2zM351.1 82.5h4.2v4.2h-4.2zM357.3 82.5h4.2v4.2h-4.2zM369.7 82.5h4.2v4.2h-4.2zM375.9 82.5h4.2v4.2h-4.2zM301.5 88.7h4.2v4.2h-4.2zM332.5 88.7h4.2v4.2h-4.2zM363.5 88.7h4.2v4.2h-4.2zM382.1 88.7h4.2v4.2h-4.2zM301.5 94.9h4.2v4.2h-4.2zM307.7 94.9h4.2v4.2h-4.2zM344.9 94.9h4.2v4.2h-4.2zM357.3 94.9h4.2v4.2h-4.2zM344.9 101.1h4.2v4.2h-4.2zM375.9 101.1h4.2v4.2h-4.2zM388.3 101.1h4.2v4.2h-4.2zM307.7 107.3h4.2v4.2h-4.2zM375.9 107.3h4.2v4.2h-4.2zM382.1 107.3h4.2v4.2h-4.2zM326.3 113.5h4.2v4.2h-4.2zM357.3 113.5h4.2v4.2h-4.2zM375.9 113.5h4.2v4.2h-4.2zM332.5 119.7h4.2v4.2h-4.2zM338.7 119.7h4.2v4.2h-4.2zM326.3 125.9h4.2v4.2h-4.2zM332.5 125.9h4.2v4.2h-4.2zM363.5 125.9h4.2v4.2h-4.2zM369.7 125.9h4.2v4.2h-4.2zM307.7 132.1h4.2v4.2h-4.2zM394.5 132.1h4.2v4.2h-4.2zM363.5 138.3h4.2v4.2h-4.2zM382.1 144.5h4.2v4.2h-4.2z"/><path class="g green" opacity="0.6" d="M388.3 51.5h4.2v4.2h-4.2zM307.7 63.9h4.2v4.2h-4.2zM357.3 63.9h4.2v4.2h-4.2zM363.5 63.9h4.2v4.2h-4.2zM313.9 70.1h4.2v4.2h-4.2zM363.5 70.1h4.2v4.2h-4.2zM307.7 76.3h4.2v4.2h-4.2zM320.1 76.3h4.2v4.2h-4.2zM369.7 76.3h4.2v4.2h-4.2zM388.3 76.3h4.2v4.2h-4.2zM301.5 82.5h4.2v4.2h-4.2zM320.1 82.5h4.2v4.2h-4.2zM382.1 82.5h4.2v4.2h-4.2zM307.7 88.7h4.2v4.2h-4.2zM320.1 88.7h4.2v4.2h-4.2zM338.7 88.7h4.2v4.2h-4.2zM357.3 88.7h4.2v4.2h-4.2zM332.5 94.9h4.2v4.2h-4.2zM363.5 94.9h4.2v4.2h-4.2zM369.7 94.9h4.2v4.2h-4.2zM375.9 94.9h4.2v4.2h-4.2zM382.1 94.9h4.2v4.2h-4.2zM326.3 101.1h4.2v4.2h-4.2zM382.1 101.1h4.2v4.2h-4.2zM301.5 113.5h4.2v4.2h-4.2zM320.1 113.5h4.2v4.2h-4.2zM338.7 113.5h4.2v4.2h-4.2zM351.1 113.5h4.2v4.2h-4.2zM351.1 119.7h4.2v4.2h-4.2zM357.3 119.7h4.2v4.2h-4.2zM338.7 125.9h4.2v4.2h-4.2zM357.3 125.9h4.2v4.2h-4.2zM394.5 125.9h4.2v4.2h-4.2zM313.9 132.1h4.2v4.2h-4.2zM332.5 132.1h4.2v4.2h-4.2zM351.1 132.1h4.2v4.2h-4.2zM357.3 132.1h4.2v4.2h-4.2zM363.5 132.1h4.2v4.2h-4.2zM375.9 132.1h4.2v4.2h-4.2zM388.3 132.1h4.2v4.2h-4.2zM320.1 138.3h4.2v4.2h-4.2zM326.3 138.3h4.2v4.2h-4.2zM344.9 138.3h4.2v4.2h-4.2zM369.7 138.3h4.2v4.2h-4.2z"/><path class="g green" opacity="0.7" d="M320.1 51.5h4.2v4.2h-4.2zM344.9 51.5h4.2v4.2h-4.2zM326.3 57.7h4.2v4.2h-4.2zM363.5 57.7h4.2v4.2h-4.2zM388.3 57.7h4.2v4.2h-4.2zM313.9 63.9h4.2v4.2h-4.2zM369.7 63.9h4.2v4.2h-4.2zM375.9 63.9h4.2v4.2h-4.2zM382.1 63.9h4.2v4.2h-4.2zM388.3 63.9h4.2v4.2h-4.2zM394.5 63.9h4.2v4.2h-4.2zM307.7 70.1h4.2v4.2h-4.2zM344.9 70.1h4.2v4.2h-4.2zM351.1 70.1h4.2v4.2h-4.2zM369.7 70.1h4.2v4.2h-4.2zM382.1 70.1h4.2v4.2h-4.2zM388.3 70.1h4.2v4.2h-4.2zM301.5 76.3h4.2v4.2h-4.2zM375.9 76.3h4.2v4.2h-4.2zM307.7 82.5h4.2v4.2h-4.2zM338.7 82.5h4.2v4.2h-4.2zM344.9 88.7h4.2v4.2h-4.2zM375.9 88.7h4.2v4.2h-4.2zM320.1 94.9h4.2v4.2h-4.2zM363.5 101.1h4.2v4.2h-4.2zM369.7 101.1h4.2v4.2h-4.2zM301.5 107.3h4.2v4.2h-4.2zM357.3 107.3h4.2v4.2h-4.2zM388.3 107.3h4.2v4.2h-4.2zM394.5 107.3h4.2v4.2h-4.2zM313.9 113.5h4.2v4.2h-4.2zM363.5 113.5h4.2v4.2h-4.2zM313.9 119.7h4.2v4.2h-4.2zM344.9 119.7h4.2v4.2h-4.2zM320.1 125.9h4.2v4.2h-4.2zM344.9 125.9h4.2v4.2h-4.2zM351.1 125.9h4.2v4.2h-4.2zM382.1 125.9h4.2v4.2h-4.2zM320.1 132.1h4.2v4.2h-4.2zM344.9 132.1h4.2v4.2h-4.2zM301.5 138.3h4.2v4.2h-4.2zM388.3 138.3h4.2v4.2h-4.2zM320.1 144.5h4.2v4.2h-4.2zM332.5 144.5h4.2v4.2h-4.2z"/><path class="g green" opacity="0.8" d="M326.3 51.5h4.2v4.2h-4.2zM338.7 51.5h4.2v4.2h-4.2zM382.1 51.5h4.2v4.2h-4.2zM307.7 57.7h4.2v4.2h-4.2zM338.7 57.7h4.2v4.2h-4.2zM320.1 70.1h4.2v4.2h-4.2zM313.9 76.3h4.2v4.2h-4.2zM326.3 76.3h4.2v4.2h-4.2zM332.5 76.3h4.2v4.2h-4.2zM351.1 76.3h4.2v4.2h-4.2zM326.3 82.5h4.2v4.2h-4.2zM344.9 82.5h4.2v4.2h-4.2zM363.5 82.5h4.2v4.2h-4.2zM388.3 82.5h4.2v4.2h-4.2zM388.3 88.7h4.2v4.2h-4.2zM313.9 94.9h4.2v4.2h-4.2zM326.3 94.9h4.2v4.2h-4.2zM351.1 94.9h4.2v4.2h-4.2zM351.1 101.1h4.2v4.2h-4.2zM313.9 107.3h4.2v4.2h-4.2zM332.5 107.3h4.2v4.2h-4.2zM369.7 107.3h4.2v4.2h-4.2zM344.9 113.5h4.2v4.2h-4.2zM369.7 113.5h4.2v4.2h-4.2zM382.1 113.5h4.2v4.2h-4.2zM394.5 113.5h4.2v4.2h-4.2zM301.5 119.7h4.2v4.2h-4.2zM363.5 119.7h4.2v4.2h-4.2zM388.3 125.9h4.2v4.2h-4.2zM326.3 132.1h4.2v4.2h-4.2zM338.7 132.1h4.2v4.2h-4.2zM369.7 132.1h4.2v4.2h-4.2zM382.1 132.1h4.2v4.2h-4.2zM307.7 138.3h4.2v4.2h-4.2zM357.3 138.3h4.2v4.2h-4.2zM382.1 138.3h4.2v4.2h-4.2zM301.5 144.5h4.2v4.2h-4.2zM307.7 144.5h4.2v4.2h-4.2zM313.9 144.5h4.2v4.2h-4.2zM351.1 144.5h4.2v4.2h-4.2z"/><path class="g green" opacity="0.9" d="M301.5 51.5h4.2v4.2h-4.2zM307.7 51.5h4.2v4.2h-4.2zM313.9 51.5h4.2v4.2h-4.2zM363.5 51.5h4.2v4.2h-4.2zM369.7 51.5h4.2v4.2h-4.2zM313.9 57.7h4.2v4.2h-4.2zM351.1 57.7h4.2v4.2h-4.2zM357.3 57.7h4.2v4.2h-4.2zM369.7 57.7h4.2v4.2h-4.2zM332.5 63.9h4.2v4.2h-4.2zM344.9 63.9h4.2v4.2h-4.2zM351.1 63.9h4.2v4.2h-4.2zM301.5 70.1h4.2v4.2h-4.2zM338.7 70.1h4.2v4.2h-4.2zM357.3 76.3h4.2v4.2h-4.2zM313.9 88.7h4.2v4.2h-4.2zM326.3 88.7h4.2v4.2h-4.2zM351.1 88.7h4.2v4.2h-4.2zM394.5 88.7h4.2v4.2h-4.2zM388.3 94.9h4.2v4.2h-4.2zM307.7 101.1h4.2v4.2h-4.2zM313.9 101.1h4.2v4.2h-4.2zM320.1 101.1h4.2v4.2h-4.2zM332.5 101.1h4.2v4.2h-4.2zM338.7 101.1h4.2v4.2h-4.2zM357.3 101.1h4.2v4.2h-4.2zM326.3 107.3h4.2v4.2h-4.2zM338.7 107.3h4.2v4.2h-4.2zM344.9 107.3h4.2v4.2h-4.2zM351.1 107.3h4.2v4.2h-4.2zM307.7 113.5h4.2v4.2h-4.2zM332.5 113.5h4.2v4.2h-4.2zM388.3 113.5h4.2v4.2h-4.2zM320.1 119.7h4.2v4.2h-4.2zM301.5 125.9h4.2v4.2h-4.2zM307.7 125.9h4.2v4.2h-4.2zM332.5 138.3h4.2v4.2h-4.2zM338.7 138.3h4.2v4.2h-4.2zM351.1 138.3h4.2v4.2h-4.2zM394.5 138.3h4.2v4.2h-4.2zM375.9 144.5h4.2v4.2h-4.2zM394.5 144.5h4.2v4.2h-4.2z"/><text x="350" y="169" text-anchor="middle" class="s">256 patches</text><path d="M350 176V197" class="w green" stroke-width="2" marker-end="url(#m-green)"/><rect x="290" y="200" width="120" height="36" rx="8" class="box"/><text x="350" y="223.5" text-anchor="middle" class="b">Projector</text><text x="280" y="223" text-anchor="end" class="s">one token per patch</text><path d="M350 236V256H100V283" class="w green" stroke-width="2" marker-end="url(#m-green)"/><rect x="30" y="288" width="16" height="16" rx="3" class="f green"/><rect x="49" y="288" width="16" height="16" rx="3" class="f green"/><rect x="68" y="288" width="16" height="16" rx="3" class="f green"/><rect x="87" y="288" width="16" height="16" rx="3" class="f green"/><rect x="106" y="288" width="16" height="16" rx="3" class="f green"/><rect x="125" y="288" width="16" height="16" rx="3" class="f green"/><rect x="144" y="288" width="16" height="16" rx="3" class="f green"/><rect x="163" y="288" width="16" height="16" rx="3" class="f green"/><text x="104" y="325" text-anchor="middle" class="green">256 image tokens</text><rect x="190" y="288" width="16" height="16" rx="3" class="f grey"/><rect x="209" y="288" width="16" height="16" rx="3" class="f grey"/><rect x="228" y="288" width="16" height="16" rx="3" class="f grey"/><rect x="247" y="288" width="16" height="16" rx="3" class="f grey"/><rect x="272" y="288" width="16" height="16" rx="3" class="f ink"/><text x="238" y="325" text-anchor="middle" class="s">text, state</text><g class="train"><rect x="310" y="288" width="16" height="16" rx="3" class="f blue"/><rect x="329" y="288" width="16" height="16" rx="3" class="f blue"/><rect x="348" y="288" width="16" height="16" rx="3" class="f blue"/><rect x="367" y="288" width="16" height="16" rx="3" class="f blue"/><rect x="386" y="288" width="16" height="16" rx="3" class="f blue"/><text x="356" y="325" text-anchor="middle" class="blue">64 LM queries</text></g><path d="M215 334V359" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><rect x="30" y="362" width="370" height="284" rx="12" class="box big"/><text x="48" y="389" class="b">Layer 1, opened up</text><rect x="48" y="404" width="102" height="34" rx="8" class="box"/><text x="99" y="426.5" text-anchor="middle" class="b">Q = W<tspan class='sub' dy='4'>q</tspan><tspan dy='-4'> h</tspan></text><rect x="164" y="404" width="102" height="34" rx="8" class="box"/><text x="215" y="426.5" text-anchor="middle" class="b">K = W<tspan class='sub' dy='4'>k</tspan><tspan dy='-4'> h</tspan></text><rect x="280" y="404" width="102" height="34" rx="8" class="box"/><text x="331" y="426.5" text-anchor="middle" class="b">V = W<tspan class='sub' dy='4'>v</tspan><tspan dy='-4'> h</tspan></text><path d="M215 438V461" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><path d="M331 438V461" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><rect x="164" y="465" width="102" height="100" rx="4" class="f grey"/><rect x="280" y="465" width="102" height="66" rx="4" class="f green"/><rect x="280" y="533" width="102" height="32" rx="4" class="f grey"/><text x="331" y="494" text-anchor="middle" class="on">image tokens</text><text x="331" y="514" text-anchor="middle" class="on">256 × 1,024</text><text x="331" y="554" text-anchor="middle" class="on">the rest</text><text x="215" y="520" text-anchor="middle" class="on">all tokens</text><path d="M99 438V594" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><path d="M215 565V594" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><path d="M331 565V594" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><rect x="48" y="598" width="334" height="34" rx="8" class="box"/><text x="215" y="620.5" text-anchor="middle" class="b">attention, then MLP</text><path d="M215 646V759" class="w ink dots" stroke-width="2" marker-end="url(#m-ink)"/><rect x="30" y="762" width="370" height="50" rx="8" class="box big"/><text x="215" y="792.5" text-anchor="middle" class="b">Layer 27</text><path d="M215 812V843" class="w ink dots" stroke-width="2" marker-end="url(#m-ink)"/><rect x="30" y="846" width="370" height="50" rx="8" class="box big"/><text x="215" y="876.5" text-anchor="middle" class="b">Layer 30</text><path d="M215 896V927" class="w ink dots" stroke-width="2" marker-end="url(#m-ink)"/><rect x="30" y="930" width="370" height="50" rx="8" class="box big"/><text x="215" y="960.5" text-anchor="middle" class="b">Layer 36</text><text x="520" y="30" class="lane">Action expert</text><rect x="520" y="58" width="16" height="16" rx="3" class="f green"/><text x="545" y="71">image tokens</text><rect x="520" y="85" width="16" height="16" rx="3" class="f grey"/><text x="545" y="98">text</text><rect x="520" y="112" width="16" height="16" rx="3" class="f ink"/><text x="545" y="125">arm state</text><rect x="520" y="139" width="16" height="16" rx="3" class="f blue"/><text x="545" y="152">future rows</text><rect x="520" y="166" width="16" height="16" rx="3" class="f orange"/><text x="545" y="179">action tokens</text><g class="train"><rect x="520" y="193" width="16" height="16" rx="3" class="f plum"/><text x="545" y="206">V-JEPA 2.1 output</text></g><path d="M382 498H517" class="w green" stroke-width="3" marker-end="url(#m-green)"/><text x="472" y="450" text-anchor="middle" class="green">V, image</text><text x="472" y="468" text-anchor="middle" class="green">tokens only</text><text x="610" y="446" text-anchor="middle" class="s">One row per picture cell</text><rect x="520" y="476" width="180" height="44" rx="8" class="box bl"/><text x="610" y="493.5" text-anchor="middle" class="b">8 × 8 average, Linear</text><text x="610" y="513.5" text-anchor="middle" class="s">1,024 → 1,280</text><path d="M610 520V537" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><rect x="520" y="541" width="180" height="50" rx="8" class="box bl"/><text x="610" y="561.5" text-anchor="middle" class="b">+ query, 1 for all 64</text><text x="610" y="581.5" text-anchor="middle" class="s">+ place, 1 per cell</text><path d="M610 591V607" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><rect x="526" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="545" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="564" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="583" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="602" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="621" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="640" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="659" y="612" width="16" height="16" rx="3" class="f blue"/><rect x="678" y="612" width="16" height="16" rx="3" class="f blue"/><text x="610" y="647" text-anchor="middle" class="blue">64 future rows × 1,280</text><g class="train"><path class="g orange" opacity="0.1" d="M762 51.5h7v7h-7zM790.5 51.5h7v7h-7zM790.5 61h7v7h-7zM790.5 70.5h7v7h-7zM790.5 80h7v7h-7zM790.5 89.5h7v7h-7zM790.5 99h7v7h-7zM790.5 108.5h7v7h-7zM790.5 118h7v7h-7z"/><path class="g orange" opacity="0.2" d="M752.5 89.5h7v7h-7zM771.5 89.5h7v7h-7zM733.5 99h7v7h-7zM762 108.5h7v7h-7zM771.5 108.5h7v7h-7zM771.5 118h7v7h-7z"/><path class="g orange" opacity="0.3" d="M743 51.5h7v7h-7zM762 80h7v7h-7z"/><path class="g orange" opacity="0.4" d="M771.5 51.5h7v7h-7zM781 51.5h7v7h-7zM743 61h7v7h-7zM781 61h7v7h-7zM752.5 80h7v7h-7zM771.5 80h7v7h-7zM762 89.5h7v7h-7zM752.5 108.5h7v7h-7zM752.5 118h7v7h-7zM762 118h7v7h-7z"/><path class="g orange" opacity="0.5" d="M752.5 51.5h7v7h-7zM771.5 61h7v7h-7zM733.5 70.5h7v7h-7zM752.5 99h7v7h-7zM771.5 99h7v7h-7zM781 118h7v7h-7z"/><path class="g orange" opacity="0.6" d="M781 70.5h7v7h-7zM781 80h7v7h-7zM762 99h7v7h-7zM781 108.5h7v7h-7z"/><path class="g orange" opacity="0.7" d="M733.5 61h7v7h-7z"/><path class="g orange" opacity="0.8" d="M733.5 51.5h7v7h-7zM752.5 61h7v7h-7zM743 70.5h7v7h-7zM762 70.5h7v7h-7zM733.5 89.5h7v7h-7zM781 99h7v7h-7z"/><path class="g orange" opacity="0.9" d="M733.5 80h7v7h-7zM743 80h7v7h-7zM743 99h7v7h-7zM733.5 108.5h7v7h-7z"/><path class="g orange" opacity="1" d="M762 61h7v7h-7zM752.5 70.5h7v7h-7zM771.5 70.5h7v7h-7zM743 89.5h7v7h-7zM781 89.5h7v7h-7zM743 108.5h7v7h-7zM733.5 118h7v7h-7zM743 118h7v7h-7z"/><path class="g orange" opacity="0.1" d="M890 51.5h7v7h-7zM899.5 51.5h7v7h-7zM842.5 80h7v7h-7zM880.5 80h7v7h-7zM861.5 99h7v7h-7zM871 99h7v7h-7z"/><path class="g orange" opacity="0.2" d="M842.5 51.5h7v7h-7zM861.5 61h7v7h-7zM852 70.5h7v7h-7zM880.5 99h7v7h-7zM899.5 118h7v7h-7z"/><path class="g orange" opacity="0.3" d="M852 61h7v7h-7zM871 80h7v7h-7zM852 108.5h7v7h-7z"/><path class="g orange" opacity="0.4" d="M861.5 51.5h7v7h-7zM880.5 89.5h7v7h-7zM899.5 89.5h7v7h-7zM899.5 99h7v7h-7zM871 108.5h7v7h-7zM880.5 108.5h7v7h-7z"/><path class="g orange" opacity="0.5" d="M852 51.5h7v7h-7zM880.5 61h7v7h-7zM899.5 61h7v7h-7zM880.5 70.5h7v7h-7zM899.5 80h7v7h-7zM861.5 108.5h7v7h-7z"/><path class="g orange" opacity="0.6" d="M871 51.5h7v7h-7zM880.5 51.5h7v7h-7zM842.5 70.5h7v7h-7zM861.5 70.5h7v7h-7zM861.5 80h7v7h-7zM842.5 108.5h7v7h-7zM890 108.5h7v7h-7zM899.5 108.5h7v7h-7z"/><path class="g orange" opacity="0.7" d="M890 70.5h7v7h-7zM899.5 70.5h7v7h-7zM842.5 89.5h7v7h-7zM861.5 89.5h7v7h-7zM852 118h7v7h-7zM890 118h7v7h-7z"/><path class="g orange" opacity="0.8" d="M842.5 61h7v7h-7zM890 61h7v7h-7zM852 80h7v7h-7zM890 89.5h7v7h-7z"/><path class="g orange" opacity="0.9" d="M871 70.5h7v7h-7zM890 80h7v7h-7zM852 89.5h7v7h-7zM871 89.5h7v7h-7zM842.5 99h7v7h-7zM852 99h7v7h-7zM842.5 118h7v7h-7zM861.5 118h7v7h-7zM871 118h7v7h-7z"/><path class="g orange" opacity="1" d="M871 61h7v7h-7zM890 99h7v7h-7zM880.5 118h7v7h-7z"/><text x="765" y="146" text-anchor="middle" class="s">real moves</text><text x="875" y="146" text-anchor="middle" class="s">noise</text><path d="M765 153V169" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><path d="M875 153V169" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><rect x="725" y="173" width="190" height="36" rx="8" class="box or"/><text x="820" y="196.5" text-anchor="middle" class="b">τ·noise + (1−τ)·moves</text><path d="M820 209V228" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/></g><g class="robot"><path class="g orange" opacity="0.1" d="M835.5 80.5h7.5v7.5h-7.5zM845.5 80.5h7.5v7.5h-7.5zM785.5 110.5h7.5v7.5h-7.5zM825.5 110.5h7.5v7.5h-7.5zM805.5 130.5h7.5v7.5h-7.5zM815.5 130.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.2" d="M785.5 80.5h7.5v7.5h-7.5zM805.5 90.5h7.5v7.5h-7.5zM795.5 100.5h7.5v7.5h-7.5zM825.5 130.5h7.5v7.5h-7.5zM845.5 150.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.3" d="M795.5 90.5h7.5v7.5h-7.5zM815.5 110.5h7.5v7.5h-7.5zM795.5 140.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.4" d="M805.5 80.5h7.5v7.5h-7.5zM825.5 120.5h7.5v7.5h-7.5zM845.5 120.5h7.5v7.5h-7.5zM845.5 130.5h7.5v7.5h-7.5zM815.5 140.5h7.5v7.5h-7.5zM825.5 140.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.5" d="M795.5 80.5h7.5v7.5h-7.5zM825.5 90.5h7.5v7.5h-7.5zM845.5 90.5h7.5v7.5h-7.5zM825.5 100.5h7.5v7.5h-7.5zM845.5 110.5h7.5v7.5h-7.5zM805.5 140.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.6" d="M815.5 80.5h7.5v7.5h-7.5zM825.5 80.5h7.5v7.5h-7.5zM785.5 100.5h7.5v7.5h-7.5zM805.5 100.5h7.5v7.5h-7.5zM805.5 110.5h7.5v7.5h-7.5zM785.5 140.5h7.5v7.5h-7.5zM835.5 140.5h7.5v7.5h-7.5zM845.5 140.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.7" d="M835.5 100.5h7.5v7.5h-7.5zM845.5 100.5h7.5v7.5h-7.5zM785.5 120.5h7.5v7.5h-7.5zM805.5 120.5h7.5v7.5h-7.5zM795.5 150.5h7.5v7.5h-7.5zM835.5 150.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.8" d="M785.5 90.5h7.5v7.5h-7.5zM835.5 90.5h7.5v7.5h-7.5zM795.5 110.5h7.5v7.5h-7.5zM835.5 120.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.9" d="M815.5 100.5h7.5v7.5h-7.5zM835.5 110.5h7.5v7.5h-7.5zM795.5 120.5h7.5v7.5h-7.5zM815.5 120.5h7.5v7.5h-7.5zM785.5 130.5h7.5v7.5h-7.5zM795.5 130.5h7.5v7.5h-7.5zM785.5 150.5h7.5v7.5h-7.5zM805.5 150.5h7.5v7.5h-7.5zM815.5 150.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="1" d="M815.5 90.5h7.5v7.5h-7.5zM835.5 130.5h7.5v7.5h-7.5zM825.5 150.5h7.5v7.5h-7.5z"/><text x="820" y="180" text-anchor="middle" class="s">start: pure noise</text><path d="M820 188V228" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/></g><path class="g orange" opacity="0.1" d="M845.5 233.5h7.5v7.5h-7.5zM845.5 303.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.2" d="M835.5 233.5h7.5v7.5h-7.5zM825.5 263.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.3" d="M795.5 243.5h7.5v7.5h-7.5zM845.5 243.5h7.5v7.5h-7.5zM815.5 263.5h7.5v7.5h-7.5zM845.5 263.5h7.5v7.5h-7.5zM825.5 273.5h7.5v7.5h-7.5zM845.5 273.5h7.5v7.5h-7.5zM805.5 283.5h7.5v7.5h-7.5zM845.5 283.5h7.5v7.5h-7.5zM815.5 293.5h7.5v7.5h-7.5zM825.5 293.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.4" d="M805.5 233.5h7.5v7.5h-7.5zM815.5 233.5h7.5v7.5h-7.5zM795.5 253.5h7.5v7.5h-7.5zM845.5 253.5h7.5v7.5h-7.5zM785.5 263.5h7.5v7.5h-7.5zM815.5 283.5h7.5v7.5h-7.5zM825.5 283.5h7.5v7.5h-7.5zM845.5 293.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.5" d="M785.5 233.5h7.5v7.5h-7.5zM795.5 233.5h7.5v7.5h-7.5zM825.5 233.5h7.5v7.5h-7.5zM805.5 243.5h7.5v7.5h-7.5zM825.5 243.5h7.5v7.5h-7.5zM805.5 263.5h7.5v7.5h-7.5zM805.5 273.5h7.5v7.5h-7.5zM805.5 293.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.6" d="M835.5 243.5h7.5v7.5h-7.5zM785.5 253.5h7.5v7.5h-7.5zM785.5 283.5h7.5v7.5h-7.5zM795.5 293.5h7.5v7.5h-7.5zM835.5 293.5h7.5v7.5h-7.5zM815.5 303.5h7.5v7.5h-7.5zM825.5 303.5h7.5v7.5h-7.5zM835.5 303.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.7" d="M825.5 253.5h7.5v7.5h-7.5zM835.5 253.5h7.5v7.5h-7.5zM785.5 273.5h7.5v7.5h-7.5zM815.5 273.5h7.5v7.5h-7.5zM805.5 303.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.8" d="M785.5 243.5h7.5v7.5h-7.5zM805.5 253.5h7.5v7.5h-7.5zM815.5 253.5h7.5v7.5h-7.5zM795.5 263.5h7.5v7.5h-7.5zM835.5 263.5h7.5v7.5h-7.5zM785.5 293.5h7.5v7.5h-7.5zM795.5 303.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.9" d="M795.5 273.5h7.5v7.5h-7.5zM835.5 273.5h7.5v7.5h-7.5zM795.5 283.5h7.5v7.5h-7.5zM835.5 283.5h7.5v7.5h-7.5zM785.5 303.5h7.5v7.5h-7.5z"/><path class="g orange" opacity="1" d="M815.5 243.5h7.5v7.5h-7.5z"/><text x="774" y="268" text-anchor="end" class="s">noisy</text><text x="774" y="286" text-anchor="end" class="s">8 moves</text><path d="M820 315V335" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><rect x="730" y="339" width="180" height="34" rx="8" class="box or"/><text x="820" y="361.5" text-anchor="middle" class="b">Linear 32 → 1,280</text><path d="M820 373V393" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><rect x="730" y="397" width="180" height="50" rx="8" class="box or"/><text x="820" y="417.5" text-anchor="middle" class="b">+ noise time τ</text><text x="820" y="437.5" text-anchor="middle" class="s">+ arm state</text><path d="M820 447V607" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><rect x="746" y="612" width="16" height="16" rx="3" class="f orange"/><rect x="765" y="612" width="16" height="16" rx="3" class="f orange"/><rect x="784" y="612" width="16" height="16" rx="3" class="f orange"/><rect x="803" y="612" width="16" height="16" rx="3" class="f orange"/><rect x="822" y="612" width="16" height="16" rx="3" class="f orange"/><rect x="841" y="612" width="16" height="16" rx="3" class="f orange"/><rect x="860" y="612" width="16" height="16" rx="3" class="f orange"/><rect x="879" y="612" width="16" height="16" rx="3" class="f orange"/><text x="820" y="647" text-anchor="middle" class="orange">8 action tokens × 1,280</text><path d="M400 622H448V703H517" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><path d="M610 654V675" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><path d="M820 654V675" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><text x="480" y="695" text-anchor="middle" class="b">K, V</text><rect x="520" y="678" width="390" height="50" rx="8" class="box big"/><text x="715" y="698" text-anchor="middle" class="b">Layer 1</text><rect x="540" y="706" width="110" height="10" rx="3" class="f blue"/><rect x="780" y="706" width="110" height="10" rx="3" class="f orange"/><path d="M654 711H776" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><path d="M400 787H517" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><path d="M610 728V759" class="w blue dots" stroke-width="2" marker-end="url(#m-blue)"/><path d="M820 728V759" class="w orange dots" stroke-width="2" marker-end="url(#m-orange)"/><text x="480" y="779" text-anchor="middle" class="b">K, V</text><rect x="520" y="762" width="390" height="50" rx="8" class="box big"/><text x="715" y="782" text-anchor="middle" class="b">Layer 27</text><rect x="540" y="790" width="110" height="10" rx="3" class="f blue"/><rect x="780" y="790" width="110" height="10" rx="3" class="f orange"/><path d="M654 795H776" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><path d="M400 871H517" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><path d="M610 812V843" class="w blue dots" stroke-width="2" marker-end="url(#m-blue)"/><path d="M820 812V843" class="w orange dots" stroke-width="2" marker-end="url(#m-orange)"/><text x="480" y="863" text-anchor="middle" class="b">K, V</text><rect x="520" y="846" width="390" height="50" rx="8" class="box big"/><text x="715" y="866" text-anchor="middle" class="b">Layer 30</text><rect x="540" y="874" width="110" height="10" rx="3" class="f blue"/><rect x="780" y="874" width="110" height="10" rx="3" class="f orange"/><path d="M654 879H776" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><path d="M400 955H517" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><path d="M610 896V927" class="w blue dots" stroke-width="2" marker-end="url(#m-blue)"/><path d="M820 896V927" class="w orange dots" stroke-width="2" marker-end="url(#m-orange)"/><text x="480" y="947" text-anchor="middle" class="b">K, V</text><rect x="520" y="930" width="390" height="50" rx="8" class="box big"/><text x="715" y="950" text-anchor="middle" class="b">Layer 36</text><rect x="540" y="958" width="110" height="10" rx="3" class="f blue"/><rect x="780" y="958" width="110" height="10" rx="3" class="f orange"/><path d="M654 963H776" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><path d="M820 980V1003" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><rect x="730" y="1006" width="180" height="34" rx="8" class="box or"/><text x="820" y="1028.5" text-anchor="middle" class="b">Linear 1,280 → 32</text><path d="M910 1023H984" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><path class="g orange" opacity="0.2" d="M1050 983.5h7.5v7.5h-7.5zM1000 993.5h7.5v7.5h-7.5zM1020 993.5h7.5v7.5h-7.5zM1030 993.5h7.5v7.5h-7.5zM1020 1004h7.5v7.5h-7.5zM1040 1004h7.5v7.5h-7.5zM1020 1014h7.5v7.5h-7.5zM990.5 1024h7.5v7.5h-7.5zM1000 1024h7.5v7.5h-7.5zM1000 1034h7.5v7.5h-7.5zM1010 1044h7.5v7.5h-7.5zM1030 1044h7.5v7.5h-7.5zM1040 1044h7.5v7.5h-7.5zM990.5 1054h7.5v7.5h-7.5zM1050 1054h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.3" d="M1000 983.5h7.5v7.5h-7.5zM1010 983.5h7.5v7.5h-7.5zM1030 983.5h7.5v7.5h-7.5zM990.5 993.5h7.5v7.5h-7.5zM990.5 1004h7.5v7.5h-7.5zM1000 1014h7.5v7.5h-7.5zM1010 1014h7.5v7.5h-7.5zM1040 1014h7.5v7.5h-7.5zM1030 1024h7.5v7.5h-7.5zM1040 1024h7.5v7.5h-7.5zM1040 1034h7.5v7.5h-7.5zM1020 1044h7.5v7.5h-7.5zM1040 1054h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.4" d="M1040 983.5h7.5v7.5h-7.5zM1010 1004h7.5v7.5h-7.5zM1050 1014h7.5v7.5h-7.5zM1050 1024h7.5v7.5h-7.5zM1030 1034h7.5v7.5h-7.5zM1050 1034h7.5v7.5h-7.5zM990.5 1044h7.5v7.5h-7.5zM1000 1054h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.5" d="M1040 993.5h7.5v7.5h-7.5zM1050 993.5h7.5v7.5h-7.5zM1030 1004h7.5v7.5h-7.5zM1030 1014h7.5v7.5h-7.5zM1010 1034h7.5v7.5h-7.5zM1050 1044h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.6" d="M990.5 983.5h7.5v7.5h-7.5zM1020 983.5h7.5v7.5h-7.5zM1010 993.5h7.5v7.5h-7.5zM1050 1004h7.5v7.5h-7.5zM1010 1024h7.5v7.5h-7.5zM1020 1024h7.5v7.5h-7.5zM1020 1034h7.5v7.5h-7.5zM1010 1054h7.5v7.5h-7.5zM1020 1054h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.7" d="M1000 1004h7.5v7.5h-7.5zM1000 1044h7.5v7.5h-7.5z"/><path class="g orange" opacity="0.8" d="M990.5 1014h7.5v7.5h-7.5zM990.5 1034h7.5v7.5h-7.5zM1030 1054h7.5v7.5h-7.5z"/><text x="1025" y="1082" text-anchor="middle" class="s">velocity v</text><g class="train"><path d="M420 440V1088" class="w red wall" stroke-width="2"/><text x="420" y="1110" text-anchor="middle" class="red">gradients stop here</text><path d="M1064 1023H1091" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><rect x="1095" y="994" width="154" height="58" rx="8" class="box or loss"/><text x="1172" y="1018.5" text-anchor="middle" class="b">Flow matching loss</text><text x="1172" y="1038.5" text-anchor="middle" class="s">v vs (noise − moves)</text><path d="M448 955V1053H517" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><circle cx="448" cy="955" r="3.5" class="f ink"/><rect x="520" y="1024" width="180" height="58" rx="8" class="box loss"/><text x="610" y="1048.5" text-anchor="middle" class="b">Value expert</text><text x="610" y="1068.5" text-anchor="middle" class="s">36 layers, own loss</text><path d="M30 871H14V1023H27" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><rect x="30" y="994" width="180" height="58" rx="8" class="box bl loss"/><text x="120" y="1018.5" text-anchor="middle" class="b">Future loss, × 0.1</text><text x="120" y="1038.5" text-anchor="middle" class="s">the 64 LM queries</text><path d="M305 980V991" class="w ink" stroke-width="2" marker-end="url(#m-ink)"/><rect x="220" y="994" width="180" height="58" rx="8" class="box loss"/><text x="310" y="1018.5" text-anchor="middle" class="b">Qwen’s own losses</text><text x="310" y="1038.5" text-anchor="middle" class="s">FAST tokens, text</text></g><g class="robot"><path d="M1064 1023H1091" class="w orange" stroke-width="2" marker-end="url(#m-orange)"/><rect x="1095" y="994" width="154" height="58" rx="8" class="box or loss"/><text x="1172" y="1018.5" text-anchor="middle" class="b">x ← x − v / 10</text><text x="1172" y="1038.5" text-anchor="middle" class="s">one small step</text><path d="M1172 994V954H948V268H861" class="w orange" stroke-width="3" marker-end="url(#m-orange)"/><text x="930" y="520" text-anchor="middle" class="orange turn">repeat 10 times</text><text x="985" y="30" class="lane plum">Not on the robot</text><text x="985" y="64" class="s">V-JEPA 2.1 and the later pictures</text><text x="985" y="91" class="s">the 64 LM queries</text><text x="985" y="118" class="s">the value expert</text><text x="985" y="145" class="s">every loss</text><text x="985" y="208" class="b">Qwen runs once.</text><text x="985" y="232" class="s">The action expert takes 10 small</text><text x="985" y="254" class="s">steps, and reads the 64 rows.</text></g><g class="train"><text x="985" y="30" class="lane plum">V-JEPA 2.1, training only</text><image x="985" y="50" width="78" height="78" href="assets/arch/now.jpg" clip-path="inset(0 round 6px)"><title>now</title></image><text x="1024" y="146" text-anchor="middle" class="s">now</text><path d="M1024 153V171" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><image x="1078" y="50" width="78" height="78" href="assets/arch/mid.jpg" clip-path="inset(0 round 6px)"><title>+0.8 s</title></image><text x="1117" y="146" text-anchor="middle" class="s">+0.8 s</text><path d="M1117 153V171" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><image x="1171" y="50" width="78" height="78" href="assets/arch/later.jpg" clip-path="inset(0 round 6px)"><title>+1.6 s</title></image><text x="1210" y="146" text-anchor="middle" class="s">+1.6 s</text><path d="M1210 153V171" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><rect x="985" y="175" width="264" height="51" rx="8" class="box pl"/><text x="1117" y="196" text-anchor="middle" class="b">V-JEPA 2.1, frozen</text><text x="1117" y="216" text-anchor="middle" class="s">ViT-L at 256 pixels</text><path d="M1045 226V255" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><rect x="985" y="259" width="120" height="51" rx="8" class="box pl"/><text x="1045" y="280" text-anchor="middle" class="b">1. The change</text><text x="1045" y="300" text-anchor="middle" class="s">z(later) − z(now)</text><path d="M1189 226V255" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><rect x="1129" y="259" width="120" height="51" rx="8" class="box pl"/><text x="1189" y="280" text-anchor="middle" class="b">2. Together</text><text x="1189" y="300" text-anchor="middle" class="s">z(now, later)</text><path d="M1014 310V333" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><path class="g plum" opacity="0.1" d="M993.5 352.5h4.8v4.8h-4.8zM986.5 359.5h4.8v4.8h-4.8zM993.5 366.5h4.8v4.8h-4.8zM993.5 373.5h4.8v4.8h-4.8zM1000 373.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.2" d="M1036 338.5h4.8v4.8h-4.8zM986.5 366.5h4.8v4.8h-4.8zM986.5 373.5h4.8v4.8h-4.8zM993.5 380.5h4.8v4.8h-4.8zM1000 380.5h4.8v4.8h-4.8zM986.5 387.5h4.8v4.8h-4.8zM993.5 387.5h4.8v4.8h-4.8zM1008 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.3" d="M993.5 338.5h4.8v4.8h-4.8zM986.5 345.5h4.8v4.8h-4.8zM993.5 345.5h4.8v4.8h-4.8zM1036 345.5h4.8v4.8h-4.8zM986.5 352.5h4.8v4.8h-4.8zM1036 352.5h4.8v4.8h-4.8zM1036 359.5h4.8v4.8h-4.8zM1000 366.5h4.8v4.8h-4.8zM986.5 380.5h4.8v4.8h-4.8zM1000 387.5h4.8v4.8h-4.8zM1014 387.5h4.8v4.8h-4.8zM1028 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.4" d="M1000 338.5h4.8v4.8h-4.8zM1028 338.5h4.8v4.8h-4.8zM1000 352.5h4.8v4.8h-4.8zM1028 352.5h4.8v4.8h-4.8zM993.5 359.5h4.8v4.8h-4.8zM1008 366.5h4.8v4.8h-4.8zM1008 380.5h4.8v4.8h-4.8zM1022 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.5" d="M986.5 338.5h4.8v4.8h-4.8zM1022 338.5h4.8v4.8h-4.8zM1000 345.5h4.8v4.8h-4.8zM1028 345.5h4.8v4.8h-4.8zM1000 359.5h4.8v4.8h-4.8zM1014 366.5h4.8v4.8h-4.8zM1036 366.5h4.8v4.8h-4.8zM1008 373.5h4.8v4.8h-4.8zM1036 373.5h4.8v4.8h-4.8zM1028 380.5h4.8v4.8h-4.8zM1036 380.5h4.8v4.8h-4.8zM1036 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.6" d="M1008 338.5h4.8v4.8h-4.8zM1014 338.5h4.8v4.8h-4.8zM1014 345.5h4.8v4.8h-4.8zM1022 345.5h4.8v4.8h-4.8zM1014 352.5h4.8v4.8h-4.8zM1014 359.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.7" d="M1008 359.5h4.8v4.8h-4.8zM1028 359.5h4.8v4.8h-4.8zM1028 366.5h4.8v4.8h-4.8zM1028 373.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.8" d="M1008 352.5h4.8v4.8h-4.8zM1022 352.5h4.8v4.8h-4.8zM1014 380.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.9" d="M1022 366.5h4.8v4.8h-4.8zM1022 380.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="1" d="M1008 345.5h4.8v4.8h-4.8zM1022 359.5h4.8v4.8h-4.8zM1014 373.5h4.8v4.8h-4.8zM1022 373.5h4.8v4.8h-4.8z"/><text x="1014" y="412" text-anchor="middle" class="s">0.8 s</text><path d="M1076 310V333" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><path class="g plum" opacity="0.1" d="M1062 359.5h4.8v4.8h-4.8zM1070 359.5h4.8v4.8h-4.8zM1062 373.5h4.8v4.8h-4.8zM1056 380.5h4.8v4.8h-4.8zM1048 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.2" d="M1098 338.5h4.8v4.8h-4.8zM1048 359.5h4.8v4.8h-4.8zM1048 366.5h4.8v4.8h-4.8zM1056 366.5h4.8v4.8h-4.8zM1070 366.5h4.8v4.8h-4.8zM1048 373.5h4.8v4.8h-4.8zM1056 387.5h4.8v4.8h-4.8zM1070 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.3" d="M1070 345.5h4.8v4.8h-4.8zM1098 345.5h4.8v4.8h-4.8zM1062 352.5h4.8v4.8h-4.8zM1090 352.5h4.8v4.8h-4.8zM1098 352.5h4.8v4.8h-4.8zM1098 359.5h4.8v4.8h-4.8zM1062 366.5h4.8v4.8h-4.8zM1048 380.5h4.8v4.8h-4.8zM1062 380.5h4.8v4.8h-4.8zM1062 387.5h4.8v4.8h-4.8zM1090 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.4" d="M1056 338.5h4.8v4.8h-4.8zM1062 338.5h4.8v4.8h-4.8zM1056 345.5h4.8v4.8h-4.8zM1062 345.5h4.8v4.8h-4.8zM1056 352.5h4.8v4.8h-4.8zM1070 352.5h4.8v4.8h-4.8zM1098 366.5h4.8v4.8h-4.8zM1056 373.5h4.8v4.8h-4.8zM1070 380.5h4.8v4.8h-4.8zM1090 380.5h4.8v4.8h-4.8zM1076 387.5h4.8v4.8h-4.8zM1098 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.5" d="M1048 338.5h4.8v4.8h-4.8zM1090 345.5h4.8v4.8h-4.8zM1048 352.5h4.8v4.8h-4.8zM1056 359.5h4.8v4.8h-4.8zM1076 359.5h4.8v4.8h-4.8zM1090 359.5h4.8v4.8h-4.8zM1076 366.5h4.8v4.8h-4.8zM1070 373.5h4.8v4.8h-4.8zM1098 373.5h4.8v4.8h-4.8zM1098 380.5h4.8v4.8h-4.8zM1084 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.6" d="M1084 338.5h4.8v4.8h-4.8zM1090 338.5h4.8v4.8h-4.8zM1076 352.5h4.8v4.8h-4.8zM1090 366.5h4.8v4.8h-4.8zM1076 380.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.7" d="M1070 338.5h4.8v4.8h-4.8zM1084 345.5h4.8v4.8h-4.8zM1090 373.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.8" d="M1076 338.5h4.8v4.8h-4.8zM1048 345.5h4.8v4.8h-4.8zM1084 352.5h4.8v4.8h-4.8zM1084 380.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.9" d="M1076 345.5h4.8v4.8h-4.8zM1084 373.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="1" d="M1084 359.5h4.8v4.8h-4.8zM1084 366.5h4.8v4.8h-4.8zM1076 373.5h4.8v4.8h-4.8z"/><text x="1076" y="412" text-anchor="middle" class="s">1.6 s</text><path d="M1158 310V333" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><path class="g plum" opacity="0.3" d="M1130 338.5h4.8v4.8h-4.8zM1180 338.5h4.8v4.8h-4.8zM1152 345.5h4.8v4.8h-4.8zM1172 345.5h4.8v4.8h-4.8zM1158 359.5h4.8v4.8h-4.8zM1144 373.5h4.8v4.8h-4.8zM1180 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.4" d="M1144 352.5h4.8v4.8h-4.8zM1152 352.5h4.8v4.8h-4.8zM1158 352.5h4.8v4.8h-4.8zM1138 366.5h4.8v4.8h-4.8zM1138 373.5h4.8v4.8h-4.8zM1130 380.5h4.8v4.8h-4.8zM1138 380.5h4.8v4.8h-4.8zM1144 380.5h4.8v4.8h-4.8zM1166 380.5h4.8v4.8h-4.8zM1166 387.5h4.8v4.8h-4.8zM1172 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.5" d="M1180 345.5h4.8v4.8h-4.8zM1180 352.5h4.8v4.8h-4.8zM1130 359.5h4.8v4.8h-4.8zM1138 359.5h4.8v4.8h-4.8zM1144 359.5h4.8v4.8h-4.8zM1152 359.5h4.8v4.8h-4.8zM1180 359.5h4.8v4.8h-4.8zM1158 380.5h4.8v4.8h-4.8zM1130 387.5h4.8v4.8h-4.8zM1144 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.6" d="M1138 345.5h4.8v4.8h-4.8zM1130 352.5h4.8v4.8h-4.8zM1166 359.5h4.8v4.8h-4.8zM1166 366.5h4.8v4.8h-4.8zM1172 366.5h4.8v4.8h-4.8zM1166 373.5h4.8v4.8h-4.8zM1172 373.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.7" d="M1144 338.5h4.8v4.8h-4.8zM1166 338.5h4.8v4.8h-4.8zM1166 352.5h4.8v4.8h-4.8zM1144 366.5h4.8v4.8h-4.8zM1158 366.5h4.8v4.8h-4.8zM1180 366.5h4.8v4.8h-4.8zM1152 380.5h4.8v4.8h-4.8zM1172 380.5h4.8v4.8h-4.8zM1138 387.5h4.8v4.8h-4.8zM1158 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.8" d="M1138 338.5h4.8v4.8h-4.8zM1152 338.5h4.8v4.8h-4.8zM1172 338.5h4.8v4.8h-4.8zM1130 345.5h4.8v4.8h-4.8zM1144 345.5h4.8v4.8h-4.8zM1158 345.5h4.8v4.8h-4.8zM1138 352.5h4.8v4.8h-4.8zM1172 352.5h4.8v4.8h-4.8zM1130 366.5h4.8v4.8h-4.8zM1152 366.5h4.8v4.8h-4.8zM1152 373.5h4.8v4.8h-4.8zM1180 373.5h4.8v4.8h-4.8zM1152 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.9" d="M1158 338.5h4.8v4.8h-4.8zM1166 345.5h4.8v4.8h-4.8zM1172 359.5h4.8v4.8h-4.8zM1130 373.5h4.8v4.8h-4.8zM1158 373.5h4.8v4.8h-4.8zM1180 380.5h4.8v4.8h-4.8z"/><text x="1158" y="412" text-anchor="middle" class="s">0.8 s</text><path d="M1220 310V333" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><path class="g plum" opacity="0.3" d="M1242 366.5h4.8v4.8h-4.8zM1192 373.5h4.8v4.8h-4.8zM1234 373.5h4.8v4.8h-4.8zM1242 380.5h4.8v4.8h-4.8zM1206 387.5h4.8v4.8h-4.8zM1228 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.4" d="M1206 338.5h4.8v4.8h-4.8zM1234 338.5h4.8v4.8h-4.8zM1228 352.5h4.8v4.8h-4.8zM1234 352.5h4.8v4.8h-4.8zM1214 359.5h4.8v4.8h-4.8zM1220 359.5h4.8v4.8h-4.8zM1228 359.5h4.8v4.8h-4.8zM1234 359.5h4.8v4.8h-4.8zM1206 366.5h4.8v4.8h-4.8zM1206 380.5h4.8v4.8h-4.8zM1192 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.5" d="M1200 338.5h4.8v4.8h-4.8zM1214 338.5h4.8v4.8h-4.8zM1220 338.5h4.8v4.8h-4.8zM1200 352.5h4.8v4.8h-4.8zM1220 366.5h4.8v4.8h-4.8zM1228 366.5h4.8v4.8h-4.8zM1206 373.5h4.8v4.8h-4.8zM1214 373.5h4.8v4.8h-4.8zM1242 373.5h4.8v4.8h-4.8zM1228 380.5h4.8v4.8h-4.8zM1242 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.6" d="M1192 338.5h4.8v4.8h-4.8zM1192 345.5h4.8v4.8h-4.8zM1206 345.5h4.8v4.8h-4.8zM1228 345.5h4.8v4.8h-4.8zM1234 345.5h4.8v4.8h-4.8zM1220 352.5h4.8v4.8h-4.8zM1192 380.5h4.8v4.8h-4.8zM1200 380.5h4.8v4.8h-4.8zM1234 380.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.7" d="M1200 345.5h4.8v4.8h-4.8zM1192 359.5h4.8v4.8h-4.8zM1242 359.5h4.8v4.8h-4.8zM1220 373.5h4.8v4.8h-4.8zM1228 373.5h4.8v4.8h-4.8zM1214 380.5h4.8v4.8h-4.8zM1200 387.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.8" d="M1228 338.5h4.8v4.8h-4.8zM1214 345.5h4.8v4.8h-4.8zM1220 345.5h4.8v4.8h-4.8zM1242 345.5h4.8v4.8h-4.8zM1192 352.5h4.8v4.8h-4.8zM1206 352.5h4.8v4.8h-4.8zM1242 352.5h4.8v4.8h-4.8zM1206 359.5h4.8v4.8h-4.8zM1234 366.5h4.8v4.8h-4.8zM1200 373.5h4.8v4.8h-4.8z"/><path class="g plum" opacity="0.9" d="M1242 338.5h4.8v4.8h-4.8zM1214 352.5h4.8v4.8h-4.8zM1200 359.5h4.8v4.8h-4.8zM1192 366.5h4.8v4.8h-4.8zM1200 366.5h4.8v4.8h-4.8zM1214 366.5h4.8v4.8h-4.8zM1220 380.5h4.8v4.8h-4.8zM1214 387.5h4.8v4.8h-4.8zM1220 387.5h4.8v4.8h-4.8zM1234 387.5h4.8v4.8h-4.8z"/><text x="1220" y="412" text-anchor="middle" class="s">1.6 s</text><text x="1117" y="440" text-anchor="middle" class="plum b">Targets: 64 cells × 1,024 each</text><path d="M1117 449V471" class="w plum" stroke-width="2" marker-end="url(#m-plum)"/><rect x="985" y="475" width="264" height="58" rx="8" class="box loss pl"/><text x="1117" y="499.5" text-anchor="middle" class="b">Future loss, × 0.1</text><text x="1117" y="519.5" text-anchor="middle" class="s">half the change, half together</text><path d="M1117 570V537" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><path class="g blue" opacity="0.3" d="M1000 603.5h4.8v4.8h-4.8zM1008 610.5h4.8v4.8h-4.8zM986.5 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.4" d="M1000 575.5h4.8v4.8h-4.8zM1028 575.5h4.8v4.8h-4.8zM1008 582.5h4.8v4.8h-4.8zM993.5 589.5h4.8v4.8h-4.8zM1014 589.5h4.8v4.8h-4.8zM1036 589.5h4.8v4.8h-4.8zM993.5 596.5h4.8v4.8h-4.8zM993.5 603.5h4.8v4.8h-4.8zM986.5 610.5h4.8v4.8h-4.8zM1022 610.5h4.8v4.8h-4.8zM1028 617.5h4.8v4.8h-4.8zM1036 617.5h4.8v4.8h-4.8zM993.5 624.5h4.8v4.8h-4.8zM1014 624.5h4.8v4.8h-4.8zM1022 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.5" d="M1014 582.5h4.8v4.8h-4.8zM1022 582.5h4.8v4.8h-4.8zM1000 596.5h4.8v4.8h-4.8zM1036 596.5h4.8v4.8h-4.8zM986.5 603.5h4.8v4.8h-4.8zM1036 603.5h4.8v4.8h-4.8zM993.5 610.5h4.8v4.8h-4.8zM1036 610.5h4.8v4.8h-4.8zM986.5 617.5h4.8v4.8h-4.8zM993.5 617.5h4.8v4.8h-4.8zM1014 617.5h4.8v4.8h-4.8zM1028 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.6" d="M1008 575.5h4.8v4.8h-4.8zM1014 575.5h4.8v4.8h-4.8zM993.5 582.5h4.8v4.8h-4.8zM1000 582.5h4.8v4.8h-4.8zM1036 582.5h4.8v4.8h-4.8zM986.5 589.5h4.8v4.8h-4.8zM1000 589.5h4.8v4.8h-4.8zM1008 589.5h4.8v4.8h-4.8zM1028 589.5h4.8v4.8h-4.8zM1014 596.5h4.8v4.8h-4.8zM1022 596.5h4.8v4.8h-4.8zM1028 596.5h4.8v4.8h-4.8zM1022 603.5h4.8v4.8h-4.8zM1014 610.5h4.8v4.8h-4.8zM1000 617.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.7" d="M986.5 575.5h4.8v4.8h-4.8zM993.5 575.5h4.8v4.8h-4.8zM1022 575.5h4.8v4.8h-4.8zM1036 575.5h4.8v4.8h-4.8zM1028 582.5h4.8v4.8h-4.8zM1022 589.5h4.8v4.8h-4.8zM1008 596.5h4.8v4.8h-4.8zM1008 603.5h4.8v4.8h-4.8zM1014 603.5h4.8v4.8h-4.8zM1028 603.5h4.8v4.8h-4.8zM1000 610.5h4.8v4.8h-4.8zM1028 610.5h4.8v4.8h-4.8zM1008 617.5h4.8v4.8h-4.8zM1022 617.5h4.8v4.8h-4.8zM1000 624.5h4.8v4.8h-4.8zM1008 624.5h4.8v4.8h-4.8zM1036 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.8" d="M986.5 582.5h4.8v4.8h-4.8zM986.5 596.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.3" d="M1070 582.5h4.8v4.8h-4.8zM1062 596.5h4.8v4.8h-4.8zM1062 603.5h4.8v4.8h-4.8zM1076 610.5h4.8v4.8h-4.8zM1098 610.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.4" d="M1070 575.5h4.8v4.8h-4.8zM1084 575.5h4.8v4.8h-4.8zM1048 582.5h4.8v4.8h-4.8zM1056 582.5h4.8v4.8h-4.8zM1084 589.5h4.8v4.8h-4.8zM1048 603.5h4.8v4.8h-4.8zM1056 610.5h4.8v4.8h-4.8zM1090 610.5h4.8v4.8h-4.8zM1084 617.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.5" d="M1076 575.5h4.8v4.8h-4.8zM1098 582.5h4.8v4.8h-4.8zM1098 589.5h4.8v4.8h-4.8zM1084 596.5h4.8v4.8h-4.8zM1098 596.5h4.8v4.8h-4.8zM1084 603.5h4.8v4.8h-4.8zM1084 610.5h4.8v4.8h-4.8zM1062 617.5h4.8v4.8h-4.8zM1070 624.5h4.8v4.8h-4.8zM1098 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.6" d="M1062 575.5h4.8v4.8h-4.8zM1090 575.5h4.8v4.8h-4.8zM1098 575.5h4.8v4.8h-4.8zM1048 589.5h4.8v4.8h-4.8zM1056 589.5h4.8v4.8h-4.8zM1062 589.5h4.8v4.8h-4.8zM1076 589.5h4.8v4.8h-4.8zM1048 596.5h4.8v4.8h-4.8zM1076 596.5h4.8v4.8h-4.8zM1090 596.5h4.8v4.8h-4.8zM1056 603.5h4.8v4.8h-4.8zM1070 603.5h4.8v4.8h-4.8zM1076 603.5h4.8v4.8h-4.8zM1090 603.5h4.8v4.8h-4.8zM1070 610.5h4.8v4.8h-4.8zM1048 617.5h4.8v4.8h-4.8zM1076 617.5h4.8v4.8h-4.8zM1098 617.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.7" d="M1048 575.5h4.8v4.8h-4.8zM1056 575.5h4.8v4.8h-4.8zM1062 582.5h4.8v4.8h-4.8zM1076 582.5h4.8v4.8h-4.8zM1084 582.5h4.8v4.8h-4.8zM1090 589.5h4.8v4.8h-4.8zM1056 596.5h4.8v4.8h-4.8zM1070 596.5h4.8v4.8h-4.8zM1048 610.5h4.8v4.8h-4.8zM1062 610.5h4.8v4.8h-4.8zM1070 617.5h4.8v4.8h-4.8zM1090 617.5h4.8v4.8h-4.8zM1056 624.5h4.8v4.8h-4.8zM1062 624.5h4.8v4.8h-4.8zM1076 624.5h4.8v4.8h-4.8zM1090 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.8" d="M1090 582.5h4.8v4.8h-4.8zM1070 589.5h4.8v4.8h-4.8zM1098 603.5h4.8v4.8h-4.8zM1056 617.5h4.8v4.8h-4.8zM1048 624.5h4.8v4.8h-4.8zM1084 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.3" d="M1152 575.5h4.8v4.8h-4.8zM1158 575.5h4.8v4.8h-4.8zM1130 596.5h4.8v4.8h-4.8zM1144 603.5h4.8v4.8h-4.8zM1172 603.5h4.8v4.8h-4.8zM1180 603.5h4.8v4.8h-4.8zM1152 610.5h4.8v4.8h-4.8zM1172 610.5h4.8v4.8h-4.8zM1138 617.5h4.8v4.8h-4.8zM1180 617.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.4" d="M1144 575.5h4.8v4.8h-4.8zM1166 575.5h4.8v4.8h-4.8zM1172 575.5h4.8v4.8h-4.8zM1130 589.5h4.8v4.8h-4.8zM1180 589.5h4.8v4.8h-4.8zM1138 596.5h4.8v4.8h-4.8zM1152 596.5h4.8v4.8h-4.8zM1166 596.5h4.8v4.8h-4.8zM1172 596.5h4.8v4.8h-4.8zM1180 596.5h4.8v4.8h-4.8zM1138 603.5h4.8v4.8h-4.8zM1152 603.5h4.8v4.8h-4.8zM1158 603.5h4.8v4.8h-4.8zM1130 617.5h4.8v4.8h-4.8zM1152 617.5h4.8v4.8h-4.8zM1172 617.5h4.8v4.8h-4.8zM1138 624.5h4.8v4.8h-4.8zM1172 624.5h4.8v4.8h-4.8zM1180 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.5" d="M1138 575.5h4.8v4.8h-4.8zM1180 575.5h4.8v4.8h-4.8zM1144 582.5h4.8v4.8h-4.8zM1158 582.5h4.8v4.8h-4.8zM1166 582.5h4.8v4.8h-4.8zM1180 582.5h4.8v4.8h-4.8zM1152 589.5h4.8v4.8h-4.8zM1158 589.5h4.8v4.8h-4.8zM1158 596.5h4.8v4.8h-4.8zM1130 603.5h4.8v4.8h-4.8zM1166 603.5h4.8v4.8h-4.8zM1130 610.5h4.8v4.8h-4.8zM1138 610.5h4.8v4.8h-4.8zM1158 610.5h4.8v4.8h-4.8zM1166 610.5h4.8v4.8h-4.8zM1144 617.5h4.8v4.8h-4.8zM1166 617.5h4.8v4.8h-4.8zM1152 624.5h4.8v4.8h-4.8zM1166 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.6" d="M1130 582.5h4.8v4.8h-4.8zM1138 582.5h4.8v4.8h-4.8zM1152 582.5h4.8v4.8h-4.8zM1166 589.5h4.8v4.8h-4.8zM1172 589.5h4.8v4.8h-4.8zM1158 617.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.7" d="M1130 575.5h4.8v4.8h-4.8zM1172 582.5h4.8v4.8h-4.8zM1138 589.5h4.8v4.8h-4.8zM1144 589.5h4.8v4.8h-4.8zM1144 596.5h4.8v4.8h-4.8zM1144 610.5h4.8v4.8h-4.8zM1130 624.5h4.8v4.8h-4.8zM1144 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.8" d="M1180 610.5h4.8v4.8h-4.8zM1158 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.3" d="M1214 575.5h4.8v4.8h-4.8zM1242 575.5h4.8v4.8h-4.8zM1192 582.5h4.8v4.8h-4.8zM1200 582.5h4.8v4.8h-4.8zM1214 582.5h4.8v4.8h-4.8zM1220 582.5h4.8v4.8h-4.8zM1228 589.5h4.8v4.8h-4.8zM1200 596.5h4.8v4.8h-4.8zM1228 617.5h4.8v4.8h-4.8zM1200 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.4" d="M1206 582.5h4.8v4.8h-4.8zM1242 582.5h4.8v4.8h-4.8zM1206 596.5h4.8v4.8h-4.8zM1220 596.5h4.8v4.8h-4.8zM1200 603.5h4.8v4.8h-4.8zM1200 610.5h4.8v4.8h-4.8zM1220 610.5h4.8v4.8h-4.8zM1228 610.5h4.8v4.8h-4.8zM1214 617.5h4.8v4.8h-4.8zM1206 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.5" d="M1206 575.5h4.8v4.8h-4.8zM1200 589.5h4.8v4.8h-4.8zM1234 589.5h4.8v4.8h-4.8zM1228 596.5h4.8v4.8h-4.8zM1234 596.5h4.8v4.8h-4.8zM1242 603.5h4.8v4.8h-4.8zM1192 610.5h4.8v4.8h-4.8zM1214 610.5h4.8v4.8h-4.8zM1200 617.5h4.8v4.8h-4.8zM1206 617.5h4.8v4.8h-4.8zM1234 617.5h4.8v4.8h-4.8zM1242 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.6" d="M1200 575.5h4.8v4.8h-4.8zM1220 575.5h4.8v4.8h-4.8zM1234 575.5h4.8v4.8h-4.8zM1228 582.5h4.8v4.8h-4.8zM1242 589.5h4.8v4.8h-4.8zM1242 596.5h4.8v4.8h-4.8zM1228 603.5h4.8v4.8h-4.8zM1242 610.5h4.8v4.8h-4.8zM1192 624.5h4.8v4.8h-4.8zM1220 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.7" d="M1192 575.5h4.8v4.8h-4.8zM1206 589.5h4.8v4.8h-4.8zM1214 596.5h4.8v4.8h-4.8zM1206 603.5h4.8v4.8h-4.8zM1214 603.5h4.8v4.8h-4.8zM1220 603.5h4.8v4.8h-4.8zM1206 610.5h4.8v4.8h-4.8zM1234 610.5h4.8v4.8h-4.8zM1192 617.5h4.8v4.8h-4.8zM1220 617.5h4.8v4.8h-4.8zM1242 617.5h4.8v4.8h-4.8zM1214 624.5h4.8v4.8h-4.8zM1228 624.5h4.8v4.8h-4.8zM1234 624.5h4.8v4.8h-4.8z"/><path class="g blue" opacity="0.8" d="M1228 575.5h4.8v4.8h-4.8zM1234 582.5h4.8v4.8h-4.8zM1192 589.5h4.8v4.8h-4.8zM1214 589.5h4.8v4.8h-4.8zM1220 589.5h4.8v4.8h-4.8zM1192 596.5h4.8v4.8h-4.8zM1192 603.5h4.8v4.8h-4.8zM1234 603.5h4.8v4.8h-4.8z"/><text x="1117" y="655" text-anchor="middle" class="blue">Predictions, one pass</text><path d="M1117 758V663" class="w blue" stroke-width="2" marker-end="url(#m-blue)"/><path d="M910 787H981" class="w blue" stroke-width="3" marker-end="url(#m-blue)"/><text x="946" y="754" text-anchor="middle" class="blue">future</text><text x="946" y="773" text-anchor="middle" class="blue">rows</text><rect x="985" y="762" width="264" height="50" rx="8" class="box bl"/><text x="1117" y="782.5" text-anchor="middle" class="b">Two small heads</text><text x="1117" y="802.5" text-anchor="middle" class="s">1,280 → 2,560 → 2 × 1,024</text></g></svg><!-- end arch --></div>
+  <p class="cap">The planned 4B model, not trained yet. Clip from BridgeData V2: “put the stuffed dog inside the pot”. <span class="train">In the first two target grids, darker cells changed more (measured here with V&#8209;JEPA&nbsp;2). The other grids only show shapes. </span><a href="assets/open-pi1-v2-arch.svg">Full size</a></p>
 </div>
 
 <div class="wrap">
-  <div id="main-compute">
-    <h3 class="sub3">Compute</h3>
-    <div class="gap" aria-label="Where the main run's compute comes from">
-      <div class="gaprow">
-        <h4>Main run<span>about 4,800 to 5,000 H100-hours</span></h4>
-        <div>
-          <div class="sbar">
-            <div class="seg momentum" style="flex:39"><b>Momentum</b><small>about 1,920</small></div>
-            <div class="seg nidus" style="flex:7;min-width:78px"><b>Nidus</b><small>350</small></div>
-            <div class="seg promised" style="flex:8;min-width:92px"><b>promised</b><small>400</small></div>
-            <div class="seg miss" style="flex:46"><b>still needed</b><small>about 2,300 to 2,700</small></div>
-          </div>
-          <div class="skey"><span><i class="momentum"></i><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a>, 8 H100s on GCP</span><span><i class="nidus"></i><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></span><span><i class="promised"></i>promised by a sponsor we will name soon</span><span><i class="miss"></i>still needed</span></div>
-          <p class="gsum">About half is covered. The full run is 750,000 steps, about 25 days on 8 H100s or about 13 on 16. We still need <b>about 2,300 to 2,700 H100-hours</b>, about 12 to 14 days on 8 H100s: 2,300 once the promised GPUs arrive, 2,700 without them. We train with FSDP2 across all the GPUs.</p>
-        </div>
-      </div>
-    </div>
+  <div id="main-future">
+    <h3 class="sub3">Predicting the future with V&#8209;JEPA 2.1</h3>
+    <p>V&#8209;JEPA&nbsp;2.1 is a frozen model from Meta that turns pictures into features, numbers that describe each part of a picture. 64 rows in our action expert predict how those features will change over the next 0.8 and 1.6 seconds, in one pass, and the actions read them.</p>
+    <p>V&#8209;JEPA&nbsp;2.1 never runs on the robot, and nothing is turned back into pictures. The 64 rows do run there, and add a little work.</p>
+    <table class="mix lic">
+      <tbody>
+        <tr><td>1-to-1 test at 1.7B, with V&#8209;JEPA&nbsp;2</td><td>+10.4 points at step 10,000, a clear lead. At the end 42.4% against 37.2%, which is within noise. One run each. <a href="jepa.html">Full test</a></td></tr>
+        <tr><td>Cleaner target with 2.1</td><td>Pixel noise moves the target by 0.9% of what real motion does, down from 40.6%.</td></tr>
+        <tr><td>Better actions from 2.1</td><td>Not shown. Level in a short test at 1.7B.</td></tr>
+        <tr><td>Trained at 4B</td><td>Not yet.</td></tr>
+      </tbody>
+    </table>
   </div>
 
   <div id="main-data">
     <h3 class="sub3">The data</h3>
-    <p><b>About 3,950 hours of recordings.</b> Most are robot demonstrations, from eight kinds of robot with one or two arms. The rest is human video and robot attempts marked right or wrong. This counts what we train on, after our filters. <a href="dataset.html">The dataset page</a> lists every set.</p>
-    <p>We packed about 830 hours of human video, and we train on 812 of them. About 550 of the packed hours are from Human-1M, where people's hands are tracked, and about 150 are from EgoDex, also with hand poses. The model learns to predict future frames from all of it, and wrist movements from the tracked hands. Robots predict 0.8 and 1.6 seconds ahead. Human video uses 0.6 and 1.2 seconds, because hands move faster.</p>
-    <p><b>Four new datasets are in the mix.</b> Galaxea R1 Lite (129 hours packed) and HABIT, two-arm Franka chores (124 hours), each get 1.45% of the draws. TRI Raiden gets 0.85% for its demonstrations (22 hours) and 0.5% for its 135 matched success and failure pairs. Every other robot set gives up a twentieth of its share to make room. EO-Data adds 91,416 questions about boxes and points.</p>
-    <p><b>Picture questions.</b> On every 4th step the model also trains on questions about pictures. Of these, 55.5% ask about boxes in Bridge pictures, 4% come from EO-Data and 5% are general questions about photos. This keeps the model good at finding objects.</p>
-    <p><b>The mix.</b> We choose how often the model sees each group. No robot is the main one. The cool-down is the last 12% of the steps, where the learning rate falls and robot demonstrations go up to 91.5%.</p>
+    <p><b>About 3,950 hours after our filters:</b> demonstrations from eight kinds of robot, human video, and robot attempts marked right or wrong. <a href="dataset.html">The dataset page</a> has every set, its hours and its licence.</p>
     <table class="mix num">
       <thead><tr><th>Group</th><th>Hours</th><th>Main mix</th><th>Cool-down</th></tr></thead>
       <tbody>
@@ -426,39 +552,13 @@
         <tr><td>Judge data, right and wrong attempts</td><td>107 h</td><td>10%</td><td>4%</td></tr>
       </tbody>
     </table>
-    <p><b>Some of what is in it, in packed hours:</b></p>
-    <ul class="hours">
-      <li><b>DROID</b><span>Franka · about 370 h</span></li>
-      <li><b>Fractal (RT-1)</b><span>Google robot · about 350 h</span></li>
-      <li><b>BC-Z</b><span>Google robot · about 150 h</span></li>
-      <li><b>SO-100 and SO-101</b><span>community sets · about 220 h</span></li>
-      <li><b>BridgeData V2</b><span>WidowX · about 75 h</span></li>
-      <li><b>ABC-130k</b><span>two YAM arms · about 900 h</span></li>
-      <li><b>FineART</b><span>two ALOHA arms · about 450 h</span></li>
-      <li><b>AgiBot World</b><span>two AgiBot G1 arms · about 350 h</span></li>
-      <li><b>Human-1M</b><span>tracked human hands · about 550 h</span></li>
-      <li><b>Galaxea R1 Lite</b><span>two R1 Lite arms · about 130 h</span></li>
-      <li><b>HABIT</b><span>two Franka arms · about 125 h</span></li>
-      <li><b>TRI Raiden</b><span>two YAM arms · about 27 h</span></li>
-      <li><b>Questions</b><span>5 to 6 million grounding and spatial questions</span></li>
-      <li><b>Reasoning</b><span>WidowX, Franka and SO-100/101 · about 5% of training draws</span></li>
+    <p class="dnote">The cool-down is the last 12% of the steps, where the learning rate falls.</p>
+    <ul class="dots">
+      <li><b>BC-Z leaves the mix at launch.</b> Its stored gripper command is wrong in 41% of the checked episodes where the jaws move. The table shows the mix before that, up to about 150 hours more.</li>
+      <li><b>SO&#8209;100 and SO&#8209;101 are balanced better,</b> with draws spread over 240 owners and half the samples mirrored. No full run has used this yet.</li>
+      <li><b>Everything is cleaned.</b> Filters drop frozen, jumpy and mislabelled clips, and <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a>&#8217;s Ivy checks samples.</li>
+      <li><b>Some copies stay private:</b> the non-commercial sets, SOAR, and two sets where people can be seen.</li>
     </ul>
-    <p><b>Licences.</b> Every set keeps its own licence.</p>
-    <table class="mix lic">
-      <tbody>
-        <tr><td>CC BY 4.0</td><td>DROID, RT-1 (Fractal), BC-Z, BridgeData V2, FMB, FineART, Human-1M, HABIT</td></tr>
-        <tr><td>Apache-2.0</td><td>SO-100 and SO-101 community sets, ABC-130k, MolmoAct2 YAM, MolmoAct Household and Tabletop, ArmnetBench, RoboColosseum, EO-Data</td></tr>
-        <tr><td>MIT</td><td>Stanford Hydra, RoboArena</td></tr>
-        <tr><td>CDLA-Permissive-2.0</td><td>HoloAssist</td></tr>
-        <tr><td>CC BY-NC-SA 4.0</td><td>AgiBot World, Galaxea R1 Lite (non-commercial, private)</td></tr>
-        <tr><td>CC BY-NC-ND 4.0</td><td>EgoDex (non-commercial, private)</td></tr>
-        <tr><td>CC BY-NC 4.0</td><td>EPIC-KITCHENS, TRI Raiden (non-commercial, private)</td></tr>
-        <tr><td>No data licence stated</td><td>SOAR (used with approval, private)</td></tr>
-      </tbody>
-    </table>
-    <p>We use the non-commercial sets and SOAR only for our own training and never pass them on. Human-1M and HABIT are open, but our copies also stay private for now, because people can be seen in them. We left out Something-Something v2: its research licence forbids public weights and mixing it with other data.</p>
-    <p>For comparison, OpenVLA trained on about 970,000 Open X-Embodiment clips and Octo on about 800,000, with light filtering. Ours is the same scale, cleaned with automatic filters and Ivy, and it trains on richer signals: flow matching, FAST tokens, future video, reasoning and a value expert.</p>
-    <p><b>Cleaned, and focused on the moments that matter.</b> Automatic filters drop wrong labels, frozen and still clips, jumps and dead pauses. Then <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a>&#8217;s Ivy watches samples of the clips with an open-weights vision model and checks that each instruction matches what the robot does and that each success or failure is marked right. In training, importance sampling puts more weight on contacts, grasps and changes of motion than on frames where the arm moves through empty air.</p>
   </div>
 </div>
 <div class="wide">
@@ -467,7 +567,7 @@
       <div class="dc"><div class="cv"><img src="assets/data/bridge.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>BridgeData V2</b><span class="cm">WidowX · 53k clips</span><p>The pilot clips, also joined back into about 3,100 long sessions.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/droid.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>DROID <i class="new">new</i></b><span class="cm">Franka · 75k clips</span><p>Hundreds of different rooms.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/fractal.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>Fractal (RT-1) <i class="new">new</i></b><span class="cm">Google robot · 87k clips</span><p>Everyday table-top tasks.</p></div></div>
-      <div class="dc"><div class="cv"><img src="assets/data/bcz.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>BC-Z <i class="new">new</i></b><span class="cm">Google robot · 39k clips</span><p>Many short table-top tasks.</p></div></div>
+      <div class="dc"><div class="cv"><img src="assets/data/bcz.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>BC-Z <i class="new">new</i></b><span class="cm">Google robot · 39k clips</span><p>Leaves the mix at launch: its gripper commands are often wrong.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/taco.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>Taco Play <i class="new">new</i></b><span class="cm">Franka · 3k clips</span><p>Play in a small kitchen scene. Packed, but not in the final mix.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/so100.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>LeRobot community <i class="new">new</i></b><span class="cm">SO-100/101 · 47k clips</span><p>Hundreds of sets people shared from a low-cost arm.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/molmoact.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>MolmoAct Household and Tabletop <i class="new">new</i></b><span class="cm">single arm · about 450k frames</span><p>Sinks, stoves, doors, wiping, folding and hanging.</p></div></div>
@@ -476,19 +576,20 @@
       <div class="dc"><div class="cv"><img src="assets/data/armnet.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">robot clips</span><b>ArmnetBench <i class="new">new</i></b><span class="cm">SO-101 · about 2.4k tries</span><p>Single-arm tries, wins and fails.</p></div></div>
       <div class="dc"><div class="cv qa"><p><i>Q</i> Where is the carrot?<br><i>A</i> a box around it</p><p><i>Q</i> What colour is the bus?<br><i>A</i> red</p></div><div class="ct"><span class="cg">image-text questions</span><b>The whole pilot question mix</b><span class="cm">various · 3.5M</span><p>Bridge questions, other robot scenes and everyday photos.</p></div></div>
       <div class="dc"><div class="cv qa"><p><i>Q</i> Point to free space left of the cup.<br><i>A</i> a point</p><p><i>Q</i> Is the bowl behind the can?<br><i>A</i> no</p></div><div class="ct"><span class="cg">image-text questions</span><b>Grounding and spatial questions <i class="new">new</i></b><span class="cm">various · 5.8M, ready</span><p>GQA, RoboPoint, Robo2VLM, RefSpatial and more, for a fresh stage 2a at 4B.</p></div></div>
-      <div class="dc"><div class="cv trip"><figure><img src="assets/data/bfuture0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/bfuture5.jpg" alt="" loading="lazy"><figcaption>+1 s</figcaption></figure><figure><img src="assets/data/bfuture10.jpg" alt="" loading="lazy"><figcaption>+2 s</figcaption></figure></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Future frames <i class="new">new</i></b><span class="cm">all robots · every clip</span><p>What the camera sees 0.8 and 1.6 seconds later (0.6 and 1.2 in human video), made during training with Wan 2.1. The pictures show the idea.</p></div></div>
-      <div class="dc"><div class="cv"><img src="assets/data/reasoning.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Reasoning chains</a> <i>ours</i></b><span class="cm">several · about 5% of draws</span><p>A plan and a thought for each step, in π1's format. They cover Bridge, MolmoAct, ArmnetBench and one SO-100 set. Hydra and FMB failed our final check, so only their robot data stays. The public Fractal table is now empty. The DROID, YAM and two SO-100 tables stay online as they were on 26 December, but we don't train on them.</p></div></div>
+      <div class="dc"><div class="cv trip"><figure><img src="assets/data/bfuture0.jpg" alt="" loading="lazy"><figcaption>now</figcaption></figure><figure><img src="assets/data/bfuture5.jpg" alt="" loading="lazy"><figcaption>+1 s</figcaption></figure><figure><img src="assets/data/bfuture10.jpg" alt="" loading="lazy"><figcaption>+2 s</figcaption></figure></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Future frames <i class="new">new</i></b><span class="cm">all robots · every clip</span><p>Later frames, turned into V&#8209;JEPA&nbsp;2.1 features. The pictures show the idea.</p></div></div>
+      <div class="dc"><div class="cv"><img src="assets/data/reasoning.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b><a href="https://huggingface.co/datasets/tarat122/open-pi-bridge-reasoning">Reasoning chains</a> <i>ours</i></b><span class="cm">several · about 5% of draws</span><p>A plan and a thought for each step. Five sources passed our check.</p></div></div>
       <div class="dc"><div class="cv"><img src="assets/data/failures.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Failures for the value expert <i class="new">new</i></b><span class="cm">four robots · about 107 h</span><p>Wins and fails from SOAR, RoboArena, RoboColosseum and TRI Raiden, plus fails from ArmnetBench.</p></div></div>
-      <div class="dc"><div class="cv"><img src="assets/data/practice.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Practice runs <i>ours</i> <i class="new">new</i></b><span class="cm">WidowX (sim) · about 2,400 runs</span><p>Pilot models trying tasks in the simulator. The main run does not use them, since we now have enough real failures.</p></div></div>
+      <div class="dc"><div class="cv"><img src="assets/data/practice.jpg" alt="" loading="lazy"></div><div class="ct"><span class="cg">video, reasoning and practice</span><b>Practice runs <i>ours</i> <i class="new">new</i></b><span class="cm">WidowX (sim) · about 2,400 runs</span><p>Pilot models trying tasks. Not used in the main run.</p></div></div>
     </div>
   </div>
 </div>
 
 <div class="wrap">
   <div class="donebox" id="main-prep">
-    <div class="dhead"><span class="dl">Data prep for the main run</span><span class="dpct" id="pct-prep">…</span></div>
+    <div class="dhead"><span class="dl">Getting the main run ready</span><span class="dpct" id="pct-prep">…</span></div>
     <div class="dbar"><i id="bar-prep"></i></div>
     <div class="prows" id="prep-rows"></div>
+    <details class="folded" id="prep-more" hidden><summary></summary><div class="prows" id="prep-done"></div></details>
     <p class="dnote" id="prep-left"></p>
   </div>
   <div class="donebox" id="main-small">
@@ -500,12 +601,11 @@
   <div id="main-goal">
     <h3 class="sub3">End goal</h3>
     <ul class="dots">
-      <li><b>Beat the pilot</b> on the same SimplerEnv WidowX tasks.</li>
-      <li><b>Work on more than one robot:</b> we test the Google robot tasks in SimplerEnv too, and check it doesn't fall apart on the others.</li>
-      <li><b>Show what each π1 idea adds:</b> reasoning on and off in the same model, and the value expert's effect on success.</li>
-      <li><b>Publish everything:</b> the full SimplerEnv suite on every final checkpoint, with the result of every episode.</li>
+      <li><b>Beat the pilot</b> on the same simulator tasks.</li>
+      <li><b>Work on more than one robot,</b> starting with the Google robot tasks.</li>
+      <li><b>Show what each idea adds,</b> such as reasoning on and off.</li>
+      <li><b>Publish every result,</b> down to each episode.</li>
     </ul>
-    <p class="dnote">Data from the two-armed YAM robot is now part of v2: about 900 hours from ABC-130k and 52 hours from MolmoAct2.</p>
   </div>
 
   <div id="main-progress">
@@ -517,13 +617,13 @@
   <div id="main-release">
     <h3 class="sub3">What we will release</h3>
     <ul class="dots">
-      <li><b>open-pi1-v2-2a:</b> Qwen3-4B after the fresh stage 2a, a model that learned to see starting from text only. It's useful on its own as a small robot-scene VLM.</li>
-      <li><b>open-pi1-v2:</b> the balanced multi-robot model after its cool-down, the last 12% of the steps, where the learning rate falls and the mix stays balanced. We use the same model for the SimplerEnv tests and as the one to fine-tune on a new arm, like an SO-101, a Franka or a LIBERO setup.</li>
-      <li><b>Every checkpoint along the way</b>, every 5,000 steps, each with its simulator score and its EMA weights.</li>
-      <li><b>The pilot checkpoints:</b> stage 2a, stage 2b and stage 3, so anyone can repeat the video comparison.</li>
-      <li><b>The cleaned data:</b> filter lists for every robot set, the grounding pool, every reasoning chain and every practice run.</li>
-      <li><b>The code and the logs:</b> training, evaluation and data scripts, and every training curve.</li>
+      <li><b>open-pi1-v2:</b> the final multi-robot model, ready to fine-tune on your arm.</li>
+      <li><b>open-pi1-v2-2a:</b> Qwen3-4B after it learned to see.</li>
+      <li><b>Checkpoints:</b> one every 5,000 steps, with its score, and the pilot's.</li>
+      <li><b>Data:</b> filter lists, questions, reasoning chains and practice runs.</li>
+      <li><b>Code and logs:</b> training, tests and every curve.</li>
     </ul>
+    <p class="dnote">The licence of the main run's weights is not decided yet, because some of its data is non-commercial.</p>
   </div>
 
   <!-- ============ PILOT RUN ============ -->
@@ -533,13 +633,12 @@
 
     <div id="pilot-why">
       <h3 class="sub3">Why a pilot</h3>
-      <p>The main run costs about 4,800 to 5,000 H100-hours, so we test the whole recipe small first. The pilot uses the same code and the same steps on one robot, the WidowX arm from BridgeData V2, with a 2.5B model. If an idea breaks, it breaks here for about 150 GPU-hours, not in the big run. It also answers one question early: does predicting the future (video) help the robot act better? To find out, we train the same model twice from the same start, once with video and once without.</p>
+      <p>The main run costs about 3,500 to 3,700 H100-hours, so we first tested the recipe small: the same code and steps on one robot, for about 150 GPU-hours. It also tested whether predicting video helps.</p>
     </div>
 
     <div id="pilot-model">
       <h3 class="sub3">The model</h3>
-      <p>Qwen3-1.7B, a text-only language model, learns to see through SigLIP 2, which turns each camera frame into 64 tokens. A new action expert of about 0.45B parameters turns what it sees into the arm's next 8 moves with flow matching. Stage 3 adds one extra target, what the camera will see 1 and 2 seconds later, and we test that part on its own against stage 2b.</p>
-      <p>Stage 4 continues stage 3 and adds three things to the same model. It learns to write a short plan before it acts, from our cleaned reasoning text on Bridge. A value expert learns how well things are going and how good each action is. With best-of-N, the model draws several action chunks and takes the one the value expert likes best. We use that only if the value expert passes its checks. Reasoning stays off at test time. Results will be posted; weights stay private for now.</p>
+      <p>Qwen3-1.7B learned to see through SigLIP 2, with 64 tokens a picture, and a 0.45B action expert turned that into the next 8 moves. Stage 3 added video prediction with Wan 2.1. Stage 4 added short plans and a value expert.</p>
     </div>
   </section>
 </div>
@@ -548,7 +647,7 @@
 <div class="wrap">
   <div id="pilot-data">
     <h3 class="sub3">The data</h3>
-    <p>One robot and three kinds of data. Sources and licences are in <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">docs/data.md</a>. We test in SimplerEnv, a simulator copy of the same robot and table, so no real robot is needed.</p>
+    <p>One robot, three kinds of data, tested in SimplerEnv, a simulator copy of the same robot and table. <a href="https://github.com/TarunTomar122/open-pi/blob/main/docs/data.md">Sources and licences</a></p>
   </div>
 </div>
 <div class="wide">
@@ -565,13 +664,13 @@
 
 <div class="wrap">
   <div id="pilot-goal">
-    <h3 class="sub3">What it should show</h3>
+    <h3 class="sub3">What it showed</h3>
     <ul class="dots">
-      <li><b>It learns to see:</b> after stage 2a, it boxes objects and answers picture questions, and those scores fall when we show it the wrong picture.</li>
-      <li><b>It learns to act:</b> after stage 2b, it picks up and moves things in the simulator on the standard SimplerEnv WidowX test.</li>
-      <li><b>Video helps, or it doesn't:</b> stage 3 against stage 2b at the same step, on the same test, up to 20,000 steps.</li>
-      <li><b>Reasoning and the value expert work at this size:</b> we test stage 4 at 22,000, 24,000, 26,000, 28,000 and 30,000 steps, and check the value expert before we let it choose actions.</li>
-      <li><b>Practice data for the main run:</b> the best pilot model tries our practice tasks in the simulator, and every win and fail becomes data for the main run's value expert.</li>
+      <li><b>It learned to see:</b> it boxes 69% of objects well.</li>
+      <li><b>It learned to act:</b> 37.2% of the simulator tries, with no practice there.</li>
+      <li><b>Video prediction</b> gave no clear gain.</li>
+      <li><b>Reasoning</b> gave no clear gain at this size.</li>
+      <li><b>Practice</b> on the test tasks lifted them from 40.3% to 76.4%.</li>
     </ul>
   </div>
 
@@ -583,9 +682,8 @@
 
   <div id="pilot-practice">
     <h3 class="sub3">Practice on the test tasks</h3>
-    <p><b>After four rounds of practice in the simulator, our pilot model finishes 76.4% of the standard test tries, up from 40.3%.</b> We restarted Stage 5 on 27 December. The robot practises the four SimplerEnv WidowX tasks at new random start positions, and each round trains on its successful tries. The 24 standard test positions are held out and never used to pick a round.</p>
-    <p>All four rounds practised in simulation on the same four test tasks, from new random starts, with the test starts held out. So this measures practice on the test tasks. It does not show that the robot can do new tasks. Our zero-shot score stays 37.2%.</p>
-    <p>In rounds 3 and 4 we also steered the wrist during practice, which helped the robot try the turns it rarely made on its own. We never steer it at test time.</p>
+    <p><b>Four rounds of practice lifted the score from 40.3% to 76.4%.</b> The robot practised the four test tasks from new start positions, and the 24 test positions were held out.</p>
+    <p>This measures practice on the test tasks, not new tasks, so our zero-shot score stays 37.2%. In rounds 3 and 4 we steered the wrist during practice, never at test time.</p>
     <table class="mix num">
       <thead><tr><th>Stage 2b model</th><th>Tries won</th><th>Score</th></tr></thead>
       <tbody>
@@ -606,7 +704,7 @@
         <tr><td>Eggplant in basket</td><td>11</td><td>39</td><td>39</td><td>43</td></tr>
       </tbody>
     </table>
-    <p>All six took the same test on the same A100 setup: 24 positions, 3 seeds and 4 tasks. On matched development starts, which are not the test starts, round 4 finishes 81.5%. Its loss on held-out Bridge recordings stayed the same (0.2354, against 0.2362 after round 3), so round 4 did not hurt its fit to real robot data. Stage 5 is done.</p>
+    <p class="dnote">Every model took the same test: 24 positions, 3 seeds and 4 tasks.</p>
   </div>
 </div>
 
@@ -645,7 +743,7 @@
     <h3 class="sub3">Sponsors</h3>
     <p>Thank you to <a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a>, <a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a> and <a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a> for the compute, to <a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a> for Ivy, which audits, filters and verifies our robot video, and to the sponsors we will name soon. None of this runs without you <span class="emo">🙏</span></p>
     <h3 class="sub3">Built on open work</h3>
-    <p class="credits-line"><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a> · <a href="https://droid-dataset.github.io/">DROID</a> · <a href="https://robotics-transformer1.github.io/">RT-1</a> · <a href="https://sites.google.com/view/bc-z/home">BC-Z</a> · <a href="https://github.com/huggingface/lerobot">LeRobot</a> and its community · <a href="https://huggingface.co/datasets/allenai/MolmoAct-Dataset">MolmoAct</a> · <a href="https://functional-manipulation-benchmark.github.io/">FMB</a> · <a href="https://sites.google.com/view/hydra-il-2023">Stanford Hydra</a> · <a href="https://huggingface.co/villekuosmanen">ArmnetBench</a> · <a href="https://robo-arena.github.io/">RoboArena</a> · <a href="https://huggingface.co/datasets/lerobot/abc_130k_v3_train">ABC-130k</a> · <a href="https://huggingface.co/datasets/lerobot/FineART">FineART</a> · <a href="https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta">AgiBot World</a> · <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">Human-1M</a> by NVIDIA · <a href="https://github.com/apple/ml-egodex">EgoDex</a> · <a href="https://epic-kitchens.github.io">EPIC-KITCHENS</a> · <a href="https://holoassist.github.io">HoloAssist</a> · <a href="https://github.com/rail-berkeley/soar">SOAR</a> · <a href="https://huggingface.co/datasets/RoboColosseum/RoboColosseum-25K">RoboColosseum</a> · <a href="https://huggingface.co/datasets/griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0">Galaxea</a> · <a href="https://huggingface.co/datasets/configinc/HABIT">HABIT</a> · <a href="https://huggingface.co/datasets/TRI-ML/raiden-multitask-teleop">TRI Raiden</a> · <a href="https://huggingface.co/datasets/IPEC-COMMUNITY/EO-Data1.5M">EO-Data</a> · <a href="https://robo-point.github.io/">RoboPoint</a> · <a href="https://huggingface.co/datasets/keplerccc/Robo2VLM-1">Robo2VLM</a> · <a href="https://zhoues.github.io/RoboRefer/">RefSpatial</a> · <a href="https://cs.stanford.edu/people/dorarad/gqa/">GQA</a> · <a href="https://google.github.io/localized-narratives/">Localized Narratives</a> · <a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a> · <a href="https://github.com/haosulab/ManiSkill">ManiSkill</a> · <a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3-1.7B</a> and <a href="https://huggingface.co/Qwen/Qwen3-4B-Base">Qwen3-4B</a> · <a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a> · <a href="https://www.pi.website/research/fast">FAST</a> · <a href="https://github.com/starVLA/starVLA">starVLA</a> · <a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">Wan 2.1</a> · <a href="https://huggingface.co/Embodied-CoT">Embodied CoT</a> · <a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a> · and the <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies.</p>
+    <p class="credits-line"><a href="https://rail-berkeley.github.io/bridgedata/">BridgeData V2</a> · <a href="https://droid-dataset.github.io/">DROID</a> · <a href="https://robotics-transformer1.github.io/">RT-1</a> · <a href="https://sites.google.com/view/bc-z/home">BC-Z</a> · <a href="https://github.com/huggingface/lerobot">LeRobot</a> and its community · <a href="https://huggingface.co/datasets/allenai/MolmoAct-Dataset">MolmoAct</a> · <a href="https://functional-manipulation-benchmark.github.io/">FMB</a> · <a href="https://sites.google.com/view/hydra-il-2023">Stanford Hydra</a> · <a href="https://huggingface.co/villekuosmanen">ArmnetBench</a> · <a href="https://robo-arena.github.io/">RoboArena</a> · <a href="https://huggingface.co/datasets/lerobot/abc_130k_v3_train">ABC-130k</a> · <a href="https://huggingface.co/datasets/lerobot/FineART">FineART</a> · <a href="https://huggingface.co/datasets/OpenWAM/AgiBotWorld-Beta">AgiBot World</a> · <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Human-1M-100K">Human-1M</a> by NVIDIA · <a href="https://github.com/apple/ml-egodex">EgoDex</a> · <a href="https://epic-kitchens.github.io">EPIC-KITCHENS</a> · <a href="https://holoassist.github.io">HoloAssist</a> · <a href="https://github.com/rail-berkeley/soar">SOAR</a> · <a href="https://huggingface.co/datasets/RoboColosseum/RoboColosseum-25K">RoboColosseum</a> · <a href="https://huggingface.co/datasets/griffinlabs/Galaxea-Open-World-Dataset-LeRobot-v3.0">Galaxea</a> · <a href="https://huggingface.co/datasets/configinc/HABIT">HABIT</a> · <a href="https://huggingface.co/datasets/TRI-ML/raiden-multitask-teleop">TRI Raiden</a> · <a href="https://huggingface.co/datasets/IPEC-COMMUNITY/EO-Data1.5M">EO-Data</a> · <a href="https://robo-point.github.io/">RoboPoint</a> · <a href="https://huggingface.co/datasets/keplerccc/Robo2VLM-1">Robo2VLM</a> · <a href="https://zhoues.github.io/RoboRefer/">RefSpatial</a> · <a href="https://cs.stanford.edu/people/dorarad/gqa/">GQA</a> · <a href="https://google.github.io/localized-narratives/">Localized Narratives</a> · <a href="https://github.com/simpler-env/SimplerEnv">SimplerEnv</a> · <a href="https://github.com/haosulab/ManiSkill">ManiSkill</a> · <a href="https://huggingface.co/Qwen/Qwen3-1.7B-Base">Qwen3-1.7B</a> and <a href="https://huggingface.co/Qwen/Qwen3-4B-Base">Qwen3-4B</a> · <a href="https://huggingface.co/google/siglip2-large-patch16-256">SigLIP 2</a> · <a href="https://www.pi.website/research/fast">FAST</a> · <a href="https://github.com/starVLA/starVLA">starVLA</a> · <a href="https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers">Wan 2.1</a> · <a href="https://github.com/facebookresearch/vjepa2">V&#8209;JEPA 2 and 2.1</a> · <a href="https://huggingface.co/Embodied-CoT">Embodied CoT</a> · <a href="https://github.com/allenzren/open-pi-zero">open-pi-zero</a> · and the <a href="https://www.pi.website/blog/pi1">π1 report</a> by Physical Intelligence, which this whole project studies.</p>
   </section>
 
   <footer>open-π1 is an unofficial learning project. It is not affiliated with or endorsed by Physical Intelligence. On this site, “we” means Tarat and Claude, Anthropic's AI model, who build this project together. Code under Apache-2.0.</footer>
@@ -653,6 +751,13 @@
 </main>
 </div>
 
+<script>
+// The model diagram: Training | On the robot.
+(function () {
+  var box = document.getElementById("arch"), bs = box.querySelectorAll(".switch button");
+  bs.forEach(function (b) { b.onclick = function () { box.dataset.mode = b.dataset.m; bs.forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); }); }; });
+})();
+</script>
 <script>
 // Stage lines and the "how far we are" bars, from progress.json.
 (function () {
@@ -681,7 +786,7 @@
     function show(i) {
       [].forEach.call(ol.children, function (x, j) { x.classList.toggle("sel", i === j); });
       var b = by[list[i][0]] || {}, txt = (b.detail || {}).text || "";
-      if (b.status_note) txt += " <b>Right now:</b> " + b.status_note + ".";
+      if (b.status_note) txt += (b.status === "done" ? " <b>Result:</b> " : " <b>Right now:</b> ") + b.status_note + ".";
       box.innerHTML = ""; box.appendChild(el("p", null, txt));
     }
     show(pick);
@@ -689,14 +794,15 @@
   function small(f) { return f > 0 && f < 0.1 ? (f * 100).toFixed(1) : Math.round(f * 100); }
   function pct(id, v) { var e = document.getElementById("pct-" + id), b = document.getElementById("bar-" + id); if (e) e.textContent = small(v) + "%"; if (b) b.style.width = (v * 100).toFixed(1) + "%"; }
   // One tracker: a row for each item. Returns the mean progress and the names still open.
-  function rows(items, id) {
-    var LBL = { done: "done", now: "now", next: "next", todo: "to do" }, box = document.getElementById(id), left = [], sum = 0;
+  // With foldId, finished items go into that closed list.
+  function rows(items, id, foldId) {
+    var LBL = { done: "done", now: "now", next: "next", todo: "to do" }, box = document.getElementById(id), fold = foldId && document.getElementById(foldId), left = [], sum = 0;
     items.forEach(function (it) {
       var f = it.status === "done" ? 1 : (it.status === "now" ? (it.progress || 0) : 0), r = el("div", "prow " + it.status), t = el("div");
       r.appendChild(el("span", "chip", LBL[it.status] || it.status));
       t.appendChild(el("b", null, it.name)); if (it.note) t.appendChild(el("p", null, it.note)); r.appendChild(t);
       r.appendChild(el("span", "pp", it.status === "stopped" ? "" : small(f) + "%"));
-      box.appendChild(r); sum += f;
+      (fold && it.status === "done" ? fold : box).appendChild(r); sum += f;
       if (it.status !== "done") left.push(it.name);
     });
     return { p: sum / items.length, left: left };
@@ -706,9 +812,11 @@
     now = (d.run_page || {}).now || {};
     var items = (d.v2_prep || {}).items || [];
     if (items.length && by.dt) {
-      var pr = rows(items, "prep-rows"), left = pr.left, pf = pr.p;
+      var pr = rows(items, "prep-rows", "prep-done"), left = pr.left, pf = pr.p;
+      var more = document.getElementById("prep-more"), n = items.length - left.length;
+      more.hidden = !n; more.querySelector("summary").textContent = "Show the " + n + " finished steps";
       pct("prep", pf);
-      document.getElementById("prep-left").textContent = left.length ? "Still to do: " + left.join("; ") + "." : "All data prep is done.";
+      document.getElementById("prep-left").textContent = left.length ? "" : "Everything is ready.";
       by.dt.status = pf >= 1 ? "done" : "now"; by.dt.progress = pf;
     }
     if (by.v2s) { document.getElementById("small-text").textContent = by.v2s.detail.text; rows(by.v2s.steps, "small-rows"); pct("small", by.v2s.progress || 0); }
@@ -719,6 +827,17 @@
     pct("pilot", p); pct("main", m); pct("all", 0.2 * p + 0.8 * m);
   }).catch(function () {});
 })();
+</script>
+<script>
+// "At a glance": the newest WidowX score of the live run, from jepa-tests.json.
+fetch("jepa-tests.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
+  var t = (d.tests || []).filter(function (x) { return x.id === "widowx"; })[0], last = null;
+  if (!t || !t.tries) return;
+  (d.saves || []).forEach(function (sv) { if ((t.hide || []).indexOf(sv.key) < 0 && typeof (t.results || {})[sv.key] === "number" && sv.step) last = sv; });
+  if (!last) return;
+  document.getElementById("glance-wx").textContent = (100 * t.results[last.key] / t.tries).toFixed(1) + "%";
+  document.getElementById("glance-wx-note").textContent = "live two-robot run in the WidowX simulator, step " + last.step.toLocaleString("en-US") + ", " + (/EMA/i.test(last.key) ? "EMA" : "raw") + " weights";
+}).catch(function () {});
 </script>
 </body>
 

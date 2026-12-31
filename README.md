@@ -9,17 +9,50 @@
 <a href="https://huggingface.co/tarat122"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-datasets-ffcc4d" alt="Hugging Face: datasets"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-lightgrey" alt="License: Apache 2.0"></a>
 
-Can one person build an open version of π1? π1 is the robot model Physical Intelligence released in December 2026. It looks at a table, works out the steps of a task and moves a robot arm to do them. They published a [report](https://www.pi.website/download/pi1.pdf) but no code, weights or data, so we are rebuilding it in the open with public data and donated GPUs. Everything we make (code, data, logs and checkpoints) goes public as we go.
+**Can one person build an open version of π1? We are finding out in public: a text-only Qwen3-4B learns to see through SigLIP 2, a flow-matching action expert moves the arm, and the model looks ahead by predicting V-JEPA 2.1 features in one pass.**
+
+π1 is the robot model Physical Intelligence released in December 2026. It looks at a table, works out the steps of a task and moves a robot arm to do them. They published a [report](https://www.pi.website/download/pi1.pdf) but no code, weights or data, so we are rebuilding it in the open with public data and donated GPUs. We never start from a ready-made vision-language model, and no video is generated. Everything we make (code, data, logs and checkpoints) goes public as we go.
 
 "We" means Tarat and Claude, Anthropic's AI model, who build this together. This is not an official project and is not Physical Intelligence's [openpi](https://github.com/Physical-Intelligence/openpi) repository.
 
-**Follow along:** the [project page](https://taruntomar122.github.io/open-pi/) has the plan, and the [run page](https://taruntomar122.github.io/open-pi/run.html) shows the live run, the best score and what comes next.
+Go deeper: the [project page](https://taruntomar122.github.io/open-pi/index.html) has the plan and the model diagram, the [V-JEPA note](https://taruntomar122.github.io/open-pi/jepa.html) has the architecture and our 1-to-1 test, the [run page](https://taruntomar122.github.io/open-pi/run.html) follows the live run, and the [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) lists every dataset.
 
-## Now, next, then
+---
 
-- **Now, getting v2 ready.** Our best pilot (v1) model finishes 37.2% of tries in SimplerEnv, a simulator copy of the robot and its table, with no training in the simulator. After four rounds of practice on the test tasks themselves, at new start positions, it finishes 76.4%, up from 40.3%; that is not a zero-shot score. In the last two rounds we steered the wrist during practice, never at test time. For v2, the 3,000-step dress rehearsal of the 4B model is finished and passed its main checks. The shortcut probe, the last data check, passed on the launch mix with no flags. The main run waits for our final go. While the 4B run waits for its machine, we train a 1.7B version of v2 for our friends' real SO-100 arms. On 29 December we stopped its first run, which used only WidowX data, and started a new one: about 60% SO-100 and SO-101 data and 40% Bridge, with the wrist camera on. It should end around 3 January. The policy is learning, and the new part that predicts the future has just begun to learn, after a fix on 29 December. Next come tests in our new [SO-101 simulator](https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_eval), on the same 288 WidowX tries as v1, and on the real arms.
-- **Next, the 5.4B generalist (v2).** 750,000 steps on about 3,950 hours of robot and human video from 8 kinds of robot, some with two arms.
-- **Then, a release for SO-100 and SO-101 arms.** v2 learns from about 220 hours of their community demos from the start; then we release a base model and a LeRobot kit on Hugging Face for these low-cost arms. A first version of the [kit](https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit) is written, with speed limits and a slow start, but it has not been tried on a real arm yet.
+## Headline results
+
+| What we tested | Result | How sure we are |
+|---|---|---|
+| Predicting V-JEPA 2 features, [1-to-1 against the pilot](https://taruntomar122.github.io/open-pi/jepa.html) | **42.4% against 37.2%** at the end (EMA weights), after +10.4 points at step 10,000 | The early lead is clear, the final gap is within noise. One run each |
+| V-JEPA 2.1 as the target, in place of V-JEPA 2 | pixel noise moves the target by **0.9%** of what real motion does, down from 40.6% | Measured on the encoders alone. Action loss was level in a short 1.7B test |
+| Fine-tuning the 1.7B v2 model on a new SO-101 arm (8 demos, 15 minutes, one GPU) | match with held-out demos **0.53 to 0.84** | 8 of 8 arms improved, on recordings. No real arm has tried it yet |
+| Pilot after four rounds of practice on the test tasks | **76.4%**, up from 40.3% | It practised these tasks from other start positions, so this is not a zero-shot score |
+| Pilot (2.5B), zero-shot in SimplerEnv | **37.2%** (107 of 288 tries) | 95% range 30% to 44% |
+
+SimplerEnv is a simulator copy of the WidowX robot and its table. Scores are the share of 288 tries finished. The 4B main model is not trained yet.
+
+## What we need
+
+**The main run still needs about 6 to 8 days on 8 H100s.**
+
+| Main run | Days on 8 H100s |
+|---|---|
+| Confirmed | 7 |
+| Committed | 4 to 5 |
+| **Still needed** | **6 to 8** |
+| Whole run, our estimate | about 18 to 19 (about 3,500 to 3,700 H100-hours) |
+
+- **Even 1 day on 8 H100s helps directly.** The run can stop and carry on from its last checkpoint on another machine with 8 GPUs.
+- **4 H100s help too,** with our tests and smaller runs.
+- **The total is an estimate.** The 4B model is not timed yet with the final code, and the launch drill will measure the real speed.
+
+Want to help? See [Compute](#compute) below.
+
+## Where we are
+
+- **Now:** the design of the 4B main run (v2) is final, and its 3,000-step rehearsal passed with our older video design. A 400-step launch drill comes next. Meanwhile, a 1.7B version trains on SO-100 and Bridge data for our friends' real SO-100 arms, until around 1 January.
+- **Next:** the main run, 750,000 steps on 8 kinds of robot and human video.
+- **Then:** a base model and a LeRobot [kit](https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit) for SO-100 and SO-101 arms. A first version of the kit is written, but no real arm has tried it yet.
 
 <details><summary><b>What the pilot taught us</b></summary>
 
@@ -30,11 +63,34 @@ Can one person build an open version of π1? π1 is the robot model Physical Int
 
 </details>
 
-## The idea
+---
+
+## How it works
 
 Most robot models start from a vision-language model someone else trained. π1 starts from a language model that has only read text, and teaches it to see using the robot's own actions. We copy that: a text-only Qwen3 model learns to see through a SigLIP 2 vision encoder, and a small action expert turns what it sees into the arm's next eight moves.
 
-![The open-π1 main run model](docs/assets/architecture-v2.png)
+We never use a ready-made vision-language model. The language model starts text-only in both runs.
+
+[![The open-π1 main run model: cameras go through SigLIP 2 into a text-only Qwen3-4B, an action expert reads every layer and predicts the next 8 moves, and V-JEPA 2.1 gives the future targets in training only](docs/assets/open-pi1-v2-arch.svg)](docs/assets/open-pi1-v2-arch.svg)
+
+## What is new in v2
+
+π1 predicts video. v2 predicts the features of V-JEPA 2.1 instead, a frozen vision model from Meta. **The 4B model has not been trained with this design yet**; the numbers come from the encoder alone or from our 1.7B model.
+
+| Part | What it does | Evidence so far |
+|---|---|---|
+| **64 future rows** in the action expert<br>`--jepa-future 1 --jepa-look 1` | Predict, in one pass, how each part of the picture will change in 0.8 and 1.6 seconds. The actions read them | The 1-to-1 test above, with V-JEPA 2 |
+| **V-JEPA 2.1** at 256 pixels as the target<br>`--jepa-side 256` | Replaces V-JEPA 2 | Pixel noise moves the target by 0.9% of what real motion does, down from 40.6%. Action error level |
+| **Joint target**<br>`--jepa-joint 0.5` | Also predicts now and later encoded together | Runs cleanly, gain not measured |
+| **64 LM future queries**, training only<br>`--jepa-lm-queries 0.1` | Train Qwen3 and SigLIP 2 on the same targets | Runs cleanly, gain not measured |
+| **Reasoning loss per plan**<br>`--reason-denom 390` | Averages the loss over each plan | Gradient spikes fell from 23 to 3 in 4,000 steps |
+| **SO-100 data**<br>`--so100-mirror 0.5 --so100-owner-power 0.5 --so100-cam-drop 0.2` | Mirrors half the samples, balances owners, sometimes hides the main camera | Code tested, no full run yet |
+
+V-JEPA 2.1 never runs on the robot, and nothing is turned back into pictures. The 64 rows do run there, and add a little work.
+
+The final code is on the [`v2-preflight`](https://github.com/TarunTomar122/open-pi/tree/v2-preflight) branch, with the fine-tune script [`tools/so100_kit/finetune.py`](https://github.com/TarunTomar122/open-pi/blob/v2-preflight/tools/so100_kit/finetune.py).
+
+---
 
 ## Two runs
 
@@ -42,10 +98,10 @@ Most robot models start from a vision-language model someone else trained. π1 s
 |---|---|---|
 | Language model | Qwen3-1.7B (about 2.5B in all) | Qwen3-4B (about 5.4B in all) |
 | Robots | one (WidowX, from BridgeData V2) | eight kinds, with one or two arms (Franka, Google robot, WidowX, SO-100/101, YAM, ALOHA, AgiBot G1, Galaxea R1 Lite) |
-| Adds | seeing, acting, predicting video, then reasoning and a value expert | memory of the last five seconds, with video, reasoning and the value expert from the start |
+| Adds | seeing, acting, predicting video, then reasoning and a value expert | memory of the last five seconds, with future prediction (V-JEPA 2.1 features instead of video), reasoning and the value expert from the start |
 | Data | about 53,000 Bridge clips | about 3,950 hours of robot and human video |
-| Compute | about 150 GPU-hours | about 4,800 to 5,000 H100-hours (about 25 days on 8 H100s, or about 13 on 16) |
-| Status | best score 37.2%; fixed rerun, then practice in simulation | code and data checked; 750,000 steps at batch 256; starting soon |
+| Compute | about 150 GPU-hours | about 3,500 to 3,700 H100-hours (about 18 to 19 days on 8 H100s, our estimate) |
+| Status | best score 37.2%; fixed rerun, then practice in simulation | design final, not trained yet; 750,000 steps at batch 256; a 400-step launch drill comes first |
 
 ## The data
 
@@ -63,6 +119,8 @@ Run v2 mixes eight kinds of robot, about 810 hours of human video and robot atte
 | Human video | 812 | 15% | 4.5% |
 | Judge data, right and wrong attempts | 107 | 10% | 4% |
 
+**BC-Z leaves the mix at launch.** In 41% of its episodes where the jaws move, the stored gripper command stays "open" while the jaws close or hold something. A model that copies it would learn the wrong command. Its 2.51% goes to the other robot demonstrations, and up to about 150 hours leave the mix. The table shows the mix before this change.
+
 Every set keeps its own licence. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) lists each one with its licence and says which stay private.
 
 ![Four clips from the training data](docs/assets/bridge-clips.gif)
@@ -77,6 +135,8 @@ Everything we prepare is on [Hugging Face](https://huggingface.co/tarat122):
 - [open-pi-bridge-sessions](https://huggingface.co/datasets/tarat122/open-pi-bridge-sessions): Bridge clips joined back into about 3,100 long sessions
 - [open-pi-bridge-frames](https://huggingface.co/datasets/tarat122/open-pi-bridge-frames) and [open-pi-fast](https://huggingface.co/datasets/tarat122/open-pi-fast): Bridge packed for training, and our action tokenizer
 - [open-pi-raw-bridge-data](https://huggingface.co/datasets/tarat122/open-pi-raw-bridge-data): the Bridge copy we started from
+
+---
 
 ## How we keep it honest
 
@@ -93,24 +153,16 @@ Everything we prepare is on [Hugging Face](https://huggingface.co/tarat122):
 - [docs/architecture.md](docs/architecture.md), [docs/data.md](docs/data.md), [docs/evaluation.md](docs/evaluation.md): the model, the data and the test in detail
 - [stages/](stages/): the code, one folder per stage
 
-## Read more
-
-- [notes/](notes/): plain-words notes, starting with [the big picture](notes/00-the-big-picture.md)
-- [PLAN.md](PLAN.md): the stage plan, budget and risks
-- [docs/decisions.md](docs/decisions.md): every choice we made and why (this file wins when others disagree)
-- [docs/architecture.md](docs/architecture.md), [docs/data.md](docs/data.md), [docs/evaluation.md](docs/evaluation.md): the model, the data and the test in detail
-- [stages/](stages/): the code, one folder per stage
-
 ## Compute
 
 Every GPU-hour and tool here was given to us. Thank you to everyone who backs this.
 
 - **[Barras Industries](https://barrasindustries.com/)** lent us a dedicated 80 GB A100 for two weeks. It trained stage 2b to step 18,800, about twice as fast per example as the university card we had, and it gave us our first real grasps.
 - **[Nidus](https://nidus.tech/)** gave us about 500 H100-hours on Modal. It keeps the pilot running while our university cluster is down and helps power the main run.
-- **[Momentum](https://www.momentumbots.io/)** gives us 8 H100s on GCP for the main run: full multi-robot Qwen3-4B training with memory, video prediction, reasoning and learning from failures.
+- **[Momentum](https://www.momentumbots.io/)** gives us 8 H100s on GCP for the main run: full multi-robot Qwen3-4B training with memory, future prediction, reasoning and learning from failures.
 - **[Interlatent](https://interlatent.com/)** gives us Ivy, which watches our multi-robot video clips with an open-weights vision model, so we can audit, filter and verify them before the main run learns from them.
 
-The pilot is covered. The main run is about half covered: Momentum's 8 H100s give about 1,920 H100-hours, Nidus about 350 more, and a sponsor we will name soon has promised about 400. We still need about 2,300 to 2,700 H100-hours (about 12 to 14 days on 8 H100s) to train all 750,000 steps without cutting them short.
+The pilot is covered. The main run still needs about 6 to 8 days on 8 H100s, as [What we need](#what-we-need) shows. A machine with 4 H100s helps too.
 
 Want to help? Email tomartarun2001@gmail.com.
 
@@ -131,7 +183,8 @@ This project depends on open work by others. Thank you to everyone who released 
 - [starVLA](https://github.com/starVLA/starVLA): a public recipe that trains a flow-matching action head on this data, whose data loader and simulator client our code follows.
 - [arXiv 2610.19825](https://arxiv.org/abs/2610.19825): the published model whose action-expert layout we copy.
 - [LeRobot](https://github.com/huggingface/lerobot): the dataset format, and a reference implementation of knowledge insulation that we check ours against.
-- [The Wan video compressor](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers): the frozen model that squeezes future frames into the small form the video part predicts.
+- [The Wan video compressor](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers): the frozen model that squeezes future frames into the small form the video part predicts, in run v1.
+- [V-JEPA 2 and 2.1](https://github.com/facebookresearch/vjepa2): the frozen vision models from Meta whose features run v2 learns to predict.
 - [Embodied Chain-of-Thought labels](https://huggingface.co/Embodied-CoT): the subtask labels, object boxes and gripper positions for BridgeData. They are not copied into this repository.
 - [open-pi-zero](https://github.com/allenzren/open-pi-zero): a public model trained on BridgeData, whose published score we must reproduce before we trust our own testing.
 - For run v2: DROID, RT-1 (Fractal), BC-Z, the LeRobot community sets, MolmoAct, FMB, Stanford Hydra, ArmnetBench, RoboArena, ABC-130k, FineART, AgiBot World, Human-1M, EgoDex, EPIC-KITCHENS, HoloAssist, SOAR, RoboColosseum, Galaxea, HABIT, TRI Raiden, EO-Data, RoboPoint, Robo2VLM, RefSpatial and GQA. The [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) credits each one with its licence.
