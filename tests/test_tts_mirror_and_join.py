@@ -250,6 +250,12 @@ def test_compiled_flow(ckpts):
     assert x["mirrored"] and np.abs(x["chunk_raw"] - y["chunk_raw"]).max() < 1e-2 and p.flow.plain_steps == 0 < p.flow.compiled_steps
 
 
+def test_profile_latency(ckpts):
+    """--profile-latency: the second call's language model counts as lm_ms, not as the value expert's."""
+    p = policy(ckpts, tts_mirror=1, tts_n=2, tts_pick="mean", profile_latency=1)
+    assert p.act_v2(**made_up(p))["mirrored"] and p.last_ms["lm_ms"] > 0 and p.last_ms["value_ms"] == 0
+
+
 def test_info_over_http(ckpts):
     p = policy(ckpts, tts_mirror=1, tts_n=2, tts_pick="mean")
     server = SS.Server(("localhost", 0), SS.make_handler(p))
@@ -316,7 +322,7 @@ def worker(src, dst):
 
 
 def torchrun(n, *cmd):
-    p = subprocess.run([sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1", f"--nproc_per_node={n}", *map(str, cmd)], cwd=REPO,
+    p = subprocess.run([sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "localhost", f"--nproc_per_node={n}", *map(str, cmd)], cwd=REPO,
                        env={**T2.ENV, "OMP_NUM_THREADS": "1"}, capture_output=True, text=True)
     assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-6000:]
     return p.stdout

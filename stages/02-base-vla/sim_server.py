@@ -835,6 +835,8 @@ class Policy:
         key = hashlib.sha256(b"mirror" + noise.cpu().numpy().tobytes()).hexdigest()[:15]
         noise = torch.randn(noise.shape, generator=torch.Generator().manual_seed(int(key, 16))).to(self.device)
         hold = inpainted(self.vla, TT.turned_back(first)) if first is not None else contextlib.nullcontext()
+        if self.latency is not None:
+            self.latency.flowed = False          # the language model starts again: its time is not the value expert's
         try:
             with FS.without_value(self.v2), hold:
                 x = TT.turned_back(self.drawn(other, noise, episode, step)["actions"])

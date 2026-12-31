@@ -21,7 +21,6 @@ All of them look for agreement. They remove draws that differ from the rest by c
 from __future__ import annotations
 
 from contextlib import contextmanager
-
 from types import SimpleNamespace
 
 import torch
