@@ -1,10 +1,11 @@
 // The two-robot real-arm run on run.html: its card at the top, its live charts (#now) and its checkpoint tests (#tests).
 // Live numbers come from jepa-metrics.json, which a script rewrites every hour:
-// { updated_utc, step, total_steps, status, attempts: [{ attempt, code, started_utc, train: [[step, flow, fvu]], val: [[step, flow, fvu, fvu_moving]] }] }
+// { updated_utc, step, total_steps, status, fork_step, attempts: [{ attempt, code, started_utc, train: [[step, flow, fvu]], val: [[step, flow, fvu, fvu_moving]] }],
+//   compare: { label, from_step, step, updated_utc, train, val } }   compare = the same run without the SO-100 fixes, after fork_step
 // Test results come from jepa-tests.json. Its "about" says how to add a save.
 (function () {
   "use strict";
-  var LINE = "#2f6690", DOTS = "#b4561f";
+  var LINE = "#2f6690", DOTS = "#b4561f", CMP = "#9b958a";
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function num(v) { return Math.round(v).toLocaleString("en-US"); }
@@ -30,7 +31,8 @@
     var W = Math.max(240, box.clientWidth), H = W < 520 ? 250 : 290, m = { l: 42, r: 14, t: 20, b: 44 };
     var rows = d.train.concat(d.val); if (!rows.length) return;
     var xs = rows.map(function (r) { return r[0]; }), last = Math.max.apply(null, xs);
-    var xt = nice(last, W < 420 ? 3 : 4), xMax = Math.min(d.total_steps, Math.ceil(last / xt) * xt);
+    var cl = d.compare && d.compare.train && d.compare.train.length ? d.compare.train[d.compare.train.length - 1][0] : 0, far = Math.max(last, cl);
+    var xt = nice(far, W < 420 ? 3 : 4), xMax = Math.min(d.total_steps, Math.ceil(far / xt) * xt);
     function X(v) { return m.l + (W - m.l - m.r) * v / xMax; }
     function Y(v) { return H - m.b - (H - m.t - m.b) * (v - o.lo) / (o.hi - o.lo); }
     var s = svg("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", tabindex: 0, "aria-label": o.label }, box);
@@ -45,12 +47,17 @@
       svg("line", { x1: X(FIX), x2: X(FIX), y1: H - m.b - 26, y2: H - m.b, stroke: "#a39d8d", "stroke-width": 1 }, s);
       svg("text", { x: X(FIX) + 5, y: H - m.b - 15, "class": "fix" }, s, "JEPA fix");
     }
+    var FORK = d.fork_step, cmp = d.compare && d.compare.train ? d.compare.train : [];
+    if (FORK && FORK < last) {
+      svg("line", { x1: X(FORK), x2: X(FORK), y1: H - m.b - 26, y2: H - m.b, stroke: "#a39d8d", "stroke-width": 1 }, s);
+      svg("text", { x: X(FORK) - 5, y: H - m.b - 15, "class": "fix", "text-anchor": "end" }, s, "SO-100 fixes");
+    }
     var id = "clip-" + box.id, clip = svg("clipPath", { id: id }, s), g = svg("g", { "clip-path": "url(#" + id + ")" }, s);
     svg("rect", { x: m.l, y: m.t, width: W - m.l - m.r + 4, height: H - m.t - m.b }, clip);
     function line(list, c, w) {
       if (list.length > 1) svg("path", { d: "M" + list.map(function (r) { return X(r[0]).toFixed(1) + " " + Y(r[col]).toFixed(1); }).join("L"), fill: "none", stroke: c, "stroke-width": w, "stroke-linejoin": "round", "stroke-linecap": "round" }, g);
     }
-    line(d.train, LINE, 2); line(d.val, DOTS, 1.5);
+    line(cmp, CMP, 1.5); line(d.train, LINE, 2); line(d.val, DOTS, 1.5);
     d.val.forEach(function (r) { svg("circle", { cx: X(r[0]), cy: Y(r[col]), r: 2.5, fill: DOTS }, g); });
 
     var cross = svg("line", { y1: m.t, y2: H - m.b, "class": "cross", visibility: "hidden" }, s), tip = el("div", "tip"), at = null;
@@ -60,9 +67,10 @@
       var near = closest(d.val, v), t = near && Math.abs(X(near[0]) - X(v)) < 9 ? closest(d.train, near[0]) : closest(d.train, v);
       if (!t) return;
       var val = near && Math.abs(near[0] - t[0]) <= 50 ? near : null, px = X(t[0]);
+      var c = cmp.length && t[0] > FORK ? closest(cmp, t[0]) : null; if (c && Math.abs(c[0] - t[0]) > 50) c = null;
       at = t[0]; cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("visibility", "visible");
       tip.textContent = "Step " + num(t[0]); tip.hidden = false;
-      [[t, LINE, "Demos it trains on"], [val, DOTS, "Demos it has never seen"]].forEach(function (k) {
+      [[t, LINE, "Demos it trains on"], [val, DOTS, "Demos it has never seen"], [c, CMP, "Without the fixes, demos it trains on"]].forEach(function (k) {
         if (!k[0]) return;
         var e = el("div"); e.style.setProperty("--c", k[1]); e.appendChild(el("b", null, k[0][col].toFixed(3))); e.appendChild(document.createTextNode(k[2])); tip.appendChild(e);
       });
@@ -87,6 +95,7 @@
       function item(text, c) { var e = el("span", null, text); e.style.setProperty("--c", c); k.appendChild(e); }
       item("Demos it trains on", LINE);
       if (d.val.length) item("Demos it has never seen", DOTS);
+      if (d.compare && d.compare.train && d.compare.train.length) item("The same run without the SO-100 fixes", CMP);
     });
   }
   // The run was resumed with a fix, so the file may hold several attempts. Join them into one curve: each attempt counts up to the first step of the next.
@@ -106,7 +115,7 @@
     var on = d.status === "running" && Date.now() - new Date(d.updated_utc) < 24 * 3.6e6;
     var done = d.step >= d.total_steps;
     var live = $("live"); live.textContent = done ? "Finished" : on ? "Training now" : "Our newest run"; live.classList.toggle("on", on && !done);
-    $("when").textContent = "Last updated: " + day(d.updated_utc, true);
+    $("when").textContent = "Last updated: " + day(d.updated_utc, true) + (d.compare && d.compare.step ? ". Without the fixes: step " + num(d.compare.step) : "");
     $("bar").style.width = (100 * d.step / d.total_steps).toFixed(1) + "%";
     if (l) {
       var falling = l[1] < 0.9 * f[1], score = l[2].toFixed(3);
