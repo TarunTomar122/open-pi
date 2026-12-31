@@ -1083,6 +1083,9 @@ class VLA(nn.Module):
                 if "jepa_both" in b:         # --jepa-joint
                     from jepa_future import joint_terms
                     out.update(joint_terms(self.jepa.predict_joint(feats), b, b["jepa_ok"]))
+            if "grasp_use" in b:            # --grasp-event-weight: training batches alone have it
+                from frontier import grasp_terms
+                out.update(grasp_terms(self.jepa.predict_grasp(feats), b))
             return out
         iv = None
         if bool(has.all()):

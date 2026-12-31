@@ -77,7 +77,7 @@ class Mirror:
         if not self.turns(s, draw):
             return s
         s = dict(s, **{k: np.ascontiguousarray(s[k][..., ::-1, :]) for k in PICTURES if s.get(k) is not None})
-        for k in ("state", "actions", "prev_action"):
+        for k in ("state", "actions", "prev_action", "grasp_evt"):          # grasp_evt: --grasp-event-weight (frontier.py)
             if s.get(k) is not None:
                 s[k] = np.array(s[k])
                 s[k][..., MIRROR] *= -1

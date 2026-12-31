@@ -192,6 +192,7 @@ from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_w
 from loader import BridgeFrames  # noqa: E402
 import data_quality as DQ  # noqa: E402
 import flow_parts as FP  # noqa: E402
+import frontier as FR  # noqa: E402
 import jepa_future as JF  # noqa: E402
 import so100_aug as SA  # noqa: E402
 
@@ -1513,6 +1514,7 @@ def parse_args(argv=None):
     JF.add_arguments(ap)
     DQ.add_arguments(ap)
     FP.add_arguments(ap)
+    FR.add_arguments(ap)
     pg = ap.add_argument_group("practice in the simulator (stage 5; stage5.py, V2.md section 5m)")
     pg.add_argument("--init-weights", default=None,
                     help="2b: start a new run (step 0, a fresh optimiser) from every weight of this stage-2b final.pt, weights/step<N>.pt or "
@@ -1720,6 +1722,7 @@ def parse_args(argv=None):
     SA.settle_arguments(a, ap.error)
     DQ.settle_arguments(a, ap.error)
     FP.settle_arguments(a, ap.error)
+    FR.settle_arguments(a, ap.error)
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
         ap.error("the v2 flags belong to stage 2b")
     if a.pack is None:
@@ -2285,7 +2288,7 @@ def check_resume_args(a, was_args):
         sys.exit(f"{e}, or use a new --run-id")
     if fixed:
         sys.exit(f"the checkpoint was made with {'; '.join(fixed)}; use a new --run-id")
-    free += SA.check_resume(a, was_args) + DQ.check_resume(a, was_args)
+    free += SA.check_resume(a, was_args) + DQ.check_resume(a, was_args) + FR.check_resume(a, was_args)
     if free:
         refuse_change(a, "; ".join(free))
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
@@ -2820,12 +2823,19 @@ def train(a, dist):
                           "run is private (sim_data)", flush=True)
             mine = RankSlice(sampler, a.batch, dist.rank, dist.world)
             read = NoContextText(src) if a.drop_context_text else src          # what the samples and their costs are read from
+            if FR.on(a):
+                read = FR.Tagged(read, a)
+                if a.offline_recap_frac:
+                    print(read.labels.report(a.offline_recap_frac, a.offline_recap_drop, a.offline_recap_min_eps), flush=True)
+                if a.grasp_event_weight:
+                    print(read.events(), flush=True)
             read = SA.StateJitter(read, a.so100_state_jitter, a.seed, a.state_clip) if a.so100_state_jitter else read
             if a.so100_mirror:
                 import v2_frames as VF
                 read = SA.Mirror(read, a.so100_mirror, a.seed, functools.partial(VF.fast_codes, fast))
             if a.so100_cam_drop:
                 read = SA.CamDrop(read, a.so100_cam_drop, a.seed, settings.get("wrist_dropout", 0.0))
+            read = FR.Last(read) if FR.on(a) else read
             per = dict(batch_size=a.micro_batch, drop_last=True)
             prices = functools.partial(LS.Costs, ask=bool(a.jepa_lm_queries)) if a.lm_nograd_split else W.DrawCosts
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
@@ -2843,6 +2853,8 @@ def train(a, dist):
                 print(check_balance(sampler, cost, a.batch, dist), flush=True)
             data, join = ((CountedSamples(read, prompter, settings, a.seed), counted_collate) if settings.get("reasoning") else
                           (W.V2Samples(read, prompter, settings, seed=a.seed), W.collate))
+            if FR.on(a):
+                data, join = FR.Samples(data, read, a, settings.get("act_dim") or V.ACT_DIM), FR.Collate(join)
             return src, iter(DataLoader(data, **per, **{"sampler" if per else "batch_sampler": mine},
                                         collate_fn=join, num_workers=workers, worker_init_fn=stay_through_a_stop,
                                         pin_memory=device == "cuda",
@@ -3431,6 +3443,7 @@ def train(a, dist):
     if jenc is not None:
         jepa_keys = JF.keys(a)
         sums.update({k: 0.0 for k in ("jepa", "n_jepa_steps", *jepa_keys)})
+    sums.update({k: 0.0 for k in FR.keys(a)})
     v2acc, by_source = {}, {}
     n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
     cuts = [0, 0]                                    # CUTS since the last log line
@@ -3469,7 +3482,7 @@ def train(a, dist):
         return to_device(dict(tb[k_b], **V.host_parts(tb[k_b], bool(a.sparse_last_lm))) if a.pack else tb[k_b], device)
 
     def robot_numbers():
-        nonlocal jacc
+        nonlocal jacc, gacc
         f_sum = fl_sum = v_sum = vid_sum = sf_sum = 0.0
         ok0, dr0, vb0 = sums["fast_ok"], sums["dropped"], vbins.copy()
         for o, sources, n_fast_dropped in robot_got:
@@ -3488,6 +3501,8 @@ def train(a, dist):
                 vbins[1] += o["video_bin_n"]
             if jenc is not None:
                 jacc = {k: v + (o[k] if k in o or not frozen else 0.0) for k, v in jacc.items()}      # frozen: no LM_KEYS
+            if a.grasp_event_weight:
+                gacc = {k: v + o[k] for k, v in gacc.items()}
             f_sum += o["fast_sum"]
             fl_sum += o["flow_sum"]
             v_sum += o["vit_sum"]
@@ -3510,6 +3525,9 @@ def train(a, dist):
             if n_jepa:
                 losses_now["jepa"] = jacc["jepa_sum"] / n_jepa
                 sums["n_jepa_steps"] += 1
+        if a.grasp_event_weight:
+            for k, v in zip(gacc, dist.sum(list(gacc.values()))):
+                sums[k] += v
         if v2t is not None:
             if n_reason:
                 losses_now["reason"] = v2acc.pop("reason_sum", 0.0) / n_reason
@@ -3646,6 +3664,12 @@ def train(a, dist):
                     joint, ask_lm = JF.joint_share(a, step), bool(a.jepa_lm_queries) and not frozen      # the LM stands still after --freeze-backbone-at
                     n_jepa, *n_lm = dist.sum([JF.count(rb, human=a.jepa_human_weight), *([JF.count(rb, JF.lm_ok, a.jepa_human_weight)] if ask_lm else [])])
                     jacc = dict.fromkeys(jepa_keys, 0.0)
+                if a.offline_recap_frac:
+                    for k, v in zip(FR.RECAP_KEYS, dist.sum(FR.counts(rb))):
+                        sums[k] += v
+                if a.grasp_event_weight:
+                    grasp_use = [FR.use_rows(b, step, a) for b in rb]
+                    n_grasp, gacc = dist.sum([float(sum(u.sum() for u in grasp_use))])[0], dict.fromkeys(FR.GRASP_KEYS, 0.0)
 
                 def lm_future(b, o):
                     """--jepa-lm-queries: what this micro-batch's rows behind the LM add to the loss. Their terms go into o, without a graph."""
@@ -3699,6 +3723,8 @@ def train(a, dist):
                         if ask_lm:
                             hidden = JF.hidden_fast(on_cpu, step, a.jepa_lm_hide_fast, a.seed)
                             b["jepa_lm"] = vla.jepa_lm.ask(b, vla.n_image, V.up(hidden, device), vla.expert.fast, (on_cpu, hidden) if asked_fast else None)
+                    if a.grasp_event_weight:
+                        b = dict(b, grasp_use=V.up(grasp_use[k_b], device))
                     if a.lm_nograd_split and not frozen:
                         b = dict(b, lm_split=LS.Split(on_cpu, use_vit, b.get("jepa_lm"), bool(a.sparse_last_lm), device))
                         agg["quiet"], agg["split"] = agg.get("quiet", 0) + b["lm_split"].none, agg.get("split", 0) + len(b["lm_split"].want)
@@ -3708,7 +3734,7 @@ def train(a, dist):
                         b = dict(b, late=True)
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
-                    with amp:
+                    with amp, FR.conditioned(vla, b):          # conditioned: --offline-recap-frac's labels, if b has any
                         if v2t is not None:
                             o = v2t.robot_loss(b, gen, step, train_vision=vision_on, vit=use_vit,
                                                video_gen=vgen if with_video else None, teacher=teacher,
@@ -3730,6 +3756,8 @@ def train(a, dist):
                             loss = loss + a.jepa_weight * ((1 - joint) * o["jepa_sum"] + joint * o["jepa_joint_sum"]) / max(n_jepa, 1)
                         elif "jepa_sum" in o:
                             loss = loss + a.jepa_weight * o["jepa_sum"] / max(n_jepa, 1)
+                        if "grasp_sum" in o:
+                            loss = loss + a.grasp_event_weight * o["grasp_sum"] / max(n_grasp, 1)
                         if "jepa_lm" in b and not back:
                             loss = loss + lm_future(b, asked)
                         if "text_in" in b and not back:
@@ -3949,6 +3977,7 @@ def train(a, dist):
                         extra["jepa_joint_share"] = round(JF.joint_share(a, step - 1), 5)
                     if a.jepa_lm_queries:
                         extra["jepa_lm_weight"] = 0.0 if frozen else round(JF.lm_weight(a, step - 1), 6)
+                extra.update(FR.shares(sums))
                 if venc is not None:     # the encoder's share of the step (it runs before each forward pass)
                     extra.update(video_encode_s=round(venc.seconds / agg["n"], 4),
                                  video_encoded_frames=round(venc.frames / agg["n"], 1), video_fallbacks=venc.fallbacks)
@@ -3974,6 +4003,7 @@ def train(a, dist):
                       + (f"; {extra['jepa_fvu_clean']:.4f} where they read the clean action" if "jepa_fvu_clean" in extra else "")
                       + (f"; now and then as one clip: cosine {extra['jepa_joint_cos']:.4f} (now alone: {extra['jepa_joint_copy_cos']:.4f})" if "jepa_joint_cos" in extra else "")
                       + (f"; from the LM: {extra['jepa_lm_fvu']:.4f} unexplained, weight {extra['jepa_lm_weight']:.4g}" if "jepa_lm_fvu" in extra else "")
+                      + FR.line(extra)
                       + (f" | encoder {extra['video_encode_s']:.3f} s, {extra['video_encoded_frames']:.0f} frames a step on GPU 0"
                          if "video_encode_s" in extra else "")
                       + (f" | peak {extra['peak_gib']} GiB" if "peak_gib" in extra else ""), flush=True)

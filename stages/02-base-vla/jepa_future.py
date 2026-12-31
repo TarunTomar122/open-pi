@@ -111,6 +111,7 @@ def settings(a) -> dict | None:
     return dict(tokens=int(a.get("jepa_tokens") or OFF["jepa_tokens"]), dim=TINY_DIM if a.get("tiny") else MODELS[a["jepa_model"]]["dim"],
                 look=bool(a.get("jepa_look")),          # none: a checkpoint from before 29 Dec (evening), whose rows are blind
                 **(dict(joint=True) if a.get("jepa_joint") else {}),
+                **(dict(grasp=int(a.get("act_dim") or 7)) if a.get("grasp_event_weight") else {}),          # --grasp-event-weight (frontier.py)
                 **(dict(lm=dict(layer=int(a.get("jepa_lm_layer") or OFF["jepa_lm_layer"]))) if a.get("jepa_lm_queries") else {}))
 
 
@@ -531,7 +532,7 @@ def own_cells(v, is_img, n_image, grid):
 
 
 class JepaRows(nn.Module):
-    def __init__(self, width, n_layers, tokens=64, dim=1024, look=False, look_dim=None, joint=False):
+    def __init__(self, width, n_layers, tokens=64, dim=1024, look=False, look_dim=None, joint=False, grasp=0):
         super().__init__()
         check_tokens(tokens)
         self.tokens, self.dim, self.layer = int(tokens), int(dim), max(1, round(0.75 * n_layers))
@@ -554,6 +555,10 @@ class JepaRows(nn.Module):
             for m in (self.joint[1], self.joint[3]):
                 nn.init.normal_(m.weight, std=0.02)
                 nn.init.zeros_(m.bias)
+        self.grasp = None
+        if grasp:                              # last of all. --grasp-event-weight: how many action slots its head predicts; only training runs it
+            from frontier import GraspHead
+            self.grasp = GraspHead(width, grasp)
 
     def rows(self, act_pos, is_open=None, keep=None, given=None, cells=None, two_way=None) -> dict:
         """What ActionExpert.forward takes as `video`: these rows in the clean frame's slot, all at the place after the last action. cells: own_cells
@@ -572,6 +577,10 @@ class JepaRows(nn.Module):
     def predict_joint(self, feats):
         """[B, frames, tokens, dim] what V-JEPA 2 makes of now and each future frame as one clip (--jepa-joint)."""
         return self.joint(feats[self.layer]).float().unflatten(-1, (N_FUTURE, self.dim)).transpose(1, 2)
+
+    def predict_grasp(self, feats):
+        """[B, action slots] how far the arm moves until its gripper next changes (--grasp-event-weight; frontier.py)."""
+        return self.grasp(feats[self.layer])
 
     def terms(self, pred, b, flow=None, flow_n=None) -> dict:
         """jepa_sum: the micro-batch's FVU, added over the frames with a target (count() is their number). For the log: the squared errors and
@@ -777,14 +786,14 @@ def lm_terms(b, share=0.0) -> dict:
     return out
 
 
-def make_parts(width, n_layers, look_dim, lm_width, joint=False, lm=None, **s):
+def make_parts(width, n_layers, look_dim, lm_width, joint=False, lm=None, grasp=0, **s):
     """(JepaRows, LmQueries or None) for settings(): each from a random stream of its own, so nothing else in the model starts differently with
     them, and the rows start alike with and without the later flags. width, n_layers: the expert's; look_dim, lm_width: the LM's."""
     def made(seed, make):
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(seed)
             return make()
-    return (made(2468, lambda: JepaRows(width, n_layers, look_dim=look_dim, joint=joint, **s)),
+    return (made(2468, lambda: JepaRows(width, n_layers, look_dim=look_dim, joint=joint, grasp=grasp, **s)),
             None if lm is None else made(8642, lambda: LmQueries(lm_width, n_layers, joint=joint, **s, **lm)))
 
 
@@ -1058,7 +1067,7 @@ def new_rows(ck: dict, vla, opt) -> dict:
 
 
 # ---------- A checkpoint without the joint head or the LM's queries goes on with them, or the other way round ----------
-LATER = ("jepa.joint.", "jepa_lm.")
+LATER = ("jepa.joint.", "jepa.grasp.", "jepa_lm.")
 
 
 def part_clock(flag, start, a, was: dict, step) -> int:
@@ -1112,7 +1121,7 @@ def fit_parts(ck: dict, vla, opt, table=None) -> tuple[dict, str]:
         param_groups.append(dict(at[kept][1], params=list(range(n, n + len(g))), name=now["name"]))
         n += len(g)
     out["opt"] = dict(ck["opt"], state=state, param_groups=param_groups)
-    what = lambda ks: " and ".join(["the joint target's head"] * any(".joint." in k for k in ks) + ["the LM's queries"] * ("jepa_lm.query" in ks))
+    what = lambda ks: " and ".join(["the joint target's head"] * any(".joint." in k for k in ks) + ["the next grasp's head"] * any(k.startswith("jepa.grasp.") for k in ks) + ["the LM's queries"] * ("jepa_lm.query" in ks))
     said = "; ".join(f"{what(ks)} {does} ({len(ks)} weights)" for ks, does in ((new, "start new"), (gone, "end here")) if ks)
     return out, said + "; every other weight, average and optimiser state goes on"
 

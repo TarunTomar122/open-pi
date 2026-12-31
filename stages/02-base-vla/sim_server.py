@@ -56,7 +56,8 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
               "widowx" tag, the Bridge numbers padded to 32), with
                 --quality q       the quality token (default 0: behaviour cloning. In training q stays 0 on
                                   demonstrations unless --quality-start is reached, and only failures see a q
-                                  above 0, so 1.0 needs a run whose quality token was switched on)
+                                  above 0, so 1.0 needs a run whose quality token was switched on, or one trained with
+                                  --offline-recap-frac: there 1 asks for the quick demonstrations' way)
                 --reasoning m     off (default), subtask (the model writes its subtask first) or on
                                   (effort, think, subtask, memory and motion on P13's cadence: a task
                                   step every 8 frames, motion steps in between; the memory it writes
@@ -563,7 +564,8 @@ def load_model(args):
                      tags=(a.get("fast_settings") or {}).get("tags"),     # the robot tags' OPI_V2_TAGS; None: not a v2-mix run
                      trained=a.get("fast_settings"), fast_files=a.get("fast_files"), key_stats=a.get("key_stats"), quality_start=a.get("quality_start"), fail_policy=a.get("fail_policy"),
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")},
-                     **(dict(jepa_bidir=float(a["jepa_bidir"])) if a.get("jepa_future") and a.get("jepa_bidir") else {}))
+                     **(dict(jepa_bidir=float(a["jepa_bidir"])) if a.get("jepa_future") and a.get("jepa_bidir") else {}),
+                     **(dict(offline_recap=float(a["offline_recap_frac"])) if a.get("offline_recap_frac") else {}))
 
 
 class Policy:
@@ -868,7 +870,10 @@ class Policy:
         for the WidowX; named: --robot was given."""
         out, was = [], self.info.get("trained") or {}
         start = self.info.get("quality_start")
-        if self.quality and start is not None and self.info["step"] <= start and self.info.get("fail_policy") != "low_q":
+        if self.info.get("offline_recap"):          # train.py --offline-recap-frac: its labels, whatever quality_start says (frontier.py)
+            if self.quality not in (-1.0, 0.0, 1.0):
+                out.append(f"--quality {self.quality:g}: this run trained the quality token at 1 (the quick demonstrations), -1 (the others) and 0 (no label) only")
+        elif self.quality and start is not None and self.info["step"] <= start and self.info.get("fail_policy") != "low_q":
             out.append(f"--quality {self.quality:g}: the quality token stayed at 0 up to step {start:,}, and this is step {self.info['step']:,}")
         tags = rn.tags(was.get("tags") == "split") if rn is not None else []
         if rn is not None and self.robot not in tags and (was.get("tags") or not named):      # a WidowX store (soar) needs no --robot
@@ -1267,7 +1272,7 @@ def main():
     ap.add_argument("--profile-latency", type=int, choices=[0, 1], default=0, help="1: print where each call's time goes (and in /health)")
     ap.add_argument("--self-test", action="store_true", help="time a few calls on a made-up frame and exit")
     g2 = ap.add_argument_group("run v2 (a run-v2 checkpoint only; a v1 one refuses them)")
-    g2.add_argument("--quality", type=float, default=None, help="the quality token q (default 0 = BC; above 0 only for a run that passed --quality-start)")
+    g2.add_argument("--quality", type=float, default=None, help="the quality token q (default 0 = BC; above 0 only for a run that passed --quality-start or had --offline-recap-frac, which 1 is for)")
     g2.add_argument("--reasoning", default=None, choices=["off", "subtask", "on"], help="written reasoning (default off)")
     g2.add_argument("--best-of", type=int, default=None, help="value-guided Best-of-N: N chunks, the best by Q (default 1)")
     g2.add_argument("--best-of-pick", default=None, choices=["mean", "q25"], help="rank by E[Q] (default) or its 25th percentile")
@@ -1313,6 +1318,9 @@ def main():
               flush=True)
     if policy.v2 is not None:
         v = i["v2"]
+        if i.get("offline_recap"):
+            print(f"trained with --offline-recap-frac {i['offline_recap']:g}: --quality 1 asks for the quick demonstrations' way, 0 (the default) for all of them; "
+                  f"now {v['quality']:g}", flush=True)
         print(f"== run v2 | {v['history']} past frames at {v['past_seconds']} s | q {v['quality']} | reasoning {v['reasoning']} | "
               f"best of {v['best_of']} ({v['best_of_pick']}) | action scale {i['action_scale']} | cfg {v['cfg_scale']} | robot {v['embodiment']}"
               + (f" ({v['stats_key']}, horizon {v['horizon']}, turned slots {v['turned_slots']}"
