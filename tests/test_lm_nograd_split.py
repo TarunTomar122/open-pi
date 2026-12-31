@@ -640,7 +640,7 @@ def test_off_is_before(runs, before, procs):
     out, now, new = runs(f"split-now-{procs}", *flags, procs=procs, **V2)
     assert [without(r) for r in was] == [without(r) for r in now] and differs(old, new) == [] and len(new["model"]) > 100
     assert "lm_nograd_rows" not in json.dumps(now) and "FlashAttention:" not in out and "forward only" not in out
-    assert new["args"]["lm_nograd_split"] == 0 and new["args"]["flash_attn_impl"] == "" and {"lm_nograd_split", "flash_attn_impl"} == set(new["args"]) - set(old["args"])
+    assert new["args"]["lm_nograd_split"] == 0 and new["args"]["flash_attn_impl"] == "" and {"lm_nograd_split", "flash_attn_impl", "drop_libero_grounding", "diag_breakdown"} == set(new["args"]) - set(old["args"])
     FAR[f"off against {REF}, {procs} process(es)"] = f"{len(new['model'])} tensors and {len(now)} log lines the same bit for bit"
 
 
