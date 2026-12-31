@@ -190,6 +190,7 @@ from batches import (DeviceFeed, Numbered, RankBalance, RankSlice, ResumableWeig
 from common import Paths, n_cpus  # noqa: E402
 from imagetext_loader import D7_GLOB, MIXES, ImageTextRecords, mix_counts, mix_weights, pool_sets  # noqa: E402
 from loader import BridgeFrames  # noqa: E402
+import data_quality as DQ  # noqa: E402
 import jepa_future as JF  # noqa: E402
 import so100_aug as SA  # noqa: E402
 
@@ -1205,6 +1206,10 @@ def parse_args(argv=None):
                     help="the last n LM layers keep their activations instead of recomputing them: the same numbers, about 6 ms a step "
                          "less and 1 to 1.7 GiB more a layer at the 4B's launch batch (V2.md, section 6c). auto: n from the card's memory "
                          "at the start (auto_lm_skip), so that one command serves whichever card the job lands on")
+    ap.add_argument("--lm-checkpoint-keep", type=int, default=0,
+                    help="so many LM layers before those of --lm-checkpoint-skip keep the outputs of their MLP's gate and up products and recompute only the rest: "
+                         "the same numbers, half of the matrix work of the second forward pass, about 0.6 GiB more a layer at the 4B's launch batch. "
+                         "Compiled layers only (--fuse 1)")
     ap.add_argument("--two-backward", type=int, default=0, choices=[0, 1], help="1: a robot micro-batch's LM losses (FAST, reasoning, "
                     "ViT head) have their backward pass before the value and action experts start, so that the two sides' activations "
                     "are never in memory together (v2.Trainer.robot_loss, V2.md section 6e; the same gradients). It needs a v2 run "
@@ -1222,7 +1227,8 @@ def parse_args(argv=None):
                     "layers as compiled functions (fast_lm.py; the start takes a minute or two longer); default: with --pack on a GPU")
     ap.add_argument("--fuse-vision", type=int, default=0, choices=[0, 1], help="1: with --fuse, SigLIP's layers compiled as "
                     "well (1.3%% of a step; the same numbers up to bf16 rounding)")
-    ap.add_argument("--fast-experts", type=int, default=0, choices=[0, 1], help="1: the action and value experts attend without a "
+    ap.add_argument("--fast-experts", type=int, default=0, choices=[0, 1, 2], help="2: the value expert's layers are one compiled function and all else "
+                    "stays, the masks too. 1: the action and value experts attend without a "
                     "mask tensor, so that FlashAttention takes the call, and with --fuse the value expert's layers are one compiled "
                     "function (fast_lm.unmask, V2.md section 6d). The same function: every token reads the same keys; bf16 rounding differs")
     ap.add_argument("--flow-draws", type=int, default=None, help="2b: K noise draws of every sample's action chunk in the one pass "
@@ -1379,6 +1385,9 @@ def parse_args(argv=None):
     wg.add_argument("--so100-mirror", type=float, default=0.0,
                     help="mirror an SO-100/101 training sample left to right with this probability: every picture, and the sign of shoulder_pan and "
                          "wrist_roll (so100_aug.py; 0.5 is the setting to try); 0 (default): as recorded")
+    wg.add_argument("--so100-cam-drop", type=float, default=0.0,
+                    help="black out the main camera of an SO-100/101 training sample that has a wrist view with this probability, so that the policy also learns to "
+                         "act by the wrist camera alone (so100_aug.py; try 0.2; needs --wrist 1); 0 (default): as recorded")
     wg.add_argument("--reason-split", type=float, nargs=3, default=None, metavar=("FULL", "SUBTASK", "NONE"),
                     help="how a labelled robot sample trains: shares with the full text, the subtask only and no text (default 0.5 0.25 0.25; 0.65 0.30 0.05 with --recipe v2 at stage 2b)")
     wg.add_argument("--corrupt-memory", type=float, default=0.15, help="share of task steps with a corrupted input memory")
@@ -1489,6 +1498,7 @@ def parse_args(argv=None):
                     help="with --wrist 1: train those stores without a wrist view until they have their wrist pairs, instead of on the "
                          "stretched halves of that picture (or OPI_V2_HIDE_STITCHED_WRISTS=1; load_options.py). Rows with a pair keep both views")
     JF.add_arguments(ap)
+    DQ.add_arguments(ap)
     pg = ap.add_argument_group("practice in the simulator (stage 5; stage5.py, V2.md section 5m)")
     pg.add_argument("--init-weights", default=None,
                     help="2b: start a new run (step 0, a fresh optimiser) from every weight of this stage-2b final.pt, weights/step<N>.pt or "
@@ -1528,6 +1538,9 @@ def parse_args(argv=None):
                     help="with --sort-buckets 1: no GPU gets more than this many times the rows of an even share (1.5: 48 at 32 a GPU), "
                          "which bounds its memory. The step's samples and its gradient do not depend on it. OPI_TEST_FULL_BUCKET=1 gives "
                          "one GPU that many of the longest rows in every step, to try the memory before a run")
+    mg.add_argument("--keep-gathered", type=int, default=0, choices=[0, 1],
+                    help="1: in a step that runs the LM and the vision encoder more than once (an image-text step), their gathered weights stay until the last "
+                         "backward pass, so they are gathered once (multigpu.Shards.hold; the same numbers). About 7.4 GiB more at the 4B while the experts of such a step run")
     mg.add_argument("--prefetch-fsdp", type=int, default=0, choices=[0, 1],
                     help="1: the weights' gathers start ahead of the layers that need them: two units ahead in the forward pass, and "
                          "all of them right after the optimiser step (multigpu.Shards; the same numbers bit for bit)")
@@ -1691,6 +1704,7 @@ def parse_args(argv=None):
         if getattr(a, k) is None:
             setattr(a, k, 0.5 if a.action_latent else 0.0)
     SA.settle_arguments(a, ap.error)
+    DQ.settle_arguments(a, ap.error)
     if a.stage == "2a" and any(getattr(a, k) for k in ("history", "reasoning", "value", "quality", "act_dim")):
         ap.error("the v2 flags belong to stage 2b")
     if a.pack is None:
@@ -1706,7 +1720,7 @@ def parse_args(argv=None):
         ap.error("--flow-draws and --tau-strata belong to stage 2b (2a has no flow loss)")
     if a.flow_draws > 1 and a.action_adarms:
         ap.error(f"--flow-draws {a.flow_draws} with --action-adarms is not built: add --flow-draws 1")
-    if a.flow_draws > 5 and a.fast_experts:
+    if a.flow_draws > 5 and a.fast_experts == 1:
         ap.error(f"--fast-experts tells 8 groups of tokens apart, and 3 are the video's: --flow-draws 5 at most, not {a.flow_draws}")
     if a.merged_final and not a.eval_ema:
         ap.error("--merged-final needs --eval-ema")
@@ -1773,6 +1787,10 @@ def parse_args(argv=None):
             ap.error("--sort-buckets needs a v2 loader (stage 2b, --recipe v2)")
         if a.overfit:
             ap.error("--sort-buckets does not go with --overfit")
+    if a.lm_checkpoint_keep < 0 or a.lm_checkpoint_keep and (a.fuse == 0 or not a.pack):
+        ap.error("--lm-checkpoint-keep is 0 or more, and needs the compiled LM (--pack 1, --fuse 1)")
+    if a.keep_gathered and (a.world < 2 or a.reshard_after_forward):
+        ap.error("--keep-gathered belongs to several GPUs (--gpus), without --reshard-after-forward")
     if a.prefetch_fsdp and a.world < 2:
         ap.error("--prefetch-fsdp belongs to several GPUs (--gpus)")
     if a.prefetch_fsdp and a.reshard_after_forward:
@@ -1922,6 +1940,15 @@ def text_steps(step: int, every: int) -> int:
 
 
 def text_records(a, root):
+    """every_text_record's records, with --drop-dirty-captions 1 without the captions of dirty_captions.csv (data_quality.py)."""
+    recs = every_text_record(a, root)
+    if getattr(a, "drop_dirty_captions", 0):
+        recs, n = DQ.drop_captions(recs)
+        print(f"image-text records: {n} captions with adult words left out (--drop-dirty-captions, {DQ.CAPTIONS.name})", flush=True)
+    return recs
+
+
+def every_text_record(a, root):
     """The training image-text records of the run's mix, with the sets of the grounding pool it draws on. A missing set
     stops the run (with --smoke, whose made-up data has none, it warns). Run v2 leaves out the questions about a frozen gripper point
     (grip_frozen.py) and the other faulty ones (record_fixes.py); v1's records and draws stay as they were."""
@@ -2234,7 +2261,7 @@ def check_resume_args(a, was_args):
         sys.exit(f"{e}, or use a new --run-id")
     if fixed:
         sys.exit(f"the checkpoint was made with {'; '.join(fixed)}; use a new --run-id")
-    free += SA.check_resume(a, was_args)
+    free += SA.check_resume(a, was_args) + DQ.check_resume(a, was_args)
     if free:
         refuse_change(a, "; ".join(free))
     for k in ("lm", "stage", "batch", "text_batch", "overfit", "tiny", "text_every", "mix", "recipe", "video",
@@ -2395,7 +2422,7 @@ def train(a, dist):
         V.check_markers(full if full is not None else vla)
     counts = V.count_parts(vla)
     if not a.no_checkpointing:
-        V.enable_checkpointing(vla, lm_skip(a, device, len(vla.lm.hf.model.layers), dist))
+        V.enable_checkpointing(vla, lm_skip(a, device, len(vla.lm.hf.model.layers), dist), a.lm_checkpoint_keep)
     v2s = v2_settings(a) if a.stage == "2b" else None
     rs = MG.SEED_STEP * dist.rank          # each GPU's own random streams; GPU 0's are the one-GPU ones
     shards = None
@@ -2458,7 +2485,7 @@ def train(a, dist):
     jenc = None
     if a.jepa_future:              # outside the model as well
         jenc = JF.JepaEncoder(a.jepa_model, a.jepa_tokens, device, tiny=a.tiny, layer=a.jepa_target_layer, side=a.jepa_side, compiled=bool(a.jepa_compile), **(dict(chunk=160) if a.jepa_joint else {}))      # five clips of 32 samples at once
-        jepa_beside = JF.beside(a, device)
+        jepa_beside = None if a.jepa_prefetch else JF.beside(a, device)      # --jepa-prefetch runs it on the feed's stream already
         vla.expert.checkpoint = not a.no_expert_checkpointing      # as with the video part
     step, ema_state, was_args = 0, None, None
     if resume and dist.on:
@@ -2564,7 +2591,16 @@ def train(a, dist):
             V.FL.VARLEN.clear()
             print(f"WARNING --varlen-lm: {next(why for ok, why in got if not ok)}; the packed LM keeps its padded attention, the same "
                   "function", flush=True)
-    if a.fast_experts:
+    asked_fast = False                     # --jepa-lm-fast, if this machine can
+    if a.jepa_lm_fast:
+        got = dist.gather(V.FL.can_join(device))
+        asked_fast = not any(got)
+        print("the LM's queries run in one list with the tokens, behind the sequences with a target (--jepa-lm-fast)" if asked_fast else
+              f"WARNING --jepa-lm-fast: {next(filter(None, got))}; the queries run beside the LM, as without it", flush=True)
+    if a.fast_experts == 2:
+        n = V.fast_experts(teacher, vla, v2t.ema if v2t is not None else None, masked=True)
+        print(f"the layers of {n} value experts (the slow copy too) run as one function each, under their mask (--fast-experts 2)", flush=True)
+    elif a.fast_experts:
         far, flash = V.FL.check_unmask(device)
         n = V.fast_experts(vla, teacher, v2t.ema if v2t is not None else None)
         print(f"fast experts: {n} experts and copies attend without a mask tensor (--fast-experts; {far:.1g} off the masked call on random numbers"
@@ -2652,6 +2688,7 @@ def train(a, dist):
             lat = JF.FrameTargets()
         src = W.make_source(a, "train", BridgeFrames, fast, train_codes, aug, lat, text=text_table)
         vsrc = W.make_source(a, "val", BridgeFrames, fast, None, None, lat, text=text_table)
+        src = DQ.training_mix(a, src)
         if a.no_video_data:
             src, vsrc = (S5.NowOnly(s_, a.action_latent, a.video_augment) for s_ in (src, vsrc))
         if a.jepa_future:
@@ -2732,6 +2769,8 @@ def train(a, dist):
             if a.so100_mirror:
                 import v2_frames as VF
                 read = SA.Mirror(read, a.so100_mirror, a.seed, functools.partial(VF.fast_codes, fast))
+            if a.so100_cam_drop:
+                read = SA.CamDrop(read, a.so100_cam_drop, a.seed, settings.get("wrist_dropout", 0.0))
             per = dict(batch_size=a.micro_batch, drop_last=True)
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
                 mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(read, settings, a.seed, vla.n_image), src.partner,
@@ -3303,6 +3342,9 @@ def train(a, dist):
             b = plain_encode(b, lambda frames: venc.encode(frames, work), (vla.video.lat_mean, vla.video.lat_std))
             return dict(b, encoder_work=work)
         venc.warm()
+    if a.jepa_prefetch:
+        def encode_ahead(b):  # noqa: F811: --wan-prefetch and V-JEPA 2 are never together
+            return JF.with_targets(b, jenc, joint=bool(a.jepa_joint))
 
     def feed_robot():
         at = itertools.count(step)         # the step that each fetch is for: they run a step ahead of the loop
@@ -3315,7 +3357,7 @@ def train(a, dist):
         feed.line("text", lambda: take(text_it, a.text_batch // dist.world // a.text_micro_batch),
                   lambda bs: on_the_way(bs, group=not a.no_length_groups))
         print("device prefetch: a thread fetches and copies the next step's batches while a step runs"
-              + (", and encodes their video targets" if a.wan_prefetch else ""), flush=True)
+              + (", and encodes their video targets" if a.wan_prefetch or a.jepa_prefetch else ""), flush=True)
     last_ckpt, t_log = time.time(), time.time()
     agg = dict(n=0, samples=0, gnorm=0.0, wait=0.0)
     sums = {k: 0.0 for k in ("flow", "fast", "vit", "text", "n_text_steps", "fast_tok", "fast_ok", "text_tok", "text_ok",
@@ -3435,6 +3477,9 @@ def train(a, dist):
                     o.update({k: v.detach() for k, v in terms.items()})
                     return JF.lm_weight(a, step) * terms["jepa_lm_sum"] / max(n_lm[0], 1)
                 for k_b, b in enumerate(rb):
+                    if a.keep_gathered and shards is not None:
+                        shards.hold(text_step or k_b < len(rb) - 1)
+                    on_cpu = b
                     n_fast_dropped = int(b["fast_dropped"].sum())
                     back, asked = {}, {}
                     if a.two_backward and not frozen:       # the LM's losses, as they stand in `loss` below, which then holds them without a gradient
@@ -3456,15 +3501,18 @@ def train(a, dist):
                     if venc is not None:     # the latents of the frame-borne video targets (no graph)
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
-                        b = dict(JF.with_targets(b, jenc, joint=bool(a.jepa_joint), stream=jepa_beside), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
+                        b = dict(b if "jepa_delta" in b else JF.with_targets(b, jenc, joint=bool(a.jepa_joint), stream=jepa_beside), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
                         if a.jepa_human_weight is not None:
-                            b.update(jepa_human=JF.human_rows(b).to(device), jepa_human_weight=a.jepa_human_weight)
+                            b.update(jepa_human=V.up(JF.human_rows(b), device), jepa_human_weight=a.jepa_human_weight)
+                        if a.jepa_sample_cap:
+                            b.update(jepa_cap=a.jepa_sample_cap, jepa_cap_human=V.up(JF.human_rows(b), device))
                         if a.jepa_bidir:
                             b["jepa_bidir"] = JF.bidir_rows(b, step, a.jepa_bidir, a.seed)
                         if a.jepa_clean_action:
                             b.update(JF.clean_rows(b, step, a.jepa_clean_action, a.jepa_blind_text, a.seed))
                         if ask_lm:
-                            b["jepa_lm"] = vla.jepa_lm.ask(b, vla.n_image, JF.hidden_fast(b, step, a.jepa_lm_hide_fast, a.seed), vla.expert.fast)
+                            hidden = JF.hidden_fast(on_cpu, step, a.jepa_lm_hide_fast, a.seed)
+                            b["jepa_lm"] = vla.jepa_lm.ask(b, vla.n_image, V.up(hidden, device), vla.expert.fast, (on_cpu, hidden) if asked_fast else None)
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
                     with amp:
@@ -3582,6 +3630,8 @@ def train(a, dist):
                 t_sum = 0.0
                 prof.phase = "image-text: "
                 for k_b, b in enumerate(tb):
+                    if a.keep_gathered and shards is not None:
+                        shards.hold(k_b < len(tb) - 1)
                     if tb_gpu is not None:
                         b = tb_gpu[k_b]
                     elif a.pack:

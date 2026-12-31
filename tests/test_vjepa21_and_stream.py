@@ -40,7 +40,6 @@ from test_jepa_v2_upgrades import J, TJ, V2, ask, before, build, collate, differ
 import vjepa21 as N  # noqa: E402
 
 fixture, parametrize, skipif = pytest.fixture, pytest.mark.parametrize, pytest.mark.skipif
-
 NEW = "apiantonio/vjepa2.1-vit-large-384"
 DIM = J.TINY_DIM
 FLAGS = ("--steps", "4", "--val-every", "2", "--quality-start", "9", "--jepa-joint", "0.5", "--jepa-lm-queries", "0.1", *T5.NEW, *TJ.JEPA)
@@ -417,9 +416,9 @@ def test_new_encoder_in_a_run(runs):
 
 
 @parametrize("flags, said", [(("--jepa-compile", "1"), "--jepa-compile needs --jepa-future 1"), (("--jepa-async-stream", "1"), "--jepa-async-stream needs --jepa-future 1"),
-                                         (("--jepa-side", "256"), "--jepa-side needs --jepa-future 1"),
-                                         (("--jepa-future", "1", "--no-video", "--jepa-side", "384"), "256 alone"), (("--jepa-future", "1", "--no-video", "--jepa-model", NEW, "--jepa-side", "320"), "384 or 256"),
-                                         (("--jepa-future", "1", "--no-video", "--jepa-model", NEW, "--jepa-tokens", "256"), "24 x 24")])
+                             (("--jepa-side", "256"), "--jepa-side needs --jepa-future 1"),
+                             (("--jepa-future", "1", "--no-video", "--jepa-side", "384"), "256 alone"), (("--jepa-future", "1", "--no-video", "--jepa-model", NEW, "--jepa-side", "320"), "384 or 256"),
+                             (("--jepa-future", "1", "--no-video", "--jepa-model", NEW, "--jepa-tokens", "256"), "24 x 24")])
 def test_flags_refused(flags, said, capsys):
     import train as T
     with pytest.raises(SystemExit):

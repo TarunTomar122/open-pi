@@ -584,7 +584,7 @@ def differs(x, y, at=""):
 
 SMALL = ("--steps", "4", "--val-every", "2", "--quality-start", "2", "--text-ratio", "0.25")
 LATER = {"jepa_joint", "jepa_lm_queries", "jepa_lm_warmup", "jepa_lm_layer", "jepa_lm_hide_fast", "jepa_clean_action", "jepa_blind_text",
-         "jepa_target_layer", "jepa_steps", "jepa_side", "jepa_compile", "jepa_async_stream", "jepa_human_weight"}          # after all three
+         "jepa_target_layer", "jepa_steps", "jepa_side", "jepa_compile", "jepa_async_stream", "jepa_human_weight", "jepa_sample_cap"}          # after all three
 
 
 @parametrize("video", [True, False])

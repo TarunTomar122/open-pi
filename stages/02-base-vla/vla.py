@@ -1866,21 +1866,26 @@ def compile_layers(vla, dynamic=True):
     return len(mods)
 
 
-def fast_experts(*mods):
+def fast_experts(*mods, masked=False):
     """train.py --fast-experts: the action expert, the value expert and their copies (every ActionExpert and v2.ValueExpert in
     mods) attend without a mask tensor, and the value expert runs its layers as one function. The same functions of the same
-    weights; nothing in a checkpoint changes. Returns how many it found."""
-    found = [m for x in mods if x is not None for m in x.modules() if isinstance(getattr(m, "fast", None), bool)]
+    weights; nothing in a checkpoint changes. masked (--fast-experts 2): the value expert and its copy alone, and they keep their mask. Returns how
+    many it found."""
+    found = [m for x in mods if x is not None for m in x.modules() if isinstance(getattr(m, "fast", None), bool) and not (masked and isinstance(m, ActionExpert))]
+    FL.MASKED[0] = masked
     for m in found:
         m.fast = True
     return len(found)
 
 
-def enable_checkpointing(vla, lm_skip=0):
+def enable_checkpointing(vla, lm_skip=0, lm_keep=0):
     """Recompute activations in the LM and the vision encoder (the pilot's setting). lm_skip: the last so many LM layers
     keep theirs (train.py --lm-checkpoint-skip): the same losses and gradients without their second forward pass, for
-    more memory. The last ones, because the backward pass frees them first."""
+    more memory. The last ones, because the backward pass frees them first. lm_keep: the so many layers before those keep their MLP's
+    two wide products and recompute the rest (train.py --lm-checkpoint-keep, fast_lm.keep_wide; compiled layers only)."""
     n = len(vla.lm.hf.model.layers)
+    if lm_keep < 0 or lm_keep and lm_skip + lm_keep > n:
+        raise ValueError(f"{lm_keep} LM layers that keep a part beside {lm_skip} that keep everything: the LM has {n}")
     if not 0 <= lm_skip <= n:
         raise ValueError(f"{lm_skip} LM layers without recomputation: the LM has {n}")
     kw = dict(gradient_checkpointing_kwargs={"use_reentrant": False})
@@ -1888,3 +1893,5 @@ def enable_checkpointing(vla, lm_skip=0):
     vla.vision.gradient_checkpointing_enable(**kw)
     for layer in vla.lm.hf.model.layers[n - lm_skip:]:
         layer.gradient_checkpointing = False
+    for layer in vla.lm.hf.model.layers[n - lm_skip - lm_keep:n - lm_skip]:
+        layer.keep_wide = True

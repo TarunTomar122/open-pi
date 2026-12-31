@@ -83,6 +83,9 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
               One trained with --jepa-bidir above 0 (section 5n) can also serve with rows that read the actions:
                 --jepa-bidir-serve 0|1     0 (default): the actions read the rows and the rows no action, as in the
                                      other training samples; 1: both ways
+                --jepa-hide-serve 0|1      1: the actions do not read the rows, as in 15% of the training samples
+              Test-time scaling without a value expert (test_time.py), off by default:
+                --tts-n N --tts-pick P     N chunks a call; P picks one: medoid (default), cluster, coherent or jepa
               and, for a robot other than the simulator's WidowX (a physical SO-100, say):
                 --robot TAG          the robot tag of the prompt (default widowx), as the v2 loader
                                      wrote it (so100, so101, franka_droid, ...)
@@ -203,7 +206,7 @@ RANDOM_V2 = dict(history=5, history_tokens=16, reasoning=True, value=True, quali
                  state_clip=5.0, action_clip=2.0, action_scale="symmetric")
 V2_FLAGS = dict(quality=None, reasoning=None, best_of=None, cfg_scale=None, best_of_pick=None, robot=None,
                 robot_store=None, stats_key=None, so100_relative=None, so100_calib=None, so100_arm=None, so100_gripper=None, clean_latent=None,
-                jepa_bidir_serve=None)
+                jepa_bidir_serve=None, jepa_hide_serve=None, tts_n=None, tts_pick=None)
 SO100_ARMS = ("degrees", "percent", "old")
 NO_DEGREES = ("the checkpoint does not say how many degrees a unit of a joint counted in -100 ... 100 was in its run (so100_degrees), "
               "and by another number the arm would move too far or not far enough")
@@ -560,6 +563,7 @@ class Policy:
         self.info["center_crop"] = self.crop
         self.calls = self.nonfinite_calls = 0
         self.last_ms = {}              # /health: the last call's milliseconds
+        self.tts = None                # --tts-n above 1: test_time.Chooser
         self.setup_v2(args)
         self.setup_fast(args)
 
@@ -591,12 +595,12 @@ class Policy:
 
         def ask(call):
             out = call()                             # with several chunks a call the best may change by rounding: compare them all
-            return self.made.float().cpu().numpy(), out["chunk_raw"] if not v2 or self.best_of == 1 else None
+            return self.made.float().cpu().numpy(), out["chunk_raw"] if not v2 or self.draws == 1 else None
         asked = getattr(self, "reasoning", None)
         try:
             if v2:
                 self.reasoning = "off"
-            return self.flow.warm_up([lambda c=c: ask(c) for c in made], self.best_of if v2 else 1, written, self.precision,
+            return self.flow.warm_up([lambda c=c: ask(c) for c in made], self.draws if v2 else 1, written, self.precision,
                                      self.in_fp32 if self.precision == "bf16" else None)
         finally:
             if v2:
@@ -627,7 +631,7 @@ class Policy:
 
     def no_value(self):
         """Around act_plan: hides a value expert that would only score the one chunk there is."""
-        return FS.without_value(self.v2) if self.skip_value and self.best_of == 1 else contextlib.nullcontext()
+        return FS.without_value(self.v2) if (self.skip_value and self.best_of == 1) or self.tts is not None else contextlib.nullcontext()
 
     def called(self, t0) -> np.float32:
         """The end of a call: its seconds, and its milliseconds for /health."""
@@ -721,6 +725,52 @@ class Policy:
 
         self.setup_latent(args, given.get("clean_latent", "auto"))
         self.setup_two_way(bool(given.get("jepa_bidir_serve")), getattr(args, "allow_mismatch", False))
+        if given.get("jepa_hide_serve"):
+            if self.vla.jepa is None:
+                raise SystemExit("--jepa-hide-serve 1 needs a checkpoint trained with --jepa-future 1")
+            import test_time as TT
+            TT.hide_rows(self.vla)
+            self.info["v2"]["jepa_hide_serve"] = 1
+        self.setup_tts(int(given.get("tts_n", 1)), given.get("tts_pick"), rn)
+
+    def setup_tts(self, n, how, rn):
+        """--tts-n and --tts-pick (test_time.py): N chunks a call and one of them picked without a value expert."""
+        if n < 1:
+            raise SystemExit(f"--tts-n {n}: 1 (off) or more")
+        if n == 1:
+            if how:
+                raise SystemExit("--tts-pick needs --tts-n above 1")
+            return
+        how = how or "medoid"
+        if self.best_of > 1:
+            raise SystemExit("--tts-n and --best-of both choose the chunk: give one of them")
+        if how == "jepa" and (self.vla.jepa is None or not self.info.get("jepa_bidir")):
+            raise SystemExit("--tts-pick jepa needs a checkpoint trained with --jepa-bidir above 0: the rows of this one never read an action")
+        if how == "jepa" and self.cfg != 1:
+            raise SystemExit("--tts-pick jepa does not work with --cfg-scale: the flow then has two contexts, with and without the instruction")
+        if how == "coherent" and rn is not None and rn.relative:
+            raise SystemExit("--tts-pick coherent compares chunks of two calls, and this robot's targets count from each call's own state")
+        import test_time as TT
+        slots = [i for i, on in enumerate(self.dim_mask) if on]
+        self.tts = TT.Chooser(self.vla, n, how, slots, [i for i in slots if i % V.ACT_DIM == V.ACT_DIM - 1], self.horizon)
+        self.info["v2"].update(tts_n=n, tts_pick=how)
+
+    @property
+    def draws(self) -> int:
+        """The chunks of one call."""
+        return self.tts.n if self.tts is not None else self.best_of
+
+    def drawn(self, raw, noise, episode, step) -> dict:
+        """v2.act_plan's answer; with --tts-n above 1 the chunk is test_time's choice among its chunks."""
+        ask = lambda: self.W.act_plan(self.vla, self.p, raw, self.s, mode=self.reasoning, q=self.quality, noise=noise, steps=self.flow_steps,
+                                      cfg=self.cfg, pick=self.pick)
+        if self.tts is None:
+            return self.flowed(ask, lambda out: out["chunks"])
+        import test_time as TT
+        with TT.watched(self.vla) as seen:
+            out = self.flowed(ask, lambda out: out["chunks"])
+        x, best, scores = self.tts.pick(out["chunks"], seen, episode, step)
+        return dict(out, actions=x, best=best, scores=scores)
 
     def setup_two_way(self, on, allow):
         """--jepa-bidir-serve 1: at every Euler step the rows that predict the future read the actions as they are then, as in the --jepa-bidir samples
@@ -815,7 +865,7 @@ class Policy:
                              + f", got {noise.shape}")
         g = torch.Generator().manual_seed(int(hashlib.sha256(np.ascontiguousarray(noise, np.float32).tobytes())
                                               .hexdigest()[:15], 16))
-        x = torch.randn(self.best_of, V.CHUNK, self.D, generator=g)
+        x = torch.randn(self.draws, V.CHUNK, self.D, generator=g)
         x[0, :, :noise.shape[1]] = torch.from_numpy(np.asarray(noise, np.float32))
         return x
 
@@ -890,9 +940,7 @@ class Policy:
             raw["reason"] = rs.reason(int(step))
             role = raw["reason"]["role"]
         with self.amp, self.no_value():
-            out = self.flowed(lambda: W.act_plan(self.vla, self.p, raw, self.s, mode=self.reasoning, q=self.quality,
-                                                 noise=self.noises(noise).to(self.device), steps=self.flow_steps, cfg=self.cfg, pick=self.pick),
-                              lambda out: out["chunks"])
+            out = self.drawn(raw, self.noises(noise).to(self.device), episode, int(step))
         if rs is not None:
             rs.update(int(step), role, out["text"])
         norm_chunk = out["actions"][:, :len(dm)].float().cpu().numpy()
@@ -1170,6 +1218,12 @@ def main():
     g2.add_argument("--jepa-bidir-serve", type=int, choices=[0, 1], default=None,
                     help="1: the rows that predict the future also read the actions at every flow step (a checkpoint trained with --jepa-bidir above 0; "
                          "default 0: they read none)")
+    g2.add_argument("--jepa-hide-serve", type=int, choices=[0, 1], default=None,
+                    help="1: the actions do not read the rows that predict the future, as in 15%% of the training samples (default 0)")
+    g2.add_argument("--tts-n", type=int, default=None, help="test-time scaling without a value expert (test_time.py): N chunks a call, one picked (default 1 = off)")
+    g2.add_argument("--tts-pick", default=None, choices=["medoid", "cluster", "coherent", "jepa"],
+                    help="with --tts-n: the draw nearest to the others (default), the mean of the tightest half, the draw nearest to the last chunk's plan, or "
+                         "the draw whose predicted future is nearest to the one predicted without an action (--jepa-bidir checkpoints)")
     args = ap.parse_args()
     torch.set_num_threads(max(1, args.threads))
     policy = Policy(args)
@@ -1186,7 +1240,9 @@ def main():
               + (f" ({v['stats_key']}, horizon {v['horizon']}, turned slots {v['turned_slots']}"
                  + (f", relative targets, 1 is {v['arm_scale']}" if v["arm_scale"] else "") + ")" if v["stats_key"] else "")
               + f" | wrist camera {'accepted' if v['wrist'] else 'no'} | clean latent {v['clean_latent']}"
-              + (" | future rows read the actions" if v.get("jepa_bidir_serve") else ""), flush=True)
+              + (" | future rows read the actions" if v.get("jepa_bidir_serve") else "")
+              + (" | actions do not read the future rows" if v.get("jepa_hide_serve") else "")
+              + (f" | {v['tts_n']} chunks a call, picked by {v['tts_pick']}" if v.get("tts_n") else ""), flush=True)
     times = self_test(policy)          # also the warm-up
     policy.info["warm_call_ms"] = round(float(np.median(times[1:])) * 1000, 1)
     policy.calls, policy.nonfinite_calls, policy.last_ms = 0, 0, {}

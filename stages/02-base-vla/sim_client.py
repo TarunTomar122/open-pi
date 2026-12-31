@@ -160,6 +160,10 @@ def v2_tag(v2: dict | None) -> str:
         t += f"-reason-{v2['reasoning']}"
     if int(v2.get("best_of", 1)) > 1:
         t += f"-bo{int(v2['best_of'])}" + ("" if v2.get("best_of_pick", "mean") == "mean" else f"-{v2['best_of_pick']}")
+    if v2.get("jepa_hide_serve"):
+        t += "-hide"
+    if int(v2.get("tts_n", 1)) > 1:
+        t += f"-tts{int(v2['tts_n'])}-{v2['tts_pick']}"
     if float(v2.get("cfg_scale", 1.0)) != 1.0:
         t += f"-cfg{float(v2['cfg_scale']):g}"
     if v2.get("clean_latent") == "skipped":

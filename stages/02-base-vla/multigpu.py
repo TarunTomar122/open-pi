@@ -390,6 +390,14 @@ class Shards:
         if self.prefetch and ahead:
             self.early = [m.unshard(async_op=True) for m in self.model_units]
 
+    def hold(self, on):
+        """--keep-gathered 1: on, the LM's and the vision encoder's units keep their gathered weights after a backward pass, because the same step runs them
+        once more (the image-text batch, or another micro-batch) on the same weights; that pass then gathers nothing. Off: they free them, as always.
+        The gradients are sent as without it. reshard() after the optimiser step frees all, whatever this says."""
+        for part, layers in parts_of(self.vla)[:2]:
+            for m in (part, *layers):
+                m.set_reshard_after_backward(not on, recurse=False)
+
     @contextlib.contextmanager
     def rank0(self, every=False):
         """Rank 0 alone runs the model inside (validation, the gate check): every rank first gathers

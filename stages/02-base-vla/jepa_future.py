@@ -46,7 +46,7 @@ actions read no row. The targets enter in VLA.flow_terms and lm_terms only, afte
 from __future__ import annotations
 
 import math
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import numpy as np
 import torch
@@ -73,6 +73,8 @@ KEYS = ("jepa_sum", *(f"jepa_{k}{f}" for k in ("num", "den", "num_moving", "den_
         "jepa_flow_bidir", "jepa_n_bidir")          # what terms() adds up
 JOINT_KEYS = ("jepa_joint_sum", "jepa_joint_n", "jepa_joint_cos", "jepa_joint_copy_cos")                 # joint_terms()
 CLEAN_KEYS = tuple(f"jepa_{k}_clean{f}" for k in ("num", "den") for f in range(N_FUTURE))                  # terms(), with --jepa-clean-action
+CAP_KEYS = ("jepa_capped", "jepa_capped_human", "jepa_human_frames")                                      # terms(), with --jepa-sample-cap
+OF_SAMPLES = ("jepa_delta", "jepa_both", "jepa_now", "jepa_human", "jepa_cap_human")                      # what lm_terms() reads of a batch sample by sample: Picked takes its own out of them
 LM_KEYS = ("jepa_lm_sum", "jepa_lm_n", "jepa_lm_frames", *(f"jepa_lm_{k}{m}{f}" for k in ("num", "den") for m in ("", "_moving", "_hidden", "_seen") for f in range(N_FUTURE)))    # lm_terms()
 
 
@@ -97,7 +99,7 @@ def check_tokens(n, model=None, side=0) -> int:
 
 def keys(a) -> tuple:
     """What a step of the run a adds up for the log."""
-    return KEYS + (JOINT_KEYS if a.jepa_joint else ()) + (CLEAN_KEYS if a.jepa_clean_action else ()) + (LM_KEYS if a.jepa_lm_queries else ())
+    return KEYS + (JOINT_KEYS if a.jepa_joint else ()) + (CLEAN_KEYS if a.jepa_clean_action else ()) + (CAP_KEYS if a.jepa_sample_cap else ()) + (LM_KEYS if a.jepa_lm_queries else ())
 
 
 def settings(a) -> dict | None:
@@ -122,6 +124,14 @@ def tiny_config(layers=2):
 def fetch(model):
     from huggingface_hub import snapshot_download
     snapshot_download(model, revision=MODELS[model]["revision"], allow_patterns=["config.json", "model.safetensors"])
+
+
+def compiling():
+    """PyTorch's own lock around all that torch.compile does. With --jepa-prefetch the feed's thread runs the compiled encoder while the main thread compiles the model
+    in the first steps, and now and then the encoder's checks then failed for a moment: the same numbers, but the encoder compiled once more each time, and after a few
+    times it would have run uncompiled. Under the lock the encoder waits for the compiler (tests/test_4b_master_stack.py). Free when nothing compiles."""
+    from torch._dynamo import convert_frame
+    return getattr(convert_frame, "compile_lock", None) or nullcontext()
 
 
 class JepaEncoder:
@@ -176,6 +186,8 @@ class JepaEncoder:
             net.layer, net.layernorm = net.layer[:layer], nn.Identity()
             self.name += f", layer {layer} of {n}"
         self.net = net.to(self.device, self.dtype).eval().requires_grad_(False)
+        self.mean, self.std = (torch.tensor(t, device=self.device)[:, None, None] for t in (MEAN, STD))      # here once: each copy waits for the GPU
+        self.clips = torch.tensor(CLIPS, device=self.device)
         self.dim, self.params = self.net.dim if new else c.hidden_size, sum(p.numel() for p in self.net.parameters())
         self.fast = None                  # the compiled encoder
         if compiled:
@@ -210,7 +222,8 @@ class JepaEncoder:
     def run(self, x):
         if self.fast is not None:
             try:
-                return self.fast(pixel_values_videos=x.contiguous()).last_hidden_state      # one layout in memory, or each would be compiled anew
+                with compiling():
+                    return self.fast(pixel_values_videos=x.contiguous()).last_hidden_state      # one layout in memory, or each would be compiled anew
             except torch.OutOfMemoryError:
                 raise
             except Exception as e:        # a shape that does not compile, a missing compiler
@@ -229,7 +242,7 @@ class JepaEncoder:
         x = frames.to(self.device).movedim(-1, -3).float() / 255
         if self.side != SIDE:             # the loader's frames are 256 x 256 (Meta's own evaluations scale bilinearly too)
             x = F.interpolate(x.flatten(0, -4), size=(self.side, self.side), mode="bilinear", align_corners=False).unflatten(0, x.shape[:-3])
-        x = ((x - x.new_tensor(MEAN)[:, None, None]) / x.new_tensor(STD)[:, None, None]).to(self.dtype)
+        x = ((x - self.mean) / self.std).to(self.dtype)
         with torch.autocast(self.device.type, enabled=False):
             return self.run(x if x.dim() == 5 else x[:, None].expand(-1, 2, -1, -1, -1))
 
@@ -369,13 +382,30 @@ def ratios(b, ok):
     return balanced(b, ok, lambda part: part.any(0).float())
 
 
-def keep_sources(b, name, err, size):
+def sample_cap(b, ok, size, cells):
+    """[B, frames] what --jepa-sample-cap multiplies a sample's squared error and the squared size of its change with, or None without the flag: 1, or
+    what brings a change above b["jepa_cap"] times the median of its group (robots, human video) in this micro-batch down to that. A copy of now
+    still scores 1. The median is the lower one of an even number, so of two samples the larger can be cut. It is taken as the floor of
+    explained() at least (cells: the numbers in one sample's frame), so that a group that mostly stands still does not cut its moving samples to 0.
+    size [B, frames, tokens], 0 where nothing counts. No gradient."""
+    if "jepa_cap" not in b:
+        return None
+    energy, human = size.detach().sum(2), b["jepa_cap_human"].to(ok.device)[:, None]
+    k = torch.ones_like(energy)
+    for part in (ok & ~human, ok & human):
+        median = energy.masked_fill(~part, float("nan")).nanmedian(0).values.nan_to_num(0.0)          # NaN: no sample of the group has this frame
+        cap = float(b["jepa_cap"]) * median.clamp(min=1e-3 * cells)
+        k = torch.where(part & (energy > cap), cap / energy.clamp(min=1e-12), k)
+    return k
+
+
+def keep_sources(b, name, err, size, at=None):
     """For --source-losses: each sample's squared error over the squared size of its change, for each future frame, so that a source's FVU is the
-    ratio of its sums. err, size [B, frames, tokens], 0 where nothing counts."""
+    ratio of its sums. err, size [B, frames, tokens], 0 where nothing counts. at: the samples they belong to (None: all)."""
     if "rows" in b:
         import vla as V
         for f in range(N_FUTURE):
-            V.keep_rows(b, f"{name}{f}", err[:, f].sum(1), size[:, f].sum(1))
+            V.keep_rows(b, f"{name}{f}", err[:, f].sum(1), size[:, f].sum(1), at)
 
 
 CLIPS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2))          # --jepa-joint: every frame twice, as without it, then now with each future frame
@@ -387,7 +417,8 @@ def targets(frames, rows, n, enc, joint=False):
     m, k = frames.shape[:2]
     rows = rows.to(enc.device)
     if joint:
-        z = enc(frames[:, torch.tensor(CLIPS, device=frames.device)].flatten(0, 1)).unflatten(0, (m, len(CLIPS)))
+        clips = enc.clips if enc.clips.device == frames.device else enc.clips.to(frames.device)
+        z = enc(frames[:, clips].flatten(0, 1)).unflatten(0, (m, len(CLIPS)))
     else:
         z = enc(frames.flatten(0, 1)).unflatten(0, (m, k))
     delta = torch.zeros(n, N_FUTURE, enc.grid ** 2, enc.dim, device=enc.device)
@@ -426,12 +457,18 @@ def open_share(step, warm) -> float:
     return OPEN * min(1.0, max(step, 0) / warm) if warm else OPEN
 
 
+def flags(values, b):
+    """A yes or no for each sample, beside b's own tensors. The copy does not wait for the GPU, as torch.tensor(..., device=) does."""
+    import vla as V
+    return V.up(torch.as_tensor(np.asarray(values, bool)), b["ids"].device)
+
+
 def open_rows(b, step, warm, seed, start=0):
     """[B] which samples' actions read the rows at this step (start: the step their share grows from, first_step). Drawn from the sample's own
     number and the step: the same after a resume and on any number of GPUs, and no other draw of the run moves."""
     index = b.get("host", b)["index"].tolist()
     u = [np.random.default_rng((seed, 5021, step, int(i))).random() for i in index]
-    return torch.tensor([x < open_share(step - start, warm) for x in u], device=b["ids"].device)
+    return flags([x < open_share(step - start, warm) for x in u], b)
 
 
 def bidir_rows(b, step, share, seed):
@@ -439,7 +476,7 @@ def bidir_rows(b, step, share, seed):
     instruction there is no action to read. Drawn as open_rows, from a stream of its own."""
     index = b.get("host", b)["index"].tolist()
     u = [np.random.default_rng((seed, 5023, step, int(i))).random() for i in index]
-    return torch.tensor([x < share for x in u], device=b["ids"].device) & b["action_mask"].bool().any(1)
+    return flags([x < share for x in u], b) & b["action_mask"].bool().any(1)
 
 
 def clean_rows(b, step, share, blind, seed) -> dict:
@@ -447,17 +484,17 @@ def clean_rows(b, step, share, blind, seed) -> dict:
     actions; jepa_blind [B], which of them hide the instruction from the rows and the copy; and jepa_open without them: their actions read no
     row. Drawn as open_rows, from a stream of its own. So the other samples read the rows as often as without the flag, OPEN of them, and all the
     samples with actions together (1 - share) x OPEN."""
-    index, dev = b.get("host", b)["index"].tolist(), b["ids"].device
+    index = b.get("host", b)["index"].tolist()
     u = np.array([np.random.default_rng((seed, 5029, step, int(i))).random(2) for i in index]).reshape(-1, 2)
-    on = torch.tensor(u[:, 0] < share, device=dev) & b["action_mask"].bool().any(1)
-    return dict(jepa_clean=on, jepa_blind=on & torch.tensor(u[:, 1] < blind, device=dev), jepa_open=b["jepa_open"] & ~on)
+    on = flags(u[:, 0] < share, b) & b["action_mask"].bool().any(1)
+    return dict(jepa_clean=on, jepa_blind=on & flags(u[:, 1] < blind, b), jepa_open=b["jepa_open"] & ~on)
 
 
 def hidden_fast(b, step, share, seed):
     """[B] the samples whose LM queries do not read the FAST tokens at this step (--jepa-lm-hide-fast)."""
     index = b.get("host", b)["index"].tolist()
     u = [np.random.default_rng((seed, 5027, step, int(i))).random() for i in index]
-    return torch.tensor([x < share for x in u], device=b["ids"].device)
+    return flags([x < share for x in u], b)
 
 
 def ramp(step, start, warm) -> float:
@@ -547,10 +584,18 @@ class JepaRows(nn.Module):
         err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w                  # [B, frames, tokens]
         cells = ok.sum(0).float() * self.tokens * self.dim
         each = self.tokens * self.dim
-        out = dict(jepa_sum=balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in (err, size)), part.sum(0).float() * each)))
+        k = sample_cap(b, ok, size, each)
+        pair = (err, size) if k is None else (err * k[..., None], size * k[..., None])
+        out = dict(jepa_sum=balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in pair), part.sum(0).float() * each)))
         with torch.no_grad():
             keep_sources(b, "jepa_fvu", err, size)
             top = torch.zeros_like(size).scatter_(2, size.topk(max(1, round(0.2 * self.tokens)), dim=2).indices, 1.0)
+            if k is not None:                  # the numbers above and below are those of the whole changes, so that runs with and without the cap compare
+                human = b["jepa_cap_human"].to(ok.device)[:, None]
+                out.update(jepa_capped=(k < 1).sum().float(), jepa_capped_human=((k < 1) & human).sum().float(), jepa_human_frames=(ok & human).sum().float())
+                if "rows" in b:                # by source: jepa_capped, the share of its future frames that were cut
+                    import vla as V
+                    V.keep_rows(b, "jepa_capped", (k < 1).sum(1), ok.sum(1))
             for k, x in dict(num=err, den=size, num_moving=err * top, den_moving=size * top).items():
                 out.update({f"jepa_{k}{f}": x[:, f].sum() for f in range(N_FUTURE)})
             out.update(jepa_cells=cells.sum(), jepa_frames=ok.sum().float(), jepa_beat=(err.sum(2) < size.sum(2)).sum().float())
@@ -580,6 +625,9 @@ def joint_terms(pred, b, ok) -> dict:
     n = ok.sum(0).float() * z.shape[2]                                    # the cells that count, for each of the two frames
     cos = F.cosine_similarity(pred, z, dim=-1, eps=1e-6) * w
     err, size = (F.smooth_l1_loss(x, z, reduction="none").sum(-1) * w for x in (pred, torch.zeros_like(z)))
+    k = sample_cap(b, ok, size, z.shape[2] * z.shape[3])          # seldom below 1: these features have one size whatever moves
+    if k is not None:
+        err, size = err * k[..., None], size * k[..., None]
 
     def halves(part):
         n_, w_ = part.sum(0).float() * z.shape[2], part[..., None]
@@ -629,8 +677,12 @@ class LmQueries(nn.Module):
         if self.look is not None:
             self.look.fill_(rms)
 
-    def ask(self, b, n_image, hide=None, fast=False):
-        """The request that goes with a batch as b["jepa_lm"] (vla.lm_reads). hide [B]: the samples whose rows do not read the FAST tokens (None: all)."""
+    def ask(self, b, n_image, hide=None, fast=False, host=None):
+        """The request that goes with a batch as b["jepa_lm"] (vla.lm_reads). hide [B]: the samples whose rows do not read the FAST tokens (None: all).
+        host (--jepa-lm-fast): the same batch on the CPU and hide there. The rows are then made only behind the sequences with a target (lm_ok): the others'
+        have a loss of 0 and no reader. And they run in one list with the tokens (fast_lm.Joined)."""
+        if host is not None:
+            return Picked(self, b["kind"], n_image, hide, host)
         return Ask(self, b["kind"], n_image, torch.ones(len(b["kind"]), dtype=torch.bool, device=b["kind"].device) if hide is None else hide, fast)
 
 
@@ -658,12 +710,40 @@ class Ask:
         return out
 
 
+class Picked(Ask):
+    """Ask for the sequences whose rows have a target alone, with fast_lm.Joined. rows: their numbers, two at least (a list of one would be compiled apart;
+    a sample without a target adds exactly 0), on the CPU and, as `at`, on the GPU. After it hide, is_fast and is_img hold these samples only."""
+
+    def __init__(self, part, kind, n_image, hide, host):
+        import vla as V
+        super().__init__(part, kind, n_image, hide, True)
+        b, hidden = host
+        want = lm_ok(b).any(1).numpy()
+        if want.sum() < 2:
+            want[np.flatnonzero(~want)[:2 - int(want.sum())]] = True
+        self.which, kinds, n = np.flatnonzero(want), b["kind"].numpy(), b["attn"].sum(1).tolist()
+        self.reads = [np.flatnonzero(~((kinds[i, :n[i]] == V.KIND_FAST) & bool(hidden[i]))) for i in self.which]
+        self.at = V.up(torch.from_numpy(self.which), kind.device)
+        self.hide, self.is_img, self.is_fast = (t.index_select(0, self.at) for t in (self.hide, self.is_img, self.is_fast))
+
+    def start(self, embeds, lengths):
+        import fast_lm
+        p, own = self.part, embeds.index_select(0, self.at)
+        x = p.query.expand(len(own), -1, -1)
+        if p.look is not None:
+            x = x + p.look * own_cells(own[:, :, None], self.is_img, self.n_image, p.grid)
+        self.rows = fast_lm.Joined(x.to(embeds.dtype), lengths, self.which, self.reads, p.layer)
+        return self.rows
+
+
 def lm_terms(b, share=0.0) -> dict:
     """--jepa-lm-queries: the loss of the prediction from b["jepa_lm"]'s states, after the LM's pass: (1 - share) x the FVU of the change + share x
     joint_terms', added over the frames of lm_ok (jepa_lm_n: their number). In float32, whatever the caller's autocast. For the log: the
     change's squared errors and sizes, of all cells, of the fifth that changes most, and apart for the samples whose rows do not read their
     FAST tokens (hidden) and those that do (seen)."""
     ask, ok = b["jepa_lm"], lm_ok(b)
+    if isinstance(ask, Picked):            # the samples with rows alone; the others' terms are 0
+        ok, b = ok.index_select(0, ask.at), {**b, **{k: ready(b[k]).index_select(0, ask.at) for k in OF_SAMPLES if k in b}}
     p, x, delta, w = ask.part, ask.take(), ready(b["jepa_delta"]).float(), ok[..., None].float()
     with torch.autocast(x.device.type, enabled=False):
         h = F.silu(p.trunk(p.norm(x.float())))
@@ -672,8 +752,10 @@ def lm_terms(b, share=0.0) -> dict:
         if p.joint is not None and "jepa_both" in b:
             err_joint = joint_terms(shaped(p.joint(h)), b, ok)["jepa_joint_sum"]
     err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w
-    total = balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in (err, size)), part.sum(0).float() * p.tokens * p.dim))
-    keep_sources(b, "jepa_lm_fvu", err.detach(), size)
+    k = sample_cap(b, ok, size, p.tokens * p.dim)
+    pair = (err, size) if k is None else (err * k[..., None], size * k[..., None])
+    total = balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in pair), part.sum(0).float() * p.tokens * p.dim))
+    keep_sources(b, "jepa_lm_fvu", err.detach(), size, ask.at if isinstance(ask, Picked) else None)
     out = dict(jepa_lm_sum=total if err_joint is None else (1 - share) * total + share * err_joint)
     with torch.no_grad():
         top = torch.zeros_like(size).scatter_(2, size.topk(max(1, round(0.2 * p.tokens)), dim=2).indices, 1.0)
@@ -741,7 +823,7 @@ def lm_gradients(vla, b, share=0.0, n=2):
 # ---------- train.py ----------
 OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1, jepa_bidir=0.0,
            jepa_joint=0.0, jepa_lm_queries=0.0, jepa_lm_warmup=1000, jepa_lm_layer=-6, jepa_lm_hide_fast=0.5, jepa_clean_action=0.0, jepa_blind_text=0.5,
-           jepa_target_layer=0, jepa_steps="", jepa_side=0, jepa_compile=0, jepa_async_stream=0, jepa_human_weight=None)       # train.py's defaults
+           jepa_target_layer=0, jepa_steps="", jepa_side=0, jepa_compile=0, jepa_async_stream=0, jepa_human_weight=None, jepa_sample_cap=0.0)       # train.py's defaults
 
 
 def add_arguments(ap):
@@ -756,6 +838,10 @@ def add_arguments(ap):
                    help="robots and human video get an FVU each in these losses, and count for their number of samples, human video times this weight (1: as many "
                         "as were drawn; 0: human video trains none of them, and its FVU is still logged). None: one FVU over both, where a sample counts for how much its "
                         "picture changes, and a turning head changes all of it")
+    g.add_argument("--jepa-sample-cap", type=float, default=OFF["jepa_sample_cap"],
+                   help="1 or more (try 4): in the FVU of the change, a sample whose change is above so many times the median of its group (robots, human video) in the "
+                        "micro-batch counts as if it were that large, so that one turning head does not fill the loss. The logged FVU stays that of the whole "
+                        "changes. 0: off")
     g.add_argument("--jepa-tokens", type=int, default=OFF["jepa_tokens"], help="rows, a square grid over the picture: 64 is 8 x 8; each predicts both frames")
     g.add_argument("--jepa-look", type=int, default=OFF["jepa_look"], choices=[0, 1],
                    help="1: each row starts from what the LM sees in the row's own cell of the current picture. 0: as before 29 Dec (evening), rows that all start "
@@ -779,6 +865,11 @@ def add_arguments(ap):
                    help="the LM layer whose output the prediction is read from; below 0 it counts from the last (-6: layer 22 of 28, 30 of 36). The rows stop there")
     g.add_argument("--jepa-lm-hide-fast", type=float, default=OFF["jepa_lm_hide_fast"],
                    help="the share of the samples whose LM rows do not read the FAST tokens, which are the recorded actions. Human video has none")
+    g.add_argument("--jepa-lm-fast", type=int, default=0, choices=[0, 1],
+                   help="1: the rows of --jepa-lm-queries run in one list with the tokens, and only behind the sequences that have a target: the same loss and gradients up "
+                        "to rounding, for about half of the time. Needs --varlen-lm 1; where that does not work, the run says so and goes on without")
+    g.add_argument("--jepa-prefetch", type=int, default=0, choices=[0, 1],
+                   help="1: V-JEPA 2 runs on the next step's frames while a step runs, on a GPU stream of its own (the same targets). Needs --device-prefetch 1")
     g.add_argument("--jepa-clean-action", type=float, default=OFF["jepa_clean_action"],
                    help="the share (try 0.25) of the samples with actions whose rows in the action expert read a clean copy of the actions; the actions of "
                         "these samples read no row. Not with --jepa-bidir")
@@ -796,7 +887,8 @@ def add_arguments(ap):
     g.add_argument("--jepa-compile", type=int, default=OFF["jepa_compile"], choices=[0, 1],
                    help="1: the frozen encoder through torch.compile. The targets are the same up to rounding. If it does not compile, or is off, the plain one runs")
     g.add_argument("--jepa-async-stream", type=int, default=OFF["jepa_async_stream"], choices=[0, 1],
-                   help="1: the frozen encoder on a CUDA stream of its own, beside SigLIP 2 and the LM; the loss waits for it. The same numbers. Nothing changes on the CPU")
+                   help="1: the frozen encoder on a CUDA stream of its own, beside SigLIP 2 and the LM; the loss waits for it. The same numbers. Nothing changes on the CPU, or "
+                        "with --jepa-prefetch 1, which has the encoder on a stream of its own already")
 
 
 def settle_arguments(a, error):
@@ -821,6 +913,11 @@ def settle_arguments(a, error):
             error("--jepa-human-weight needs --jepa-future 1")
         if not (math.isfinite(a.jepa_human_weight) and a.jepa_human_weight >= 0):
             error(f"--jepa-human-weight {a.jepa_human_weight}: 0 or more")
+    if a.jepa_sample_cap:
+        if not a.jepa_future:
+            error("--jepa-sample-cap needs --jepa-future 1")
+        if not (math.isfinite(a.jepa_sample_cap) and a.jepa_sample_cap >= 1):
+            error(f"--jepa-sample-cap {a.jepa_sample_cap}: 0 for off, or 1 or more (4: four times the median)")
     if not 0 <= a.jepa_target_layer < LAYERS:
         error(f"--jepa-target-layer {a.jepa_target_layer}: 1 to {LAYERS - 1}, or 0 for the last")
     try:
@@ -833,6 +930,10 @@ def settle_arguments(a, error):
         error("--jepa-clean-action with --jepa-bidir: the rows read a clean copy of the actions or the noisy ones, not both; set one of them to 0")
     if a.jepa_lm_queries and not str(a.lm).startswith("qwen3"):
         error(f"--jepa-lm-queries needs a Qwen3 LM (fast_lm.py), not --lm {a.lm}")
+    if a.jepa_lm_fast and not (a.jepa_lm_queries and a.varlen_lm):
+        error("--jepa-lm-fast 1 needs --jepa-lm-queries and --varlen-lm 1")
+    if a.jepa_prefetch and not (a.jepa_future and a.device_prefetch):
+        error("--jepa-prefetch 1 needs --jepa-future 1 and --device-prefetch 1")
     if not a.jepa_future:
         return
     if a.stage != "2b" or a.recipe != "v2" and not any((a.history, a.reasoning, a.value, a.quality)):
@@ -889,6 +990,8 @@ def check_resume(a, was: dict):
         free += differ([x for x in WITH[k] if x in was]) if old and now else []
     if was.get("jepa_human_weight") != a.jepa_human_weight:          # none: also a checkpoint from before the flag
         free.append(f"jepa_human_weight={was.get('jepa_human_weight')}, not {a.jepa_human_weight}")
+    if float(was.get("jepa_sample_cap") or 0) != a.jepa_sample_cap:          # likewise
+        free.append(f"jepa_sample_cap={float(was.get('jepa_sample_cap') or 0):g}, not {a.jepa_sample_cap:g}")
     if (was.get("jepa_steps") or "") != a.jepa_steps:
         free.append(f"jepa_steps={was.get('jepa_steps') or 'none'}, not {a.jepa_steps or 'none'}")
     if starts_again(a, was):
@@ -1031,6 +1134,10 @@ def shares(s: dict) -> dict:
             out.update(jepa_fvu_clean=fvu(s, "_clean"))
             if all(rest[f"jepa_den{f}"] > 1e-6 * s[f"jepa_den{f}"] for f in range(N_FUTURE)):
                 out.update(jepa_fvu_no_action=fvu(rest))
+        if "jepa_capped" in s:                  # --jepa-sample-cap: the share of the future frames that it cut, of all and of human video
+            out.update(jepa_capped=s["jepa_capped"] / s["jepa_frames"])
+            if s["jepa_human_frames"]:
+                out.update(jepa_capped_human=s["jepa_capped_human"] / s["jepa_human_frames"])
         if s.get("jepa_joint_n"):
             out.update(jepa_joint_loss=s["jepa_joint_sum"] / s["jepa_joint_n"], jepa_joint_cos=s["jepa_joint_cos"] / s["jepa_frames"],
                        jepa_joint_copy_cos=s["jepa_joint_copy_cos"] / s["jepa_frames"])
@@ -1043,7 +1150,7 @@ def shares(s: dict) -> dict:
 
 def by_source(parts, warm=False, few=64) -> tuple:
     """({"robots" and "human": {n, jepa_fvu, jepa_energy}}, [warnings]) from every GPU's sums by source (train.add_rows). jepa_energy: the share of
-    the change's squared size, averaged over the future frames, which without --jepa-human-weight is the share of the loss at the start. A warning (warm: the rows
+    the change's squared size, averaged over the future frames, which without --jepa-human-weight and --jepa-sample-cap is the share of the loss at the start. A warning (warm: the rows
     have had their warm-up): a source with at least `few` samples whose change is predicted worse than by a copy of now."""
     acc = {}
     for part in parts:

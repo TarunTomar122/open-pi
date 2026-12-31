@@ -122,6 +122,7 @@ def reads(argv, steps) -> set:
     cache, aug = LatentCache(paths=paths), T.SA.make_aug(a.seed, a.crop_scale, a.crop_ratio)       # as train.py (crop, and the jitter its variable asks for)
     fast = fast_refit.MultiFast(a.fast_dir)
     src, vsrc = (W.make_source(a, s, T.BridgeFrames, fast, None, g, cache) for s, g in (("train", aug), ("val", None)))
+    src = T.DQ.training_mix(a, src)                    # --so100-owner-power, --mix-shares: other draws, as train.py
     recs = T.text_records(a, paths.root)
     got = record()
     VF.V2Source._codes = lambda self, *x: None         # only the reads matter

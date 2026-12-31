@@ -2553,7 +2553,7 @@ def test_resume_changes_refused():
         assert "no_video_context=True, not False" in str(e), e
     # every loss weight is compared but the image-text one's
     weights = [k for k in was if k.endswith("_weight") and k not in ("text_weight", "high_text_weight")]
-    # jepa_weight: jepa_future.check_resume compares it (a change needs --allow-resume-changes)
+    # jepa_weight and jepa_human_weight: jepa_future.check_resume compares them (a change needs --allow-resume-changes)
     assert len(weights) >= 6 and not set(weights) - {*T.RESUME_ALWAYS, *T.RESUME_VALUE, *T.RESUME_V2, "jepa_weight", "jepa_human_weight"}, set(weights) - {*T.RESUME_ALWAYS, *T.RESUME_VALUE, *T.RESUME_V2}
     T.check_resume_args(parse("--log-every", 5, "--high-text-weight"), was)        # made to be changed on the way
     T.check_resume_args(parse(), {k: v for k, v in was.items() if k not in ("seed", "value_clip")})      # an older one

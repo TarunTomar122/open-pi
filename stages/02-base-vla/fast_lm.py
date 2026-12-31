@@ -24,7 +24,7 @@ import types
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.checkpoint import checkpoint
+from torch.utils.checkpoint import CheckpointPolicy, checkpoint, create_selective_checkpoint_contexts
 
 
 # ---------- rows of different lengths as one list of tokens ----------
@@ -137,9 +137,10 @@ class Behind:
     def __init__(self, x, lengths, sees, layers, fast=False):
         (B, R), L = x.shape[:2], int(max(lengths))
         self.x, self.layers, self.out = x, int(layers), None
-        self.places = torch.as_tensor(np.asarray(lengths, np.int64)[:, None] + np.arange(R)).to(x.device)
+        put = lambda t: (t.pin_memory() if x.is_cuda else t).to(x.device, non_blocking=True)      # a plain .to() waits until the GPU has done all it was given
+        self.places = put(torch.as_tensor(np.asarray(lengths, np.int64)[:, None] + np.arange(R)))
         real = torch.arange(L)[None] < torch.as_tensor(np.asarray(lengths, np.int64))[:, None]
-        sees = torch.cat([sees[:, :L].to(x.device, torch.bool) & real.to(x.device), torch.ones(B, R, dtype=torch.bool, device=x.device)], 1)
+        sees = torch.cat([sees[:, :L].to(x.device, torch.bool) & put(real), torch.ones(B, R, dtype=torch.bool, device=x.device)], 1)
         self.mask = sees[:, None, None].expand(B, 1, R, L + R)
         if fast:
             self.mask = unmask(self.mask, [R])
@@ -160,6 +161,42 @@ def lm_behind(x, k, v, cos, sin, at, room, own_cos, own_sin, mask, w, shape):
     x = x + F.linear(a.transpose(1, 2).flatten(2), wo.to(dt))
     h = rms(x, n2, eps).to(dt)
     return x + F.linear(F.silu(F.linear(h, wg.to(dt))) * F.linear(h, wu.to(dt)), wd.to(dt))
+
+
+class Joined:
+    """Behind's rows in one list with the tokens (train.py --jepa-lm-fast; needs --varlen-lm): every matrix product, norm and rotation runs once, on the
+    T tokens and the rows together, and only the attention is called twice. x [n, R, width]: the rows of n of the sequences, those numbered
+    `which`. reads: for each of them the places in the sequence that its rows read, numbers on the CPU; they also read each other, both ways. out: as Behind's."""
+
+    def __init__(self, x, lengths, which, reads, layers):
+        (n, R), lengths = x.shape[:2], np.asarray(lengths, np.int64)
+        start, T = np.concatenate([[0], np.cumsum(lengths)]), int(lengths.sum())
+        self.x, self.layers, self.out, self.rope = x, int(layers), None, None
+        put = lambda a: (torch.from_numpy(a).pin_memory() if x.is_cuda else torch.from_numpy(a)).to(x.device, non_blocking=True)
+        self.places = put((lengths[which][:, None] + np.arange(R)).reshape(1, -1))
+        self.at = put(np.concatenate([np.concatenate([start[i] + np.asarray(r, np.int64), T + j * R + np.arange(R)]) for j, (i, r) in enumerate(zip(which, reads))]))
+        self.cu_q = put((np.arange(n + 1) * R).astype(np.int32))
+        self.cu_k = put(np.concatenate([[0], np.cumsum([len(r) + R for r in reads])]).astype(np.int32))
+
+
+def lm_layer_joined(x, rows, cos, sin, own_cos, own_sin, room, cu, reads, at_k, cu_q, cu_k, w, shape):
+    """lm_layer with --varlen-lm on the T tokens x and lm_behind on the rows [n, R, width], in one list. cos, sin: the tokens' angles; own_*: the
+    rows', [n R, 1, dim]. at_k, cu_q, cu_k: Joined's. Returns lm_layer's three and the rows."""
+    (n, R), T, L, (eps, heads, kv_heads, dim, dt) = rows.shape[:2], x.shape[0], room.shape[1], shape
+    n1, wq, wk, wv, qn, kn, wo, n2, wg, wu, wd = w
+    y, c, s = torch.cat([x, rows.flatten(0, 1)]), torch.cat([cos, own_cos]), torch.cat([sin, own_sin])
+    h = rms(y, n1, eps).to(dt)
+    q = turn(rms(F.linear(h, wq.to(dt)).unflatten(-1, (heads, dim)), qn, eps), c, s).to(dt)
+    k = rms(F.linear(h, wk.to(dt)).unflatten(-1, (kv_heads, dim)), kn, eps)
+    v = F.linear(h, wv.to(dt)).unflatten(-1, (kv_heads, dim))
+    kr = turn(k, c, s).to(dt)
+    a = varlen(q[:T], kr[:T], v[:T].to(dt), cu, L)
+    b = across(q[T:], Take.apply(kr, at_k), Take.apply(v.to(dt), at_k), cu_q, cu_k, R, L + R)
+    y = y + F.linear(torch.cat([a, b]).flatten(1), wo.to(dt))
+    h = rms(y, n2, eps).to(dt)
+    y = y + F.linear(F.silu(F.linear(h, wg.to(dt))) * F.linear(h, wu.to(dt)), wd.to(dt))
+    x = y[:T] if reads is None else Take.apply(y[:T], reads)
+    return x, k[:T], v[:T], y[T:].unflatten(0, (n, R))
 
 
 def layer_weights(m):
@@ -198,6 +235,56 @@ def varlen_reference(q, k, v, cu):
         score = score.masked_fill(torch.ones(e - s, e - s, dtype=torch.bool, device=q.device).triu(1), float("-inf"))
         out.append((score.softmax(-1) @ c.float().repeat_interleave(n, 0)).transpose(0, 1))
     return torch.cat(out).to(q.dtype)
+
+
+def across(q, k, v, cu_q, cu_k, most_q, most_k):
+    """Attention without a causal mask from one list to another: the queries cu_q[i] ... cu_q[i + 1] read all the keys cu_k[i] ... cu_k[i + 1] and no
+    other. q [Tq, heads, dim], k and v [Tk, kv heads, dim]; most_q, most_k: no group is longer. As varlen(): the GPU's kernel or the reference."""
+    if VARLEN == ["reference"]:
+        n, out, (cq, ck) = q.shape[1] // k.shape[1], [], (cu_q.tolist(), cu_k.tolist())
+        for i in range(len(cq) - 1):
+            a, b, c = q[cq[i]:cq[i + 1]].transpose(0, 1), k[ck[i]:ck[i + 1]].transpose(0, 1), v[ck[i]:ck[i + 1]].transpose(0, 1)
+            score = a.float() @ b.float().repeat_interleave(n, 0).transpose(1, 2) / q.shape[2] ** 0.5
+            out.append((score.softmax(-1) @ c.float().repeat_interleave(n, 0)).transpose(0, 1))
+        return torch.cat(out).to(q.dtype)
+    from torch.nn.attention.varlen import varlen_attn
+    return varlen_attn(q, k, v, cu_q, cu_k, most_q, most_k, window_size=(-1, -1), enable_gqa=q.shape[1] != k.shape[1])
+
+
+def check_across(device, dt=torch.bfloat16):
+    """across() on this machine against the padded call with a mask, once before a run relies on it, on random numbers of its own generator: the
+    outputs and gradients agree up to rounding. Raises if not. Returns the largest differences, as check_varlen."""
+    g, dev, R, n_k = torch.Generator().manual_seed(1), torch.device(device), 64, [700, 65, 333, 64]
+    B, cu_q, cu_k = len(n_k), torch.arange(5, dtype=torch.int32) * R, torch.tensor([0, *np.cumsum(n_k)], dtype=torch.int32)
+    q, k, v, back = (torch.randn(t, h, 128, generator=g).to(dev, dt) for t, h in ((B * R, 32), (sum(n_k), 8), (sum(n_k), 8), (B * R, 32)))
+    f = Flat(n_k, dev)
+    mask = (torch.arange(f.L)[None] < torch.tensor(n_k)[:, None]).to(dev)[:, None, None]
+
+    def both(listed):
+        xs = [t.detach().clone().requires_grad_(True) for t in (q, k, v)]
+        if listed:
+            y = across(*xs, cu_q.to(dev), cu_k.to(dev), R, max(n_k))
+        else:
+            grid = lambda t: Put.apply(t, f.at, B * f.L).unflatten(0, (B, f.L)).transpose(1, 2)
+            y = F.scaled_dot_product_attention(xs[0].unflatten(0, (B, R)).transpose(1, 2), grid(xs[1]), grid(xs[2]), attn_mask=mask, enable_gqa=True).transpose(1, 2).flatten(0, 1)
+        return [y.detach().float()] + [t.float() for t in torch.autograd.grad(y, xs, back)]
+    a, b = both(True), both(False)
+    far, slope = float((a[0] - b[0]).abs().max()), max(float((x - y).abs().max() / y.abs().max()) for x, y in zip(a[1:], b[1:]))
+    if not (far < 0.05 and slope < 0.05):
+        raise RuntimeError(f"attention from one list to another is {far:.3g} off the padded call, {slope:.3g} in its gradients")
+    return far, slope
+
+
+def can_join(device) -> str:
+    """--jepa-lm-fast on this machine, after turn_on_varlen(): "" when Joined's attention works here, else why not."""
+    if not VARLEN:
+        return "--varlen-lm does not work here"
+    try:
+        if VARLEN != ["reference"]:
+            check_across(device)
+        return ""
+    except Exception as e:              # as turn_on_varlen: the run goes on without
+        return f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else 'no message'}"
 
 
 def turn_on_varlen(device, compiled=False, reference=False):
@@ -256,6 +343,9 @@ def check_varlen(device, compiled=False, dt=torch.bfloat16):
 RULE_OUT = 4096.0        # the two factors of the number that rules a key out: exact in bf16, and 4,096^2 / sqrt(128) = 1.5 million
 
 
+MASKED = [False]         # --fast-experts 2: the value expert's layers run as one function, but under their mask
+
+
 def unmask(mask, groups):
     """The experts' boolean mask [B, 1, T, S] (True: may look) in a form that needs no mask, so that FlashAttention takes the
     call: with a mask PyTorch leaves that kernel and writes every score to memory (223 MiB a layer at the launch's batch).
@@ -266,7 +356,9 @@ def unmask(mask, groups):
     elsewhere; each key -RULE_OUT at the place of every group that must not read it and 0 elsewhere. A score is the product of
     the two, so an allowed one gains exactly 0 and a ruled-out one -4,096^2: after the softmax its weight is e^-1,480,000,
     which is 0 in float32, not a small number. So its value and its gradients count exactly nothing, as under the mask.
-    Returns (query part [T, 8], key part [B, S, 8]), both boolean."""
+    Returns (query part [T, 8], key part [B, S, 8]), both boolean; the mask itself with --fast-experts 2 (MASKED)."""
+    if MASKED[0]:
+        return mask
     if sum(groups) != mask.shape[2] or not 0 < len(groups) <= 8 or min(groups) < 1:
         raise ValueError(f"query groups {groups} for {mask.shape[2]} rows")
     first = [sum(groups[:i]) for i in range(len(groups))]
@@ -321,6 +413,17 @@ def check_unmask(device):
 COMPILED = {}
 
 
+def keep_wide(ctx, op, *args, **kwargs):
+    """--lm-checkpoint-keep: of all that a recomputed layer computes, keep the MLP's gate and up products, the two that make at least twice as many
+    numbers as they read (4B: 2,560 -> 9,728). They are half of the layer's matrix work and a quarter of what the whole layer would keep."""
+    wide = op in (torch.ops.aten.mm.default, torch.ops.aten.linear.default) and (
+        args[1].shape[1] >= 2 * args[1].shape[0] if op is torch.ops.aten.mm.default else args[1].shape[0] >= 2 * args[1].shape[1])
+    return CheckpointPolicy.MUST_SAVE if wide else CheckpointPolicy.PREFER_RECOMPUTE
+
+
+WIDE = functools.partial(create_selective_checkpoint_contexts, keep_wide)
+
+
 def own_name(g, name):
     return types.FunctionType(g.__code__.replace(co_name=name, co_qualname=name), g.__globals__, name, None, g.__closure__)
 
@@ -328,6 +431,7 @@ def own_name(g, name):
 def call(f, args, shape, sizes, recompute=False):
     """f(*args, shape), through torch.compile once turn_on_compile() asked for it. sizes: (tensor, its dimensions that
     change from batch to batch); every other size, and shape, is a constant of the compiled function.
+    recompute "wide" (--lm-checkpoint-keep): as True, but the products that widen their input (WIDE) are kept as well.
     recompute (compiled only): keep the inputs alone and compute the rest again in the backward pass. The checkpoint
     stands inside the compiled function, so one compiled pair of passes belongs together. Around it, the second pass
     can pick another compiled version than the first (another batch's), and torch stops with a CheckpointError."""
@@ -338,7 +442,10 @@ def call(f, args, shape, sizes, recompute=False):
         g = lambda *a: f(*a, shape)
         # A name of its own: Dynamo remembers a function's numbers by its name and place in the file, and a number that
         # differed between two shapes (the experts' head counts) would become a variable, which the attention refuses.
-        h = (lambda *a: checkpoint(g, *a, use_reentrant=False)) if recompute else g
+        if recompute == "wide":
+            h = lambda *a: checkpoint(g, *a, use_reentrant=False, context_fn=WIDE)
+        else:
+            h = (lambda *a: checkpoint(g, *a, use_reentrant=False)) if recompute else g
         h = own_name(h, f"{f.__name__}_{sum(map(len, COMPILED.values()))}")
         COMPILED[f][key] = torch.compile(h, fullgraph=True)       # an error instead of a silent return to the slow path
     for t, dims in sizes:
@@ -375,6 +482,15 @@ def attach(hf):
         if flat is None:
             return old(x, *a, **k)
         dt = mult_dtype(x)
+        if behind is not None and isinstance(flat.behind, Joined):
+            if flat.cu is None:
+                raise RuntimeError("fast_lm.Joined needs --varlen-lm")
+            if lm_layer in COMPILED:
+                COMPILED.setdefault(lm_layer_joined, {})
+            b, room = flat.behind, flat.room[:1]
+            with torch.autocast(x.device.type, enabled=False):
+                return call(lm_layer_joined, (x, behind, *rope, *b.rope, room, flat.cu, reads, b.at, b.cu_q, b.cu_k, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
+                            [(t, 0) for t in (x, behind, *rope, *b.rope, flat.cu, reads, b.at, b.cu_q, b.cu_k) if t is not None] + [(room, 1)], recompute)
         if behind is not None:           # in this same call, so that a sharded layer (FSDP) holds its weights once for both
             got, b = layer_forward(m, old, x, flat=flat, rope=rope, recompute=recompute, reads=reads), flat.behind
             if lm_layer in COMPILED:
@@ -401,13 +517,13 @@ def attach(hf):
         rope, kv = (cos[0][:, None], sin[0][:, None]), []
         b, rows = flat.behind, None
         if b is not None:
-            rows, b.rope = b.x, tuple(t[:, None] for t in m.rotary_emb(x, b.places))
+            rows, b.rope = b.x, tuple(t[0][:, None] if isinstance(b, Joined) else t[:, None] for t in m.rotary_emb(x, b.places))
         for i, layer in enumerate(m.layers):
             ck = bool(COMPILED) and layer.training and torch.is_grad_enabled() and getattr(layer, "gradient_checkpointing", False)
             if ck:           # transformers' own checkpoint around the layer steps aside for the one in call()
                 layer.gradient_checkpointing = False
             try:
-                x, key, val, *more = layer(x, flat=flat, rope=rope, recompute=ck, **(
+                x, key, val, *more = layer(x, flat=flat, rope=rope, recompute="wide" if ck and getattr(layer, "keep_wide", False) else ck, **(
                     dict(reads=flat.reads) if flat.reads is not None and i == len(m.layers) - 1 else {}),
                     **(dict(behind=rows) if b is not None and i < b.layers else {}))
             finally:
