@@ -257,6 +257,25 @@ def test_mirror_arguments(capsys):
         assert why in capsys.readouterr().err
 
 
+def test_mirror_rule(capsys):
+    """A run with the mirror records which rule leaves samples alone. A checkpoint with another rule, or from before there was one, stops a resume by name; without the mirror on
+    both sides nothing is recorded or said."""
+    off, on = T.parse_args(V2), T.parse_args([*V2, "--so100-mirror", "0.5"])
+    assert not hasattr(off, "so100_mirror_rule") and on.so100_mirror_rule == SA.MIRROR_RULE == 2
+    before = {k: v for k, v in vars(on).items() if k != "so100_mirror_rule"}
+    for was, n in ((before, 1), (dict(before, so100_mirror_rule=1), 1), (dict(before, so100_mirror_rule=3), 3)):
+        with pytest.raises(SystemExit) as e:
+            T.check_resume_args(on, was)
+        assert f"so100_mirror_rule={n}, not 2 (1 mirrors texts with a chess square too" in str(e.value) and "--allow-resume-changes" in str(e.value)
+    T.check_resume_args(on, dict(vars(on)))
+    T.check_resume_args(off, dict(vars(off)))
+    assert SA.check_resume(off, before) == ["so100_mirror=0.5, not 0"] and SA.check_resume(on, vars(off)) == ["so100_mirror=0, not 0.5"]
+    on.allow_resume_changes = True
+    capsys.readouterr()
+    T.check_resume_args(on, before)
+    assert "WARNING --allow-resume-changes: the checkpoint was made with so100_mirror_rule=1, not 2" in capsys.readouterr().out
+
+
 def test_mirror_run():
     """--so100-mirror 0 trains the very weights of a run without the flag; 1 trains others, with --jepa-future 1 and written reasoning on."""
     import torch

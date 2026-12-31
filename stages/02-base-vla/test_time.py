@@ -11,6 +11,7 @@ language model, as --best-of draws them, and one of them picked without a value 
             Both are least-squares predictions, so the second is the mean of the first over the policy's own draws, E_a[z(a)] = z: this picks the most
             typical outcome, a medoid seen through V-JEPA 2. It knows no goal beyond the instruction, and nothing of success.
 
+A draw with an infinite or missing number is taken out before any of them looks; when no draw is whole the call stops (NothingWhole).
 All four look for agreement. They remove draws that differ from the rest by chance; where most draws make the same mistake they keep it.
 """
 from __future__ import annotations
@@ -22,6 +23,10 @@ import torch
 import vla as V
 
 PICKS = ("medoid", "cluster", "coherent", "jepa")
+
+
+class NothingWhole(RuntimeError):
+    """Every draw of a call has an infinite or missing number: there is no chunk to send."""
 
 
 def distances(x, y=None):
@@ -91,12 +96,21 @@ class Chooser:
         self.last = {}                                                # coherent: {episode: (step, the chunk sent)}, the newest 64
 
     def pick(self, chunks, seen, episode="", step=0):
-        """(the chunk to send [steps, D], the draw it is or is centred on, each draw's score, higher is better)."""
-        x = torch.nan_to_num(chunks.float())[:, :self.horizon, self.slots]
+        """(the chunk to send [steps, D], the draw it is or is centred on, each draw's score, higher is better). Only the draws
+        without an infinite or missing number are looked at; the others' score is -1e6. NothingWhole when there is none."""
+        whole = torch.isfinite(chunks.flatten(1)).all(1).nonzero()[:, 0]
+        if not len(whole):
+            raise NothingWhole(f"--tts-n {len(chunks)}: every draw has infinite or missing numbers, so there is no chunk to send")
+        out, best, some = self.among(chunks, whole, seen, episode, step)
+        score = some.new_full((len(chunks),), -1e6)
+        score[whole] = some
+        return out, int(whole[best]), score
+
+    def among(self, given, whole, seen, episode, step):
+        """pick() among the draws given[whole], all finite: the draw and the scores count in these."""
+        chunks = given[whole]
+        x = chunks.float()[:, :self.horizon, self.slots]
         d = distances(x)
-        if not torch.isfinite(chunks).all():                 # a draw with a missing number is never the one that is sent, if another is whole
-            bad = ~torch.isfinite(chunks.flatten(1)).all(1)
-            d = d + 1e6 * (bad[:, None] | bad[None]).float() * (1 - torch.eye(len(d), device=d.device))
         best, score = medoid(d)
         out = chunks[best]
         if self.how == "cluster" and len(d) > 2:
@@ -107,7 +121,7 @@ class Chooser:
         elif self.how == "coherent":
             left = self.planned(episode, step)
             if left is not None:
-                score = -distances(x[:, :len(left)], left[None].to(x))[:, 0] - 1e6 * (~torch.isfinite(chunks.flatten(1)).all(1)).float()
+                score = -distances(x[:, :len(left)], left[None].to(x))[:, 0]
                 best = int(score.argmax())
                 out = chunks[best]
             self.last.pop(str(episode), None)
@@ -115,9 +129,10 @@ class Chooser:
             if len(self.last) > 64:
                 self.last.pop(next(iter(self.last)))
         elif self.how == "jepa":
-            own, mean = futures(self.vla, chunks, seen["ctx"], seen["b"])
-            score = -(own.float() - mean.float()).pow(2).flatten(1).mean(1)
-            score = torch.nan_to_num(score, nan=-1e6) - 1e6 * (~torch.isfinite(chunks.flatten(1)).all(1)).float()
+            every = chunks[:1].repeat(len(given), 1, 1)          # the context has a row a draw: a whole draw stands in for the broken ones
+            every[whole] = chunks
+            own, mean = (z[whole].float() for z in futures(self.vla, every, seen["ctx"], seen["b"]))
+            score = torch.nan_to_num(-(own - mean).pow(2).flatten(1).mean(1), nan=-1e6)
             best = int(score.argmax())
             out = chunks[best]
         return out, best, score

@@ -110,8 +110,48 @@ def test_medoid_drops_a_stray_draw_and_missing_numbers():
         c.last["e"] = (0, x[0, :, :7])                   # coherent: the stray draw is nearest to the plan of its own twin
         out, best, _ = c.pick(x, {}, "f", 0)
         assert best not in (0, 1) and torch.isfinite(out).all(), how
-    out, best, _ = chooser("medoid").pick(torch.full((4, V.CHUNK, 32), float("nan")), {})
-    assert out.shape == (V.CHUNK, 32)                   # nothing whole: act_v2 replaces and counts it, as without --tts-n
+
+
+def fake_futures(monkeypatch):
+    """futures() without a model: a chunk's future is its own numbers, its mean the average chunk's. A row a draw, and no broken number may reach it."""
+    def futures(vla, chunks, ctx, b):
+        assert len(chunks) == ctx and torch.isfinite(chunks).all()
+        return chunks[:, None], torch.zeros_like(chunks)[:, None]
+    monkeypatch.setattr(TT, "futures", futures)
+
+
+@parametrize("how", TT.PICKS)
+@parametrize("wrong", [float("nan"), float("inf"), float("-inf")])
+@parametrize("n, broken", [(4, [0]), (8, [2]), (8, [0, 2, 3, 5, 7]), (8, [0, 1, 2, 3, 4, 5]), (4, [0, 1, 3]), (2, [0])])
+def test_a_broken_draw_is_never_sent(monkeypatch, how, wrong, n, broken):
+    """One broken draw, most of them, all but one: the chunk is the one picked among the whole draws alone, and its number counts in all of them."""
+    fake_futures(monkeypatch)
+    whole = [i for i in range(n) if i not in broken]
+    for seed in range(10):
+        x = torch.randn(n, V.CHUNK, 32, generator=torch.Generator().manual_seed(seed))
+        plan = x[broken[0], :, :7].clone()                # coherent: the plan is the broken draw's own, so that it would win
+        for i, at in enumerate(broken):
+            x[at, i % V.CHUNK, i % 7] = wrong
+        a, b = chooser(how, n), chooser(how, len(whole))
+        for c in (a, b):
+            c.last["e"] = (0, torch.cat([plan[:1], plan]))
+        out, best, score = a.pick(x, dict(ctx=n, b=None), "e", 1)
+        want, at, scores = b.pick(x[whole], dict(ctx=len(whole), b=None), "e", 1)
+        assert torch.isfinite(out).all() and torch.equal(out, want) and best == whole[at]
+        assert torch.equal(score[whole], scores) and score[broken].tolist() == [-1e6] * len(broken) and score.argmax() == best
+
+
+@parametrize("how", TT.PICKS)
+def test_nothing_whole_stops(monkeypatch, how):
+    """Every draw broken, in one number each: an error and no chunk, and the plan of the episode stays."""
+    fake_futures(monkeypatch)
+    x, _ = two_ways()
+    x[range(8), range(8), range(8)] = float("nan")
+    c = chooser(how)
+    c.last["e"] = plan = (0, torch.zeros(V.CHUNK, 7))
+    with pytest.raises(TT.NothingWhole, match="--tts-n 8: every draw"):
+        c.pick(x, dict(ctx=8, b=None), "e", 1)
+    assert c.last == dict(e=plan)
 
 
 def test_unused_numbers_do_not_count():
@@ -173,6 +213,43 @@ def test_served(ckpts, how):
     again = calls(T2._policy(ckpts["jepa"], tts_n=5, tts_pick=how))
     assert all(np.array_equal(a["chunk_raw"], b["chunk_raw"]) for a, b in zip(out, again, strict=True)) and "action_velocity" not in vars(p.vla)
     assert v2_tag(p.info["v2"]).endswith(f"-tts5-{how}") and "tts" not in v2_tag(T2._policy(ckpts["jepa"]).info["v2"])
+
+
+@parametrize("how", TT.PICKS)
+def test_broken_draws_in_the_server(ckpts, how):
+    """Four of five draws come out of the flow broken: the whole one is sent and nothing counts as replaced. All five: an error and no chunk, over HTTP a 500, and counted."""
+    import threading
+    import urllib.error
+    import urllib.request
+    p = T2._policy(ckpts["jepa"], tts_n=5, tts_pick=how)
+    plain, broken = p.W.act_plan, [0, 1, 2, 4]
+
+    def act_plan(*a, **k):
+        out = plain(*a, **k)
+        out["chunks"][broken, 0, 0] = float("nan")
+        return out
+    p.W = type("W", (), {"__getattr__": lambda _, k: act_plan if k == "act_plan" else getattr(W, k)})()
+    for o in calls(p):
+        assert o["best"] == 3 and o["nonfinite"] == 0 and np.isfinite(o["chunk_raw"]).all() and (o["scores"][broken] == -1e6).all()
+    assert (p.calls, p.nonfinite_calls) == (3, 0)
+    broken.append(3)
+    with pytest.raises(TT.NothingWhole):
+        calls(p, 1)
+    assert (p.calls, p.nonfinite_calls) == (3, 1)
+    body = SS.npz_bytes(dict(image=np.zeros((256, 256, 3), np.uint8), state=np.zeros(7, np.float32), instruction=np.array("x"), noise=np.zeros((V.CHUNK, 7), np.float32),
+                             past_images=np.zeros((5, 256, 256, 3), np.uint8), past_valid=np.zeros(5, bool)))
+    server = SS.Server(("localhost", 0), SS.make_handler(p))
+    server.handle_error = lambda *a: None                 # it prints the error a second time
+    loop = threading.Thread(target=server.serve_forever, daemon=True)
+    loop.start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(f"http://localhost:{server.server_port}/act", body), timeout=60)
+        assert e.value.code == 500 and b"every draw" in e.value.read()
+    finally:
+        server.shutdown()
+        loop.join()
+        server.server_close()
 
 
 def test_jepa_futures_are_the_two_ways_of_training(ckpts):

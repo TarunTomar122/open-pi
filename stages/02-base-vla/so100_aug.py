@@ -20,7 +20,8 @@ JITTER = "OPI_V2_IMAGE_JITTER"
 # mirror makes untrue: a side, or a square of a chess board ("e2 to e4", "e2e4"), which a mirror puts on another file. PLACED: what names a place in the picture or a side, and is not turned here.
 PICTURES = ("image", "past_images", "video_frames", "future_images", "wrist_image", "wrist_left_image", "wrist_right_image")
 MIRROR = [0, 4]
-SIDED = re.compile(r"left|right|clockwise|letter|word|\b(?:[a-h][1-8])+\b")
+SIDED = re.compile(r"left|right|clockwise|letter|word|\b(?:[a-hkqrn]?x?[a-h][1-8])+\b")          # with a piece's letter or a capture too: "nf3", "qxd4"
+MIRROR_RULE = 2     # which samples --so100-mirror leaves alone, in the run's arguments: 2 since 31 December, with the squares; none there: 1, sides alone. Count up with every change
 PLACED = ("reason", "boxes", "box", "points", "masks")
 FLAT = 3.0          # --so100-cam-drop: a wrist picture whose pixels spread less shows nothing (v2_frames.WRIST_BLANK_STD, 5, before the colour jitter)
 
@@ -182,6 +183,8 @@ def settle_arguments(a, error):
         error("--so100-mirror is a probability: 0 to 1")
     if a.so100_mirror and (a.stage != "2b" or a.v2_data == "bridge"):
         error("--so100-mirror belongs to stage 2b with a v2 loader, which has the SO-100")
+    if a.so100_mirror:                        # without the mirror the arguments stay as they were
+        a.so100_mirror_rule = MIRROR_RULE
     if not 0 <= a.so100_cam_drop <= 1:
         error("--so100-cam-drop is a probability: 0 to 1")
     if a.so100_cam_drop and (a.stage != "2b" or a.v2_data == "bridge" or not a.wrist):
@@ -194,4 +197,7 @@ def settle_arguments(a, error):
 
 def check_resume(a, was: dict) -> list[str]:
     """What a resume changes; a checkpoint without the settings had them off."""
-    return [f"{k}={was.get(k) or off}, not {getattr(a, k) or off}" for k, off in (("so100_state_jitter", 0), ("so100_mirror", 0), ("so100_cam_drop", 0), ("image_jitter", None)) if (was.get(k) or off) != (getattr(a, k) or off)]
+    changed = [f"{k}={was.get(k) or off}, not {getattr(a, k) or off}" for k, off in (("so100_state_jitter", 0), ("so100_mirror", 0), ("so100_cam_drop", 0), ("image_jitter", None)) if (was.get(k) or off) != (getattr(a, k) or off)]
+    if a.so100_mirror and was.get("so100_mirror") and (was.get("so100_mirror_rule") or 1) != MIRROR_RULE:
+        changed.append(f"so100_mirror_rule={was.get('so100_mirror_rule') or 1}, not {MIRROR_RULE} (1 mirrors texts with a chess square too, 2 leaves them alone)")
+    return changed

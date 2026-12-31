@@ -78,7 +78,8 @@ def everything(ck):
 @parametrize("kind", ["wan", "jepa"])
 def test_off_is_before(wrapped, before, monkeypatch, kind):  # noqa: F811
     """All of them off, on a mix with human video and the SO-100: every weight, average, optimiser state, random stream and log line of the code before them, with the Wan
-    video part and with --jepa-future and its parts. A checkpoint of that code goes on here to the same end, and nothing has to be allowed for it."""
+    video part and with --jepa-future and its parts. A checkpoint of that code goes on here to the same end, and nothing has to be allowed for it but the mirror's new rule (no text
+    here names a square)."""
     monkeypatch.setenv("OPI_T_REFERENCE", "1")          # --varlen-lm on the CPU
     go = TH.humans(wrapped)
     flags = (*RUN, "--val-every", "2", "--so100-mirror", "0.5") if kind == "jepa" else (
@@ -88,10 +89,10 @@ def test_off_is_before(wrapped, before, monkeypatch, kind):  # noqa: F811
     assert differs(everything(old), everything(new)) == [] and TH.old_log(was) == TH.old_log(now) and len(was) > 4
     more = {k: new["args"][k] for k in set(new["args"]) - set(old["args"])}
     assert more == dict(jepa_human_weight=None, jepa_sample_cap=0, jepa_side=0, jepa_compile=0, jepa_async_stream=0, jepa_lm_fast=0, jepa_prefetch=0, lm_checkpoint_keep=0,
-                        keep_gathered=0, so100_cam_drop=0, so100_owner_power=1, mix_shares="", drop_dirty_captions=0)
+                        keep_gathered=0, so100_cam_drop=0, so100_owner_power=1, mix_shares="", drop_dirty_captions=0, **(dict(so100_mirror_rule=2) if kind == "jepa" else {}))
     assert not set(old["args"]) - set(new["args"]) and new["args"]["fast_experts"] == 0
     go(f"half-{kind}", *flags, "--stop-at", "2", old=before)
-    _, _, on = go(f"on-{kind}", *flags, copy=f"half-{kind}")
+    _, _, on = go(f"on-{kind}", *flags, *(("--allow-resume-changes",) if kind == "jepa" else ()), copy=f"half-{kind}")
     assert all(differs(old[k], on[k]) == [] for k in ("model", "opt", "eval_ema"))
 
 

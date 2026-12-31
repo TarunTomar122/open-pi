@@ -2593,7 +2593,7 @@ def train(a, dist):
                   "function", flush=True)
     asked_fast = False                     # --jepa-lm-fast, if this machine can
     if a.jepa_lm_fast:
-        got = dist.gather(V.FL.can_join(device))
+        got = dist.gather(V.FL.can_join(device, compiled=bool(V.FL.COMPILED)))
         asked_fast = not any(got)
         print("the LM's queries run in one list with the tokens, behind the sequences with a target (--jepa-lm-fast)" if asked_fast else
               f"WARNING --jepa-lm-fast: {next(filter(None, got))}; the queries run beside the LM, as without it", flush=True)

@@ -207,7 +207,7 @@ def test_resume_must_be_meant():
 
 
 # ---------- --so100-mirror: chess squares ----------
-@parametrize("text,turns", [("pick up the red block", True), ("move from e2 to e4", False), ("Move the pawn from E2 to E4.", False), ("e2e4", False), ("take the piece on h8", False),
+@parametrize("text,turns", [("pick up the red block", True), ("move from e2 to e4", False), ("Move the pawn from E2 to E4.", False), ("e2e4", False), ("take the piece on h8", False), ("move Qd4", False), ("Nf3", False), ("take with Qxd4", False), ("exd5", False), ("Rb2xb7", False),
                             ("put the cube on A1", False), ("place the block in box 4", True), ("pick up the k2 bottle", True), ("move the e23 part", True), ("grab the vitamin b12", True),
                             ("turn the knob clockwise", False), ("put it on the left", False)])
 def test_mirror_squares(text, turns):

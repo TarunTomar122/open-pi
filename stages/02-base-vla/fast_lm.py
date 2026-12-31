@@ -251,19 +251,27 @@ def across(q, k, v, cu_q, cu_k, most_q, most_k):
     return varlen_attn(q, k, v, cu_q, cu_k, most_q, most_k, window_size=(-1, -1), enable_gqa=q.shape[1] != k.shape[1])
 
 
-def check_across(device, dt=torch.bfloat16):
+def check_across(device, dt=torch.bfloat16, compiled=False):
     """across() on this machine against the padded call with a mask, once before a run relies on it, on random numbers of its own generator: the
-    outputs and gradients agree up to rounding. Raises if not. Returns the largest differences, as check_varlen."""
+    outputs and gradients agree up to rounding. compiled: through torch.compile, with the sizes that change marked as call() marks them for
+    lm_layer_joined. Raises if not. Returns the largest differences, as check_varlen."""
     g, dev, R, n_k = torch.Generator().manual_seed(1), torch.device(device), 64, [700, 65, 333, 64]
     B, cu_q, cu_k = len(n_k), torch.arange(5, dtype=torch.int32) * R, torch.tensor([0, *np.cumsum(n_k)], dtype=torch.int32)
     q, k, v, back = (torch.randn(t, h, 128, generator=g).to(dev, dt) for t, h in ((B * R, 32), (sum(n_k), 8), (sum(n_k), 8), (B * R, 32)))
     f = Flat(n_k, dev)
     mask = (torch.arange(f.L)[None] < torch.tensor(n_k)[:, None]).to(dev)[:, None, None]
+    fun = lambda q, k, v, cu_q, cu_k, room: across(q, k, v, cu_q, cu_k, R, room.shape[1] + R)          # the longest group as lm_layer_joined has it
+    if compiled:
+        fun = torch.compile(fun, fullgraph=True)
 
     def both(listed):
         xs = [t.detach().clone().requires_grad_(True) for t in (q, k, v)]
         if listed:
-            y = across(*xs, cu_q.to(dev), cu_k.to(dev), R, max(n_k))
+            args = (*xs, cu_q.to(dev), cu_k.to(dev), f.room[:1, R:])
+            if compiled:
+                for t, d in zip(args, (0, 0, 0, 0, 0, 1)):
+                    torch._dynamo.maybe_mark_dynamic(t, d)
+            y = fun(*args)
         else:
             grid = lambda t: Put.apply(t, f.at, B * f.L).unflatten(0, (B, f.L)).transpose(1, 2)
             y = F.scaled_dot_product_attention(xs[0].unflatten(0, (B, R)).transpose(1, 2), grid(xs[1]), grid(xs[2]), attn_mask=mask, enable_gqa=True).transpose(1, 2).flatten(0, 1)
@@ -275,13 +283,13 @@ def check_across(device, dt=torch.bfloat16):
     return far, slope
 
 
-def can_join(device) -> str:
-    """--jepa-lm-fast on this machine, after turn_on_varlen(): "" when Joined's attention works here, else why not."""
+def can_join(device, compiled=False) -> str:
+    """--jepa-lm-fast on this machine, after turn_on_varlen(): "" when Joined's attention works here, else why not. compiled: as the layers will call it."""
     if not VARLEN:
         return "--varlen-lm does not work here"
     try:
         if VARLEN != ["reference"]:
-            check_across(device)
+            check_across(device, compiled=compiled)
         return ""
     except Exception as e:              # as turn_on_varlen: the run goes on without
         return f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else 'no message'}"

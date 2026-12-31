@@ -769,7 +769,11 @@ class Policy:
         import test_time as TT
         with TT.watched(self.vla) as seen:
             out = self.flowed(ask, lambda out: out["chunks"])
-        x, best, scores = self.tts.pick(out["chunks"], seen, episode, step)
+        try:
+            x, best, scores = self.tts.pick(out["chunks"], seen, episode, step)
+        except TT.NothingWhole:            # the client gets an error and no chunk; /health counts it
+            self.nonfinite_calls += 1
+            raise
         return dict(out, actions=x, best=best, scores=scores)
 
     def setup_two_way(self, on, allow):

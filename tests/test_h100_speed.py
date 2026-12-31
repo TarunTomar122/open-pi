@@ -219,6 +219,29 @@ def test_through_pytorchs_own_entry_point(raws, enc):
     assert FL.can_join("cpu") == "--varlen-lm does not work here"
 
 
+def test_the_check_is_compiled_as_the_layers_are(monkeypatch):
+    """can_join(compiled=True) runs the attention through torch.compile. One that fails or is off in its compiled form alone passes the plain check, and is refused by this one."""
+    cpu_kernels([])
+    FL.VARLEN[:] = ["flash"]
+    right, real, stats = FL.across, FL.check_across, torch._dynamo.utils.counters["stats"]
+    monkeypatch.setattr(FL, "check_across", lambda device, compiled: real(device, torch.float32, compiled))          # the CPU's padded call is coarse in bf16
+    n = stats["unique_graphs"]
+    assert FL.can_join("cpu") == "" and stats["unique_graphs"] == n
+    assert FL.can_join("cpu", compiled=True) == "" and stats["unique_graphs"] > n
+    assert max(real("cpu", torch.float32, True)) < 1e-4
+
+    def off(q, k, v, *a):
+        return right(q, k, v.flip(1) if torch.compiler.is_compiling() else v, *a)
+
+    def fails(*a):
+        if torch.compiler.is_compiling():
+            torch._dynamo.graph_break()          # what fullgraph=True refuses
+        return right(*a)
+    for wrong, why in ((off, "RuntimeError: attention from one list to another is"), (fails, "Unsupported: ")):
+        monkeypatch.setattr(FL, "across", wrong)
+        assert FL.can_join("cpu") == "" and FL.can_join("cpu", compiled=True).startswith(why), FL.can_join("cpu", compiled=True)
+
+
 def products(f):
     """(f(), the matrix products that ran in it by the shape of their weight)."""
     from torch.profiler import ProfilerActivity, profile
@@ -306,6 +329,8 @@ import fast_lm as FL
 if os.environ.get("OPI_T_REFERENCE"):
     real = FL.turn_on_varlen
     FL.turn_on_varlen = lambda device, compiled=False: real(device, reference=True)
+if os.environ.get("OPI_T_JOIN"):
+    FL.can_join = lambda device, compiled=False: f"asked with compiled={compiled}"
 n = []
 if os.environ.get("OPI_T_GATHERS"):
     import torch.distributed.fsdp._fully_shard._fsdp_param_group as P
@@ -362,6 +387,14 @@ def test_where_the_kernel_is_missing(runs):
     _, _, a = runs("no-kernel-off", *flags, **V2)
     out, _, b = runs("no-kernel-on", *flags, "--jepa-lm-fast", "1", **V2)
     assert "WARNING --jepa-lm-fast: --varlen-lm does not work here" in out and differs(a, b) == []
+
+
+@parametrize("fuse", [0, 1])
+def test_a_run_asks_for_what_it_runs(wrapped, monkeypatch, fuse):
+    """train.py has the attention checked compiled exactly when its layers are, and a refusal is a warning: the run goes on beside the LM."""
+    monkeypatch.setenv("OPI_T_JOIN", "1")
+    out, _, _ = wrapped(f"asks-{fuse}", *BASE, "--steps", "1", *JEPA, *ALL, "--varlen-lm", "1", "--jepa-lm-fast", "1", "--fuse", str(fuse), **V2)
+    assert ("compiled: the LM's layer" in out) == bool(fuse) and f"WARNING --jepa-lm-fast: asked with compiled={bool(fuse)}; the queries run beside the LM" in out
 
 
 def test_encoder_a_step_ahead(runs):
