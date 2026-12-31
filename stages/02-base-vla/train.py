@@ -1219,6 +1219,12 @@ def parse_args(argv=None):
     ap.add_argument("--varlen-lm", type=int, default=0, choices=[0, 1], help="1: the packed LM attends on its list of tokens without "
                     "padding (torch.nn.attention.varlen; needs --pack 1 and a GPU). The start checks it against the padded call, "
                     "and where it does not work the run says so and keeps the padded one")
+    ap.add_argument("--lm-nograd-split", type=int, default=0, choices=[0, 1], help="1: the robot rows that no loss trains the LM or SigLIP on (value-only rows, "
+                    "wrong instructions) run through both forward only, inside the same calls (lm_split.py, V2.md section 6h): the same gradients up to rounding. "
+                    "--balance-ranks and --sort-buckets price them lower. Needs --pack 1 and a v2 run of stage 2b")
+    ap.add_argument("--flash-attn-impl", default="", choices=["", "FA3", "FA4"], help="the FlashAttention that PyTorch's own switch puts under every attention call "
+                    "the bundled one takes (V2.md section 6h). FA4 needs the flash-attn-4 package and a Hopper or Blackwell GPU, FA3 its own build. The start checks "
+                    "its outputs and gradients, and where that fails on any GPU the run says why and keeps the bundled one. Empty: nothing is touched")
     ap.add_argument("--no-length-groups", action="store_true",
                     help="keep the image-text micro-batches as drawn, not regrouped by length (same gradient, more padding)")
     ap.add_argument("--pack", type=int, default=None, choices=[0, 1], help="1: the sequences of a micro-batch run through "
@@ -1757,9 +1763,11 @@ def parse_args(argv=None):
         if a.value and (a.batch // a.world) % 2:
             ap.error("with --value each GPU's share of the batch must be even (TD pairs stay on one GPU)")
         a.grad_diag_every = 0      # the vision-gradient check runs on one GPU only
-    for k in ("two_backward", "sparse_last_lm", "varlen_lm"):
+    for k in ("two_backward", "sparse_last_lm", "varlen_lm", "lm_nograd_split"):
         if getattr(a, k) and not a.pack:
             ap.error(f"--{k.replace('_', '-')} needs the packed LM (--pack 1)")
+    if a.lm_nograd_split and (a.stage != "2b" or v2_settings(a) is None):
+        ap.error("--lm-nograd-split belongs to a v2 run of stage 2b: only there do the experts read the LM behind a stop-gradient on rows without its losses")
     if a.two_backward:
         s = v2_settings(a) if a.stage == "2b" else None
         if s is None:
@@ -2363,6 +2371,14 @@ def train(a, dist):
             torch.backends.cudnn.benchmark = False
         torch.backends.cudnn.allow_tf32 = True
     torch.manual_seed(a.seed)
+    if a.flash_attn_impl:      # before anything is built or compiled; one implementation on every GPU
+        got = dist.gather(V.FL.turn_on_flash(a.flash_attn_impl, device, compiled=bool(a.pack and (a.fuse if a.fuse is not None else device == "cuda")),
+                                             varlen=bool(a.varlen_lm), joined=bool(a.jepa_lm_fast), experts=a.fast_experts == 1))
+        if all(ok for ok, _ in got):
+            print(f"FlashAttention: {a.flash_attn_impl} (--flash-attn-impl; {got[0][1]})", flush=True)
+        else:
+            V.FL.turn_off_flash()
+            print(f"WARNING --flash-attn-impl {a.flash_attn_impl}: {next(why for ok, why in got if not ok)}; FlashAttention: PyTorch's bundled one, as without the flag", flush=True)
 
     out = Path(a.out or V.REPO / "outputs" / ("smoke" if a.smoke else "stage2") / a.run_id)
     page_out = Path(a.page_out or V.REPO / "outputs" / "run-page")
@@ -2581,6 +2597,12 @@ def train(a, dist):
         if not vla.lm.flat:
             raise SystemExit(f"--two-backward needs the packed LM (fast_lm.py), which {a.lm} does not have")
         print("two backward passes a robot micro-batch: the LM's losses first, then the experts' (--two-backward)", flush=True)
+    if a.lm_nograd_split:
+        if not vla.lm.flat:
+            raise SystemExit(f"--lm-nograd-split needs the packed LM (fast_lm.py), which {a.lm} does not have")
+        import lm_split as LS
+        LS.install()
+        print("robot rows without a loss on the LM or SigLIP run through both forward only (--lm-nograd-split)", flush=True)
     if a.sparse_last_lm:
         print("the last LM layer's output only where a loss reads it (--sparse-last-lm)", flush=True)
     if a.varlen_lm:
@@ -2772,8 +2794,9 @@ def train(a, dist):
             if a.so100_cam_drop:
                 read = SA.CamDrop(read, a.so100_cam_drop, a.seed, settings.get("wrist_dropout", 0.0))
             per = dict(batch_size=a.micro_batch, drop_last=True)
+            prices = functools.partial(LS.Costs, ask=bool(a.jepa_lm_queries)) if a.lm_nograd_split else W.DrawCosts
             if a.sort_buckets:                   # the same draws again, by length; as many rows a GPU as cost the same
-                mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, W.DrawCosts(read, settings, a.seed, vla.n_image), src.partner,
+                mine = SortBuckets(sampler, a.batch, dist.rank, dist.world, prices(read, settings, a.seed, vla.n_image), src.partner,
                                    balance=bool(a.balance_ranks), most=a.sort_buckets_cap, base=getattr(src, "base", None),
                                    forced=os.environ.get("OPI_TEST_FULL_BUCKET") == "1")
                 if mine.forced:
@@ -2782,7 +2805,7 @@ def train(a, dist):
                 print(check_buckets(sampler, mine, dist), flush=True)
                 per = {}
             elif a.balance_ranks and dist.on:      # the same draws, TD pairs together; which GPU takes which differs
-                cost = W.DrawCosts(read, settings, a.seed, vla.n_image)
+                cost = prices(read, settings, a.seed, vla.n_image)
                 mine = RankBalance(sampler, a.batch, dist.rank, dist.world, cost)
                 print(check_balance(sampler, cost, a.batch, dist), flush=True)
             data, join = ((CountedSamples(read, prompter, settings, a.seed), counted_collate) if settings.get("reasoning") else
@@ -3513,6 +3536,9 @@ def train(a, dist):
                         if ask_lm:
                             hidden = JF.hidden_fast(on_cpu, step, a.jepa_lm_hide_fast, a.seed)
                             b["jepa_lm"] = vla.jepa_lm.ask(b, vla.n_image, V.up(hidden, device), vla.expert.fast, (on_cpu, hidden) if asked_fast else None)
+                    if a.lm_nograd_split and not frozen:
+                        b = dict(b, lm_split=LS.Split(on_cpu, use_vit, b.get("jepa_lm"), bool(a.sparse_last_lm), device))
+                        agg["quiet"], agg["split"] = agg.get("quiet", 0) + b["lm_split"].none, agg.get("split", 0) + len(b["lm_split"].want)
                     if v2t is not None and a.source_losses:
                         b = dict(b, rows={})
                     with amp:
@@ -3781,6 +3807,8 @@ def train(a, dist):
                                  fast_dropped=round(sums["dropped"] / max(sums["coded"], 1), 4))
                 if sums["text_tok"]:
                     extra["text_acc"] = round(sums["text_ok"] / sums["text_tok"], 4)
+                if agg.get("split"):           # --lm-nograd-split: the share of this GPU's robot rows without a loss on the LM
+                    extra["lm_nograd_rows"] = round(agg["quiet"] / agg["split"], 4)
                 if "gnorm_expert" in agg:
                     extra.update(grad_norm_backbone=round(agg["gnorm_backbone"] / agg["n"], 4),
                                  grad_norm_expert=round(agg["gnorm_expert"] / agg["n"], 4))

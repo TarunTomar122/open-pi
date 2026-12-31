@@ -15,6 +15,8 @@ its attention, and the final norm, only where a loss reads them (Flat.reads).
 
 Rows behind the sequences (Behind; train.py --jepa-lm-queries): learned rows that stand after each sequence's last token and read it, layer
 by layer, through the LM's own weights (lm_behind). No token reads them, so every number of the pass above is the one without them.
+
+Sequences without a loss (Quiet; train.py --lm-nograd-split): each layer runs them in the same call, after the others and without a graph.
 """
 from __future__ import annotations
 
@@ -42,6 +44,8 @@ class Flat:
         self.room = torch.empty((), device=device).expand(self.B, self.L)       # only its size matters
         self.reads = None        # --sparse-last-lm: which of the T tokens the last layer's output is needed at
         self.behind = None       # --jepa-lm-queries: rows that read the sequences and that no token reads (Behind)
+        self.quiet = None        # --lm-nograd-split: the micro-batch's other sequences, which no loss trains the LM on (Quiet)
+        self.own_size = False    # True: the number of sequences, B, changes from batch to batch, so the compiled layer may not fix it
         self.cu = put(np.concatenate([[0], np.cumsum(n)]).astype(np.int32)) if VARLEN else None      # --varlen-lm
 
     def take(self, x):
@@ -83,6 +87,31 @@ class Put(torch.autograd.Function):
     def backward(ctx, g):
         at, = ctx.saved_tensors
         return g.index_select(0, at), None, None
+
+
+class Quiet:
+    """The sequences of a micro-batch from which no loss reaches the LM (train.py --lm-nograd-split; lm_split.Split), beside the Flat of the others. The experts
+    read their keys and values, detached, so they need the forward pass alone. Each layer runs them inside its own call, right after the others, without a
+    graph: under FSDP2 the layer's weights are there already, so nothing is gathered and nothing is sent that would not be without them.
+    x [T, width]: their tokens' word vectors, then their states; flat: their Flat; kv: each layer's keys and values, as lm_layer gives them."""
+
+    def __init__(self, x, flat):
+        self.x, self.flat, self.rope, self.kv, self.done = x.detach(), flat, None, [], 0
+
+    def step(self, i, run):
+        """Layer i: run(states) -> (states, keys, values). Once: a layer that is recomputed in the backward pass comes here again, and has nothing to do."""
+        if i < self.done:
+            return
+        with torch.no_grad():
+            self.x, k, v = run(self.x)
+        self.kv.append((k, v))
+        self.done += 1
+
+    def take(self):
+        """(the last states, the keys and values of every layer), and lets go of them: the graph of the others' pass holds on to this object."""
+        out = self.x, self.kv
+        self.x, self.kv = None, []
+        return out
 
 
 # ---------- the LM layer ----------
@@ -347,6 +376,69 @@ def check_varlen(device, compiled=False, dt=torch.bfloat16):
     return far, slope
 
 
+# ---------- which FlashAttention runs (train.py --flash-attn-impl) ----------
+FLASH_ON = ("cuda",)     # the devices whose attention PyTorch's switch replaces (the tests add the CPU, with kernels of their own)
+
+
+def flash_calls(device, experts=False):
+    """The run's attention calls without a mask tensor, but for the lists of tokens (check_varlen, check_across), on random numbers of an own generator, forward and backward:
+    the vision encoders', the LM's padded one, one token that reads a sequence (the gate's word by word decoding), and with experts (--fast-experts 1) the experts'.
+    Returns {name: [the output, the gradients]}."""
+    g, dev, out = torch.Generator().manual_seed(2), torch.device(device), {}
+    shapes = dict(vision=(4, 16, 16, 256, 256, 64, {}), padded=(3, 32, 8, 300, 300, 128, dict(is_causal=True)), one_token=(1, 32, 8, 1, 300, 128, {}))
+    if experts:              # with unmask()'s 8 more numbers a head
+        shapes["experts"] = (4, 16, 8, 264, 1164, 136, dict(scale=128 ** -0.5))
+    for name, (B, heads, kv_heads, n, m, dim, how) in shapes.items():
+        q, k, v, back = (torch.randn(B, h, t, dim, generator=g).to(dev, torch.bfloat16) for h, t in ((heads, n), (kv_heads, m), (kv_heads, m), (heads, n)))
+        xs = [t.requires_grad_(True) for t in (q, k, v)]
+        y = F.scaled_dot_product_attention(*xs, enable_gqa=heads != kv_heads, **how)
+        out[name] = [t.detach().float() for t in (y, *torch.autograd.grad(y, xs, back))]
+    return out
+
+
+def turn_on_flash(name, device, compiled=False, varlen=False, joined=False, experts=False):
+    """--flash-attn-impl: PyTorch's own switch (torch.nn.attention.activate_flash_attention_impl) puts another FlashAttention, "FA4" or "FA3", under every call that the bundled
+    one takes. This machine has to show at the start that it can: every kind of call the run makes gives the bundled kernel's outputs and gradients up to rounding
+    (flash_calls; varlen, joined: check_varlen and check_across too, compiled as the layers are). If anything fails, the bundled one is back before this returns.
+    Returns (on or not, why), as turn_on_varlen."""
+    if torch.device(device).type not in FLASH_ON:
+        return False, "it needs an NVIDIA GPU"
+    held = list(VARLEN)
+    try:
+        import torch.nn.attention as A
+        if not all(callable(getattr(A, f"{f}_flash_attention_impl", None)) for f in ("activate", "restore", "current")):
+            return False, f"PyTorch {torch.__version__} has no switch for it (torch.nn.attention.activate_flash_attention_impl)"
+        turn_off_flash()
+        want = flash_calls(device, experts)
+        A.activate_flash_attention_impl(name)
+        if A.current_flash_attention_impl() != name:
+            raise RuntimeError(f"PyTorch did not take {name}")
+        far = 0.0
+        for call, got in flash_calls(device, experts).items():
+            off = max(float((x - y).abs().max() / y.abs().max()) for x, y in zip(got, want[call]))
+            if not off < 0.05:           # NaN too
+                raise RuntimeError(f"its {call} call is {off:.3g} off the bundled kernel's")
+            far = max(far, off)
+        VARLEN[:] = ["flash"]
+        if varlen:
+            check_varlen(device, compiled)
+        if joined:
+            check_across(device, compiled=compiled)
+        return True, f"{far:.1g} off the bundled kernel on random numbers, outputs and gradients"
+    except Exception as e:               # a package that is not there, a driver or a GPU that refuses the kernels, numbers that are off
+        turn_off_flash()
+        return False, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else 'no message'}"
+    finally:
+        VARLEN[:] = held
+
+
+def turn_off_flash():
+    """Back to PyTorch's bundled FlashAttention, if another one is on."""
+    import torch.nn.attention as A
+    if getattr(A, "current_flash_attention_impl", lambda: None)() is not None:
+        A.restore_flash_attention_impl()
+
+
 # ---------- a mask without a mask (train.py --fast-experts) ----------
 RULE_OUT = 4096.0        # the two factors of the number that rules a key out: exact in bf16, and 4,096^2 / sqrt(128) = 1.5 million
 
@@ -486,9 +578,13 @@ def attach(hf):
     heads, kv_heads = c.num_attention_heads, c.num_key_value_heads
     dim = getattr(c, "head_dim", None) or c.hidden_size // heads
 
-    def layer_forward(m, old, x, *a, flat=None, rope=None, recompute=False, reads=None, behind=None, **k):
+    def layer_forward(m, old, x, *a, flat=None, rope=None, recompute=False, reads=None, behind=None, quiet=None, **k):
         if flat is None:
             return old(x, *a, **k)
+        if quiet is not None:            # (this layer's number, the places at which the others' states are needed after it): theirs first, with their graph
+            got, (i, few), q = layer_forward(m, old, x, flat=flat, rope=rope, recompute=recompute, reads=reads, behind=behind), quiet, flat.quiet
+            q.step(i, lambda y: layer_forward(m, old, y, flat=q.flat, rope=q.rope, reads=few))
+            return got
         dt = mult_dtype(x)
         if behind is not None and isinstance(flat.behind, Joined):
             if flat.cu is None:
@@ -510,12 +606,12 @@ def attach(hf):
         with torch.autocast(x.device.type, enabled=False):
             if flat.cu is None and reads is None:
                 return call(lm_layer, (x, *rope, flat.at, flat.room, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
-                            [(t, 0) for t in (x, *rope, flat.at)] + [(flat.room, 1)], recompute)
+                            [(t, 0) for t in (x, *rope, flat.at)] + [(flat.room, (0, 1) if flat.own_size else 1)], recompute)
             if lm_layer in COMPILED:
                 COMPILED.setdefault(lm_layer_more, {})
             at, room = (flat.at, flat.room) if flat.cu is None else (None, flat.room[:1])
             return call(lm_layer_more, (x, *rope, at, room, flat.cu, reads, layer_weights(m)), (c.rms_norm_eps, heads, kv_heads, dim, dt),
-                        [(t, 0) for t in (x, *rope, at, flat.cu, reads) if t is not None] + [(room, 1)], recompute)
+                        [(t, 0) for t in (x, *rope, at, flat.cu, reads) if t is not None] + [(room, (0, 1) if flat.own_size and at is not None else 1)], recompute)
 
     def model_forward(m, old, *a, inputs_embeds=None, flat=None, **k):
         if flat is None:
@@ -526,6 +622,11 @@ def attach(hf):
         b, rows = flat.behind, None
         if b is not None:
             rows, b.rope = b.x, tuple(t[0][:, None] if isinstance(b, Joined) else t[:, None] for t in m.rotary_emb(x, b.places))
+        q, few = flat.quiet, None
+        if q is not None:
+            q.rope = tuple(t[0][:, None] for t in m.rotary_emb(q.x, q.flat.pos[None]))
+            if flat.reads is not None:   # no loss reads their last states: two tokens' stand for them all
+                few = torch.arange(2, device=x.device)
         for i, layer in enumerate(m.layers):
             ck = bool(COMPILED) and layer.training and torch.is_grad_enabled() and getattr(layer, "gradient_checkpointing", False)
             if ck:           # transformers' own checkpoint around the layer steps aside for the one in call()
@@ -533,7 +634,8 @@ def attach(hf):
             try:
                 x, key, val, *more = layer(x, flat=flat, rope=rope, recompute="wide" if ck and getattr(layer, "keep_wide", False) else ck, **(
                     dict(reads=flat.reads) if flat.reads is not None and i == len(m.layers) - 1 else {}),
-                    **(dict(behind=rows) if b is not None and i < b.layers else {}))
+                    **(dict(behind=rows) if b is not None and i < b.layers else {}),
+                    **(dict(quiet=(i, few if i == len(m.layers) - 1 else None)) if q is not None else {}))
             finally:
                 if ck:
                     layer.gradient_checkpointing = True
@@ -542,7 +644,11 @@ def attach(hf):
                 rows, = more
         if b is not None:
             b.out = rows
-        return m.norm(x), kv
+        x = m.norm(x)
+        if q is not None and few is None:
+            with torch.no_grad():
+                q.x = m.norm(q.x)
+        return x, kv
 
     for layer in hf.model.layers:
         layer.forward = functools.partial(layer_forward, layer, layer.forward)

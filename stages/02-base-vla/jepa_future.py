@@ -693,20 +693,28 @@ class Ask:
         import vla as V
         self.part, self.n_image, self.hide, self.fast, self.rows = part, n_image, hide.bool(), fast, None
         self.is_img, self.is_fast = kind == V.KIND_IMAGE, kind == V.KIND_FAST
+        self.of = None
 
-    def start(self, embeds, lengths):
+    def start(self, embeds, lengths, split=None):
+        """split (--lm-nograd-split): the rows are made behind its sequences with a loss alone, where every one with a target is."""
         import fast_lm
-        p = self.part
+        p, hide, is_img, is_fast = self.part, self.hide, self.is_img, self.is_fast
+        if split is not None:
+            self.of, lengths = (split.at, len(embeds)), split.lengths
+            embeds, hide, is_img, is_fast = (t.index_select(0, split.at) for t in (embeds, hide, is_img, is_fast))
         x = p.query.expand(len(embeds), -1, -1)
         if p.look is not None:
-            x = x + p.look * own_cells(embeds[:, :, None], self.is_img, self.n_image, p.grid)
-        self.rows = fast_lm.Behind(x.to(embeds.dtype), lengths, ~(self.hide[:, None] & self.is_fast), p.layer, self.fast)
+            x = x + p.look * own_cells(embeds[:, :, None], is_img, self.n_image, p.grid)
+        self.rows = fast_lm.Behind(x.to(embeds.dtype), lengths, ~(hide[:, None] & is_fast), p.layer, self.fast)
         return self.rows
 
     def take(self):
         if self.rows is None or self.rows.out is None:
             raise RuntimeError("--jepa-lm-queries: the LM has not run on this batch (vla.lm_reads)")
         out, self.rows = self.rows.out, None
+        if self.of is not None:            # zeros for the others, whose loss has the weight 0
+            at, n = self.of
+            out = out.new_zeros(n, *out.shape[1:]).index_copy(0, at, out)
         return out
 
 
@@ -726,13 +734,14 @@ class Picked(Ask):
         self.at = V.up(torch.from_numpy(self.which), kind.device)
         self.hide, self.is_img, self.is_fast = (t.index_select(0, self.at) for t in (self.hide, self.is_img, self.is_fast))
 
-    def start(self, embeds, lengths):
+    def start(self, embeds, lengths, split=None):
         import fast_lm
         p, own = self.part, embeds.index_select(0, self.at)
+        lengths, which = (lengths, self.which) if split is None else (split.lengths, split.place[self.which])      # their numbers in the list with a loss
         x = p.query.expand(len(own), -1, -1)
         if p.look is not None:
             x = x + p.look * own_cells(own[:, :, None], self.is_img, self.n_image, p.grid)
-        self.rows = fast_lm.Joined(x.to(embeds.dtype), lengths, self.which, self.reads, p.layer)
+        self.rows = fast_lm.Joined(x.to(embeds.dtype), lengths, which, self.reads, p.layer)
         return self.rows
 
 

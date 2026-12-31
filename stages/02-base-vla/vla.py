@@ -305,8 +305,15 @@ class LanguageModel(nn.Module):
         reads (with lengths; read_places): the last output is needed at these tokens alone. The last layer then computes
         nothing else after its attention, and the output holds zeros everywhere else; the keys and values are whole.
         reads may have a third part (lm_reads): the rows of --jepa-lm-queries, which read the sequences in the same pass. What comes
-        back is the pass without them."""
+        back is the pass without them. And a fourth: --lm-nograd-split's lm_split.Split, whose quiet rows then run without a graph."""
         ask = None
+        if reads is not None and len(reads) == 4:
+            *reads, ask, split = reads
+            if lengths is None or not self.flat:
+                raise RuntimeError("--lm-nograd-split needs the packed LM (fast_lm.py) and a packed batch")
+            if len(split.quiet):
+                return split.lm(self, embeds, lengths, capture, reads[0] is not None, ask)
+            reads = (*reads, ask) if ask is not None else reads if reads[0] is not None else None
         if reads is not None and len(reads) == 3:
             *reads, ask = reads
             reads = None if reads[0] is None else reads
@@ -1433,8 +1440,10 @@ def read_places(b, lengths):
 
 def lm_reads(b):
     """The pair LanguageModel.forward takes, or None: the whole last output. With b["jepa_lm"] (--jepa-lm-queries; training and
-    validation) its rows are a third part."""
+    validation) its rows are a third part. With b["lm_split"] (--lm-nograd-split; training only): four parts, each None where there is nothing."""
     pair = (b["reads_at"], b["reads_in"]) if "reads_at" in b else None
+    if "lm_split" in b:
+        return (*(pair or (None, None)), b.get("jepa_lm"), b["lm_split"])
     return (*(pair or (None, None)), b["jepa_lm"]) if "jepa_lm" in b else pair
 
 
