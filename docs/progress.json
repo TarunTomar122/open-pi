@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2026-12-31T13:12Z",
+  "updated": "2026-12-31T14:13Z",
   "current": 6,
   "next": "The pilot is done: 37.2% in the simulator, and 76.4% after practice on the test tasks. The 4B main run is ready for its last check, a 400-step launch drill on 8 GPUs, and then waits for our final go. Meanwhile a 1.7B version trains for real SO-100 arms.",
   "current_run": null,
@@ -489,7 +489,7 @@
           "name": "Train a 1.7B version of v2 for real SO-100 arms.",
           "weight": 1,
           "status": "doing",
-          "progress": 0.766,
+          "progress": 0.786,
           "note": "We stopped the WidowX-only run on 29 December at step 1,927 of 109,000, to train for our friends' real SO-100 arms instead. The new run started at 08:36 UTC that day, with 112,000 steps planned. Since 30 December it trains on a faster university GPU, about twice as fast, and should finish around 1 January. At step 25,908 it finishes 19.4% of the WidowX simulator tries and matches demos from the SO-100 sets it trains on much better, but on arms from owners it has never seen it is not yet better than holding still.",
           "link": "#main-small",
           "link_text": "steps"
@@ -1015,7 +1015,7 @@
             "name": "v2 on the 1.7B model, for real SO-100 arms",
             "sub": "SO-100/101 and WidowX · wrist camera",
             "status": "now",
-            "progress": 0.766,
+            "progress": 0.786,
             "status_note": "28.8% of the WidowX tries at step 80,000 (EMA). Arms it trains on match demos at 0.87, up from 0.80. It does not work yet on arms it has never seen (0.54), but a 15-minute fine-tune lifted all 8 we tried (match 0.53 to 0.84)",
             "detail": {
               "title": "v2 on the 1.7B model, for real SO-100 arms",
@@ -1081,19 +1081,19 @@
               {
                 "name": "Stage 2b for SO-100 arms",
                 "status": "now",
-                "progress": 0.766,
+                "progress": 0.786,
                 "note": "60% SO-100 and SO-101 data, 40% Bridge, wrist camera on; ends around 1 January. <a href=\"run.html\">Live run</a>"
               },
               {
                 "name": "Predict the future with V-JEPA 2",
                 "status": "now",
-                "progress": 0.766,
+                "progress": 0.786,
                 "note": "learning slowly; it now beats guessing that nothing changes. <a href=\"jepa.html\">1-to-1 test</a>"
               },
               {
                 "name": "Second copy with the SO-100 fixes",
                 "status": "now",
-                "progress": 0.74,
+                "progress": 0.745,
                 "note": "from step 82,792 a second copy trains with mirrored SO-100 demos, dropped camera views, balanced owners and a joint future target. It ends around 1 January; the first copy runs on until then so we can compare the two"
               },
               {
