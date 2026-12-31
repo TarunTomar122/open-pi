@@ -2,20 +2,26 @@
   "about": "Checkpoint tests of the two-robot real-arm run, shown on run.html (#tests and the second card). To add a save: set its real step in saves, delete its 'pending' text, write its 'card' and 'summary' sentences, and add its result to each test's results under the same key. A test's note shows only while its save is the newest one, so write a new one too. A missing result shows as an empty slot. Simulator results are wins out of 'tries'; match results run from 0 to 1, where 1 is a perfect match.",
   "saves": [
     {
-      "key": "10k",
+      "key": "10k raw",
       "step": 10055
     },
     {
-      "key": "26k",
+      "key": "26k raw",
       "step": 25908,
       "card": "It matches demos well on arms it trains on (0.80). On arms from owners it has never seen it is still flat (0.49).",
       "summary": "At 26k it is clearly better on arms it trains on. On arms it has never seen, it is not better yet."
     },
     {
-      "key": "50k",
+      "key": "50k raw",
       "step": 50888,
       "card": "On arms it trains on it still matches demos well (0.80). On arms from unseen owners it stays flat (0.52), and the WidowX simulator did not improve (48 of 288).",
       "summary": "At 50k nothing moved past the 26k numbers. It grasps more often in the WidowX simulator but finishes no more tries, and unseen arms are still not better than holding still."
+    },
+    {
+      "key": "54k EMA",
+      "step": 54179,
+      "pending": "EMA not tested",
+      "summary": "WidowX keeps climbing: 4.9% at 10k, 19.4% at 26k and 26.0% with the smoothed (EMA) weights at step 54,179 (the raw weights at 50k scored 16.7%). On SO-100 arms it trains on, the match holds at 0.80. On arms from owners it has never seen it stays flat at 0.52 zero-shot, but a 15-minute fine-tune on a few demos lifted all 8 unseen arm sets we tried, from 0.53 to 0.85."
     }
   ],
   "tests": [
@@ -26,16 +32,17 @@
       "about": "Share of 288 tries finished",
       "tries": 288,
       "results": {
-        "10k": 14,
-        "26k": 56,
-        "50k": 48
+        "10k raw": 14,
+        "26k raw": 56,
+        "50k raw": 48,
+        "54k EMA": 75
       },
       "mark": {
         "at": 40,
         "text": "old pilot, about 40%"
       },
       "notes": {
-        "50k": "Raw weights grasp more (137 tries against 90 at 26k) but finish no more. The smoothed (EMA) weights at step 54,179 finish 75 of 288 (26%), clearly better than raw (48), and eggplant recovers to 21 of 72."
+        "54k EMA": "The 54k bar uses the smoothed (EMA) weights; the earlier bars use raw weights. Raw weights at step 50,888 finished 48 of 288: they grasped more often but finished less. On the same 288 tries the EMA weights won 46 that raw lost and lost 19 that raw won, a clear gap (p = 0.001)."
       }
     },
     {
@@ -45,12 +52,11 @@
       "about": "Share of 120 tries finished",
       "tries": 120,
       "results": {
-        "10k": 0,
-        "26k": 0
+        "10k raw": 0,
+        "26k raw": 0
       },
       "notes": {
-        "26k": "It grasps nothing yet. A scripted arm finishes 30 of 30, so the test itself works.",
-        "50k": "Not run at this save."
+        "54k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works."
       }
     },
     {
@@ -61,9 +67,12 @@
       "name": "Trained SO-100 sets",
       "about": "Match with demos we held out",
       "results": {
-        "10k": 0.65,
-        "26k": 0.8,
-        "50k": 0.8
+        "10k raw": 0.65,
+        "26k raw": 0.8,
+        "50k raw": 0.8
+      },
+      "notes": {
+        "54k EMA": "Raw weights at step 50,888: 0.80, the same as at 26k."
       }
     },
     {
@@ -74,13 +83,12 @@
       "name": "30 unseen owners' sets",
       "about": "Match with their demos",
       "results": {
-        "10k": 0.51,
-        "26k": 0.49,
-        "50k": 0.52
+        "10k raw": 0.51,
+        "26k raw": 0.49,
+        "50k raw": 0.52
       },
       "notes": {
-        "26k": "Not yet better than holding the arm still.",
-        "50k": "Still not better than holding the arm still."
+        "54k EMA": "Raw weights at step 50,888: 0.52, still not better than holding the arm still. A 15-minute fine-tune on a few of the owner's demos lifted all 8 unseen sets we tried, from 0.53 to 0.85."
       }
     }
   ]
