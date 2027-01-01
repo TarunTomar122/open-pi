@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2027-01-01T03:00Z",
+  "updated": "2027-01-01T04:12Z",
   "current": 6,
   "next": "The pilot is done: 37.2% in the simulator, and 76.4% after practice on the test tasks. The 4B main run is ready for its last check, a 400-step launch drill on 8 GPUs, and then waits for our final go. Meanwhile a 1.7B version trains for real SO-100 arms.",
   "current_run": null,
@@ -1087,13 +1087,13 @@
               {
                 "name": "Bridge boost from step 98,500",
                 "status": "now",
-                "progress": 0.0,
+                "progress": 0.044,
                 "note": "From the save just before the cool-down, 68% Bridge draws instead of 40%, to 150,000 steps on a free GPU. WidowX scores so far rise with the number of Bridge samples seen."
               },
               {
                 "name": "Three short test runs from step 90,008",
                 "status": "now",
-                "progress": 0.0,
+                "progress": 0.3,
                 "note": "4,000 steps each: no change, a weight on the moment of the grasp, and offline RECAP (good and bad demos marked). Scored on WidowX, the wrist turn before the grasp and SO-100."
               },
               {
