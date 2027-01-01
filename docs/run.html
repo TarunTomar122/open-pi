@@ -76,7 +76,7 @@
       <div class="kpi"><span class="sk">WidowX simulator</span><b>37.5%</b><p>with 2-step replanning<br>32.3% plain · 288 tries</p></div>
       <div class="kpi"><span class="sk">Trained SO&#8209;100 arms</span><b>0.89</b><p>match, where 1 is perfect<br>6.3° arm error · 8-draw average · held-out demos</p></div>
       <div class="kpi"><span class="sk">30 unseen SO&#8209;100 owners</span><b>0.52</b><p>14.1° error, 14.3° if the arm stays still<br>15-min fine-tune: 0.53 → 0.84</p></div>
-      <div class="kpi"><span class="sk">SO&#8209;101 sim, fine-tuned</span><b>6 / 20</b><p>30% of unseen layouts, after 13 min<br>6 of 6 placed once grasped</p></div>
+      <div class="kpi"><span class="sk">SO&#8209;101 sim, fine-tuned</span><b>18 / 20</b><p>90% of unseen layouts, after 49 min<br>on 58 scripted demos of one task</p></div>
     </div>
   </section>
 
@@ -110,7 +110,7 @@
         <tr><th scope="row">WidowX simulator<small>288 tries, new plan every 2 moves</small></th><td class="big">37.5%</td><td>32.3% without the extra replanning</td></tr>
         <tr><th scope="row">Trained SO&#8209;100 arms<small>match with held-out demos, 8-draw average</small></th><td class="big">0.89</td><td>1 is a perfect match; arm error 6.3°</td></tr>
         <tr><th scope="row">30 unseen SO&#8209;100 owners<small>same test, no fine-tune</small></th><td class="big">0.52</td><td>arm error 14.1°, against 14.3° for holding still</td></tr>
-        <tr><th scope="row">SO&#8209;101 simulator<small>after 13 minutes on 10 scripted demos</small></th><td class="big">6 / 20</td><td>0 of 8 before the fine-tune</td></tr>
+        <tr><th scope="row">SO&#8209;101 simulator<small>after 49 minutes on 58 scripted demos</small></th><td class="big">18 / 20</td><td>18 of 20 on a second set of layouts too; 12 of 20 with 18 demos, 6 of 20 with 10, 0 of 8 before the fine-tune</td></tr>
       </tbody>
     </table></div>
     <p class="fine" id="finetune"><b>15-minute fine-tune:</b> on an earlier save, a few demos from each of 8 unseen SO&#8209;101 owners raised the average match from 0.53 to 0.84, and all 8 improved. These are recordings; no real arm has run it yet.</p>

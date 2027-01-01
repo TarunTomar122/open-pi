@@ -1094,7 +1094,7 @@
                 "name": "Three short test runs from step 90,008",
                 "status": "now",
                 "progress": 0.35,
-                "note": "4,000 steps each: no change, a weight on the moment of the grasp, and labels for good and bad demos. The first (no change) is scored: level with its start. In the SO-101 simulator a 13-minute fine-tune of the final save placed the cube on 6 of 20 new layouts (0 of 8 before)."
+                "note": "4,000 steps each: no change, a weight on the moment of the grasp, and labels for good and bad demos. The first (no change) is scored: level with its start. In the SO-101 simulator a 13-minute fine-tune of the final save placed the cube on 6 of 20 new layouts (0 of 8 before). With 58 demos and a 49-minute fine-tune it placed the cube on 18 of 20 new layouts, and 18 of 20 on a second set."
               },
               {
                 "name": "Predict the future with V-JEPA 2",
