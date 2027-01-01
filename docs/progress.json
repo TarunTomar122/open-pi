@@ -1087,13 +1087,13 @@
               {
                 "name": "Bridge boost from step 98,500",
                 "status": "now",
-                "progress": 0.075,
+                "progress": 0.117,
                 "note": "From the save just before the cool-down, 68% Bridge draws instead of 40%, to 150,000 steps on a free GPU. WidowX scores so far rise with the number of Bridge samples seen."
               },
               {
                 "name": "Three short test runs from step 90,008",
                 "status": "now",
-                "progress": 0.3,
+                "progress": 0.35,
                 "note": "4,000 steps each: no change, a weight on the moment of the grasp, and offline RECAP (good and bad demos marked). Scored on WidowX, the wrist turn before the grasp and SO-100."
               },
               {
