@@ -86,7 +86,7 @@
         "54k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works.",
         "80k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works.",
         "90k EMA": "Not run since 26k. It grasped nothing then; a scripted arm finishes 30 of 30, so the test itself works.",
-        "110k EMA": "Without fine-tuning it placed the cube 0 of 8 times, seen from above and from the front: the arm moves over the table and opens its jaws near the cube, but does not grasp yet. We are now testing a 15-minute fine-tune on 12 simulator demos, to see whether it then grasps."
+        "110k EMA": "Without fine-tuning it placed the cube 0 of 8 times, seen from above and from the front: the arm moves over the table and opens its jaws near the cube, but does not grasp. After a 13-minute fine-tune on 10 scripted simulator demos of one task (cube in bowl), it placed the cube on 6 of 20 layouts it had not seen (30%, 95% range 15% to 52%). Every cube it grasped, it placed; all 14 misses failed at the grasp. This is a simulator, not a real arm."
       }
     },
     {
