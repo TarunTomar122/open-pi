@@ -434,13 +434,13 @@
 
     <div id="main-compute" class="need2">
       <h3 class="sub3">What we need</h3>
-      <p class="askline">The main run still needs <b>6 to 8 days</b> on 8 H100s.</p>
+      <p class="askline">The main run still needs <b>3 to 5 days</b> on 8 H100s.</p>
       <div class="sbar days" aria-label="Where the main run's compute comes from">
         <div class="seg confirmed" style="flex:7"><b>7 days</b><small>confirmed</small></div>
         <div class="seg committed" style="flex:4.5"><b>4 to 5 days</b><small>committed</small></div>
-        <div class="seg miss" style="flex:7"><b>6 to 8 days</b><small>still needed</small></div>
+        <div class="seg miss" style="flex:4"><b>3 to 5 days</b><small>still needed</small></div>
       </div>
-      <p class="asknote">The whole run is about 18 to 19 days on 8 H100s, or about 3,500 to 3,700 H100-hours. This is our estimate: the 4B model is not timed yet with the final code, and the launch drill will measure it.</p>
+      <p class="asknote">The whole run is about 14.6 to 15.9 days on 8 H100s, or about 2,800 to 3,100 H100-hours. We timed the 4B model with the final code and our speed-ups on 1 January. Two machines ran the same code 9% apart, and checks and saves add a little time.</p>
       <ul class="dots">
         <li><b>Even 1 day on 8 H100s helps directly.</b> The run can stop and carry on from its last checkpoint on another machine with 8 GPUs.</li>
         <li><b>4 H100s help too,</b> with our tests and smaller runs.</li>
@@ -499,7 +499,7 @@
   <!-- ============ MAIN RUN ============ -->
   <section id="main" class="part">
     <p class="kicker">Part 1</p>
-    <h2>Main run <span class="h2s">about 5.4B, many robots, about 3,500 to 3,700 H100-hours</span></h2>
+    <h2>Main run <span class="h2s">about 5.4B, many robots, about 2,800 to 3,100 H100-hours</span></h2>
     <p>The main run is full-size π1: one model, many robots, and every idea from the π1 report, trained together for 750,000 steps. We change one idea. Where π1 predicts video, our model predicts <a href="#main-future">V&#8209;JEPA&nbsp;2.1 features</a>.</p>
     <ul class="dots">
       <li><b>Passed:</b> a 3,000-step rehearsal at 4B on 8 GPUs, with our older video design. Its box score was 74.9, and we require 73.6.</li>
@@ -633,7 +633,7 @@
 
     <div id="pilot-why">
       <h3 class="sub3">Why a pilot</h3>
-      <p>The main run costs about 3,500 to 3,700 H100-hours, so we first tested the recipe small: the same code and steps on one robot, for about 150 GPU-hours. It also tested whether predicting video helps.</p>
+      <p>The main run costs about 2,800 to 3,100 H100-hours, so we first tested the recipe small: the same code and steps on one robot, for about 150 GPU-hours. It also tested whether predicting video helps.</p>
     </div>
 
     <div id="pilot-model">
