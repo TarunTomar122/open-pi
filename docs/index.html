@@ -434,11 +434,11 @@
 
     <div id="main-compute" class="need2">
       <h3 class="sub3">What we need</h3>
-      <p class="askline">The main run still needs <b>3 to 5 days</b> on 8 H100s.</p>
+      <p class="askline">The main run still needs <b>2 to 4 days</b> on 8 H100s.</p>
       <div class="sbar days" aria-label="Where the main run's compute comes from">
-        <div class="seg confirmed" style="flex:7"><b>7 days</b><small>confirmed</small></div>
-        <div class="seg committed" style="flex:4.5"><b>4 to 5 days</b><small>committed</small></div>
-        <div class="seg miss" style="flex:4"><b>3 to 5 days</b><small>still needed</small></div>
+        <div class="seg confirmed" style="flex:11"><b>11 days</b><small>confirmed</small></div>
+        <div class="seg committed" style="flex:2"><b>2 days</b><small>promised</small></div>
+        <div class="seg miss" style="flex:3"><b>2 to 4 days</b><small>still needed</small></div>
       </div>
       <p class="asknote">The whole run is about 14.6 to 15.9 days on 8 H100s, or about 2,800 to 3,100 H100-hours. We timed the 4B model with the final code and our speed-ups on 1 January. Two machines ran the same code 9% apart, and checks and saves add a little time.</p>
       <ul class="dots">
@@ -458,8 +458,9 @@
       </div>
       <div class="prows steps4">
         <div class="prow done"><span class="chip">done</span><div><b>The 2.5B pilot on one robot</b><p>37.2% zero-shot in the simulator, 76.4% after practice on the test tasks.</p></div></div>
-        <div class="prow now"><span class="chip">now</span><div><b>Last checks before the 4B main run</b><p>The design is final. A 400-step launch drill comes next.</p></div></div>
-        <div class="prow now"><span class="chip">now</span><div><b>A 1.7B run for real SO&#8209;100 arms</b><p>Training, with tests at each saved checkpoint. <a href="run.html">Live run</a></p></div></div>
+        <div class="prow done"><span class="chip">done</span><div><b>Last checks before the 4B main run</b><p>The design is final, and training is 14% faster with the same losses.</p></div></div>
+        <div class="prow done"><span class="chip">done</span><div><b>The 1.7B base run</b><p>Finished on 1 January and tested at step 110,000.</p></div></div>
+        <div class="prow now"><span class="chip">now</span><div><b>A 1.7B model for real SO&#8209;100 arms</b><p>30,000 more steps on 881 public SO&#8209;100 and SO&#8209;101 sets, with tests along the way. <a href="run.html">Live run</a></p></div></div>
         <div class="prow next"><span class="chip">next</span><div><b>The main run</b><p>750,000 steps on eight kinds of robot and human video.</p></div></div>
       </div>
       <p class="dnote">In the total, the pilot counts for 20% and the main run for 80%.</p>
@@ -491,6 +492,7 @@
         <div class="sp"><b><a href="https://barrasindustries.com/" target="_blank" rel="noopener">Barras Industries</a></b><span>an 80 GB A100 for two weeks</span><p>It trained the pilot and gave us our first real grasps.</p></div>
         <div class="sp"><b><a href="https://nidus.tech/" target="_blank" rel="noopener">Nidus</a></b><span>H100 time on Modal</span><p>About 500 H100-hours for the pilot and the main run.</p></div>
         <div class="sp"><b><a href="https://www.momentumbots.io/" target="_blank" rel="noopener">Momentum</a></b><span>8 H100s on GCP</span><p>They power the main run.</p></div>
+        <div class="sp"><b><a href="https://luce-robotics.com/" target="_blank" rel="noopener">Luce Robotics</a></b><span>8 H100 compute credits</span><p>About 4 days on 8 H100s for the main run.</p></div>
         <div class="sp"><b><a href="https://interlatent.com/" target="_blank" rel="noopener">Interlatent</a></b><span>Ivy, for data quality</span><p>Ivy watches our robot clips and finds the bad ones before we train.</p></div>
       </div>
     </div>

@@ -33,18 +33,18 @@ SimplerEnv is a simulator copy of the WidowX robot and its table. Scores are the
 
 ## What we need
 
-**The main run still needs about 6 to 8 days on 8 H100s.**
+**The main run still needs about 2 to 4 days on 8 H100s.**
 
 | Main run | Days on 8 H100s |
 |---|---|
-| Confirmed | 7 |
-| Committed | 4 to 5 |
-| **Still needed** | **6 to 8** |
-| Whole run, our estimate | about 18 to 19 (about 3,500 to 3,700 H100-hours) |
+| Confirmed | 11 |
+| Promised | 2 |
+| **Still needed** | **2 to 4** |
+| Whole run, our estimate | about 14.6 to 15.9 (about 2,800 to 3,100 H100-hours) |
 
 - **Even 1 day on 8 H100s helps directly.** The run can stop and carry on from its last checkpoint on another machine with 8 GPUs.
 - **4 H100s help too,** with our tests and smaller runs.
-- **The total is an estimate.** The 4B model is not timed yet with the final code, and the launch drill will measure the real speed.
+- **The total is timed.** We timed the 4B model with the final code and our speed-ups on 1 January. Checks and saves add a little time.
 
 Want to help? See [Compute](#compute) below.
 
@@ -160,9 +160,10 @@ Every GPU-hour and tool here was given to us. Thank you to everyone who backs th
 - **[Barras Industries](https://barrasindustries.com/)** lent us a dedicated 80 GB A100 for two weeks. It trained stage 2b to step 18,800, about twice as fast per example as the university card we had, and it gave us our first real grasps.
 - **[Nidus](https://nidus.tech/)** gave us about 500 H100-hours on Modal. It keeps the pilot running while our university cluster is down and helps power the main run.
 - **[Momentum](https://www.momentumbots.io/)** gives us 8 H100s on GCP for the main run: full multi-robot Qwen3-4B training with memory, future prediction, reasoning and learning from failures.
+- **[Luce Robotics](https://luce-robotics.com/)** gives us 8 H100 compute credits, about 4 days on 8 H100s for the main run.
 - **[Interlatent](https://interlatent.com/)** gives us Ivy, which watches our multi-robot video clips with an open-weights vision model, so we can audit, filter and verify them before the main run learns from them.
 
-The pilot is covered. The main run still needs about 6 to 8 days on 8 H100s, as [What we need](#what-we-need) shows. A machine with 4 H100s helps too.
+The pilot is covered. The main run still needs about 2 to 4 days on 8 H100s, as [What we need](#what-we-need) shows. A machine with 4 H100s helps too.
 
 Want to help? Email tomartarun2001@gmail.com.
 
