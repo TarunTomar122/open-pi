@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-π1 · Live Run</title>
-<meta name="description" content="The 1.7B robot model we are training now for real SO-100 arms: live progress, checkpoint tests, the model diagram, and what comes next.">
+<meta name="description" content="The 1.7B robot model for real SO-100 arms: finished training, final tests, the model diagram, and what comes next.">
 <meta property="og:title" content="Does a robot act better if it first predicts what will change?">
 <meta property="og:description" content="We are training two small, open robot models to find out. See how it works, live charts, and what comes next.">
 <meta property="og:image" content="https://taruntomar122.github.io/open-pi/assets/jepa/architecture-1600.png?v=3">
@@ -49,8 +49,8 @@
 
   <header>
     <p id="live" class="nowtag">Our newest run</p>
-    <h1 class="title">The live run: a 1.7B robot model for real SO&#8209;100 arms</h1>
-    <p class="what">This is the model we are training now. A text-only <b>Qwen3&#8209;1.7B</b> learns to see through <b>SigLIP&nbsp;2</b>, and a <b>flow-matching action expert</b> plans the next 8 moves while it predicts <b>V&#8209;JEPA&nbsp;2</b> features of what comes next.</p>
+    <h1 class="title">The 1.7B robot model for real SO&#8209;100 arms: training finished</h1>
+    <p class="what"><b>Training finished on 1 January at step 112,000.</b> Our final tests use the last whole save, step 110,000. A text-only <b>Qwen3&#8209;1.7B</b> learns to see through <b>SigLIP&nbsp;2</b>, and a <b>flow-matching action expert</b> plans the next 8 moves while it predicts <b>V&#8209;JEPA&nbsp;2</b> features of what comes next.</p>
     <p class="what">It trains on <b>SO&#8209;100, SO&#8209;101 and Bridge demos</b>, with a sharper view and a wrist camera, so that friends can try it on their real arms.</p>
   </header>
 
@@ -126,7 +126,7 @@
           <p class="figcap">The share of the change it fails to predict (FVU). 0 is perfect.</p>
         </article>
       </div>
-      <p class="fine">Each point on the line is the average of 100 training steps. The dots use validation demos, which we keep out of training. JEPA fix: at step 6,244 we changed the prediction so that each of its 64 parts looks at its own piece of the picture. SO-100 fixes: from step 82,792 the main run trains with mirrored SO-100 demos, dropped camera views, balanced owners, a joint future target and new text queries. The grey line is the same run without them, which we stopped at step 90,988 to give the faster GPU to the run with the fixes. From step 87,719 the run with the fixes trains on faster GPUs. It reached step 112,000 early on 1 January; a copy error at the end lost the final save, so our final tests use the last whole save, step 110,000.</p>
+      <p class="fine">Each point is the average of 100 training steps; the dots are demos we kept out of training. At step 82,792 we added fixes to the SO-100 data; the grey line is the same run without them. Training reached step 112,000, and our final tests use the last whole save, step 110,000.</p>
     </div>
   </section>
 
@@ -144,7 +144,7 @@
     <div class="callout" id="finetune">
       <span class="sk">For an arm it has never seen</span>
       <p class="cbig">A 15-minute fine-tune on a few demos: <b>0.53 → 0.84</b></p>
-      <p>At step 50,888 the model still did not work on arms from owners it had never seen. So each friend will first record about ten demos, and we will fine-tune the model on them. We tried this with recordings from eight unseen SO&#8209;101 owners: after about 15 minutes on one GPU all eight got better, and the average match rose from 0.53 to 0.84. No real arm has tried it yet.</p>
+      <p>On arms from owners it has never seen, the model is barely better than holding the arm still. A short fine-tune fixes much of that: with 8 demos from each of eight unseen SO&#8209;101 owners and about 15 minutes on one GPU, all eight got better, and the average match rose from 0.53 to 0.84. These are recordings, not a real arm. We are now testing the same fine-tune in the SO&#8209;101 simulator, where the arm has to grasp for real.</p>
     </div>
   </section>
 
@@ -266,10 +266,10 @@
   <section id="next" class="part">
     <h2>What's next</h2>
     <ol class="nexts">
-      <li><b class="when">Now</b><div><h3>This run, to 112,000 steps</h3><p>The 1.7B model on this page keeps training, with tests at each saved checkpoint. Then each friend records about ten demos, we fine-tune on them for about 15 minutes, and they try the model on their real SO&#8209;100 and SO&#8209;101 arms. No real arm has run it yet. <a href="index.html#main-small">See its steps.</a></p></div></li>
-      <li><b class="when">Now</b><div><h3>Last checks before the 4B main run</h3><p>The 3,000-step dress rehearsal at 4B passed on 8 GPUs, with our older video design: its box score was 74.9, and we require 73.6. It rarely turned the wrist (1.9%, against 13.7% for the pilot), and it moved slightly worse with reasoning on. The design is now final, and the final code, with V&#8209;JEPA&nbsp;2.1 as the target, is on the <a href="https://github.com/TarunTomar122/open-pi/tree/v2-preflight"><code>v2-preflight</code></a> branch. So far it has run only with the 1.7B model. A 400-step launch drill of the final 4B setup comes next.</p></div></li>
-      <li><b class="when">Next</b><div><h3>The 5.4B main run, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot, some with two arms. It starts from a text-only language model, Qwen3-4B, and it predicts <a href="index.html#main-future">V&#8209;JEPA&nbsp;2.1 features</a> of the next frames instead of video. We estimate about 18 to 19 days on 8 H100s, and the run still needs 6 to 8 of those days. <a href="index.html#main-compute">What we need.</a></p></div></li>
-      <li><b class="when">Then</b><div><h3>A release for SO&#8209;100 and SO&#8209;101 arms</h3><p>Short tests of the pilot on these low-cost arms did not yet beat simply holding the arm still, on demos from people it had not seen. v2 learns from about 157 hours of their community demos from the start. Then we will release a base model and a LeRobot kit for them on Hugging Face. A first version of the <a href="https://github.com/TarunTomar122/open-pi/tree/v2-preflight/tools/so100_kit">kit</a> is written, but it has not been tried on a real arm yet.</p></div></li>
+      <li><b class="when">Done</b><div><h3>The 1.7B run, 112,000 steps</h3><p>Training finished. On the save at step 110,000 it finishes 32.3% of the WidowX simulator tries, or 37.5% when it plans again every 2 moves. On the SO&#8209;100 arms it trains on, it matches held-out demos at 0.89 (the average of 8 tries). On 30 owners it has never seen it scores 0.52, with an arm error of 14.1 degrees: only slightly better than holding the arm still.</p></div></li>
+      <li><b class="when">Now</b><div><h3>A bigger SO&#8209;100 and SO&#8209;101 model</h3><p>Unseen arms stayed flat, we think mostly because it trained on only about 239 owners. So we are adding hundreds of new public SO&#8209;100 and SO&#8209;101 owners from Hugging Face, plus simulator demos with varied rooms, and will train a model just for these arms. Meanwhile we test the 15-minute fine-tune in the SO&#8209;101 simulator, and two short training changes: a weight on the moment of the grasp, and labels for good and bad demos.</p></div></li>
+      <li><b class="when">Now</b><div><h3>Speed check for the 4B main run</h3><p>We are timing our speed-ups on the real 4B setup on 8 GPUs, with V&#8209;JEPA&nbsp;2.1. The first three cut the 750,000-step run from 17.2 days of training to about 15.5 days (9.9% faster), with no change to what the model learns. More are still being timed today. The code is on the <a href="https://github.com/TarunTomar122/open-pi/tree/v2-preflight"><code>v2-preflight</code></a> branch.</p></div></li>
+      <li><b class="when">Next</b><div><h3>The 5.4B main run, v2</h3><p>It will train for 750,000 steps on about 3,950 hours of human video and recordings from 8 kinds of robot. It starts from a text-only language model, Qwen3-4B, with SigLIP&nbsp;2 for pictures, and it predicts <a href="index.html#main-future">V&#8209;JEPA&nbsp;2.1 features</a> of the next frames. At the pace we measured, it takes about 15.5 days of training on 8 GPUs, and that number is still falling. <a href="index.html#main-compute">What we need.</a></p></div></li>
     </ol>
   </section>
 

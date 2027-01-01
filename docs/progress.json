@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2027-01-01T04:12Z",
+  "updated": "2027-01-01T08:20Z",
   "current": 6,
-  "next": "The pilot is done: 37.2% in the simulator, and 76.4% after practice on the test tasks. The 4B main run is ready for its last check, a 400-step launch drill on 8 GPUs, and then waits for our final go. Meanwhile a 1.7B version trains for real SO-100 arms.",
+  "next": "The 1.7B run is done: 32.3% in the WidowX simulator (37.5% when it plans again every 2 moves), 0.89 on the SO-100 arms it trains on, and only slightly better than holding still on arms it has never seen. Now we are building a bigger model just for SO-100 and SO-101 arms, with hundreds of new public owners and simulator demos, and timing speed-ups for the 4B main run (about 15.5 days so far, down from 17.2).",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -1085,16 +1085,16 @@
                 "note": "60% SO-100 and SO-101 data, 40% Bridge, wrist camera on. From step 82,792 it trains with the SO-100 fixes, and from step 87,719 on faster GPUs. It reached step 112,000 early on 1 January. A copy error at the end lost the final save, so we test the last whole save, step 110,000. <a href=\"run.html\">Run page</a>"
               },
               {
-                "name": "Bridge boost from step 98,500",
+                "name": "A bigger model just for SO-100 and SO-101 arms",
                 "status": "now",
-                "progress": 0.181,
-                "note": "From the save just before the cool-down, 68% Bridge draws instead of 40%, to 150,000 steps on a free GPU. WidowX scores so far rise with the number of Bridge samples seen."
+                "progress": 0.05,
+                "note": "Unseen arms stayed flat, we think because it trained on only about 239 owners. We are adding hundreds of new public SO-100 and SO-101 owners from Hugging Face and simulator demos with varied rooms, then training a model for these arms alone."
               },
               {
                 "name": "Three short test runs from step 90,008",
                 "status": "now",
                 "progress": 0.35,
-                "note": "4,000 steps each: no change, a weight on the moment of the grasp, and offline RECAP (good and bad demos marked). Scored on WidowX, the wrist turn before the grasp and SO-100."
+                "note": "4,000 steps each: no change, a weight on the moment of the grasp, and labels for good and bad demos. The first (no change) is scored: level with its start. Then the SO-101 simulator test of a 15-minute fine-tune."
               },
               {
                 "name": "Predict the future with V-JEPA 2",
