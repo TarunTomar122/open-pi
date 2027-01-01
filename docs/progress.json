@@ -1087,7 +1087,7 @@
               {
                 "name": "Bridge boost from step 98,500",
                 "status": "now",
-                "progress": 0.117,
+                "progress": 0.181,
                 "note": "From the save just before the cool-down, 68% Bridge draws instead of 40%, to 150,000 steps on a free GPU. WidowX scores so far rise with the number of Bridge samples seen."
               },
               {
