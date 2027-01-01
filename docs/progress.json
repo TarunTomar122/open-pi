@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2027-01-01T08:20Z",
+  "updated": "2027-01-01T10:00Z",
   "current": 6,
-  "next": "The 1.7B run is done: 32.3% in the WidowX simulator (37.5% when it plans again every 2 moves), 0.89 on the SO-100 arms it trains on, and only slightly better than holding still on arms it has never seen. Now we are building a bigger model just for SO-100 and SO-101 arms, with hundreds of new public owners and simulator demos, and timing speed-ups for the 4B main run (about 15.5 days so far, down from 17.2).",
+  "next": "The 1.7B run is done: 32.3% in the WidowX simulator (37.5% when it plans again every 2 moves), 0.89 on the SO-100 arms it trains on, and only slightly better than holding still on arms it has never seen. Now we are building a bigger model just for SO-100 and SO-101 arms, with hundreds of new public owners and simulator demos, and we finished timing speed-ups for the 4B main run: about 14.6 to 15.9 days, down from 17.2.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -525,7 +525,7 @@
           "name": "Run v2: train future prediction, reasoning and the value expert together on the broad data with Qwen3-4B, from a new 2a at that size, as π1 does.",
           "weight": 5,
           "status": "doing",
-          "note": "The 4B stage 2a passed its gate on 26 December. The 750,000 steps should take about 18 to 19 days on 8 H100s, and wait for our final go.",
+          "note": "The 4B stage 2a passed its gate on 26 December. The 750,000 steps should take about 14.6 to 15.9 days on 8 GPUs, and wait for our final go.",
           "progress": 0.05
         },
         {
@@ -962,7 +962,7 @@
             },
             "status": "now",
             "name": "v2 · full π1 on Qwen3-4B",
-            "status_note": "the 4B stage 2a passed (83.6% of boxes found, 65.8% on VQAv2), and so did the 3,000-step rehearsal on 8 GPUs with our older video design. The final code has run on one GPU with the 1.7B model. Next is a 400-step drill at 4B, then about 18 to 19 days on 8 H100s"
+            "status_note": "the 4B stage 2a passed (83.6% of boxes found, 65.8% on VQAv2), and so did the 3,000-step rehearsal on 8 GPUs with our older video design. The final code has run on one GPU with the 1.7B model. Next is a 400-step drill at 4B, then about 14.6 to 15.9 days on 8 GPUs"
           },
           {
             "k": "ev",
