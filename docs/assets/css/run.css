@@ -252,18 +252,6 @@ a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
 .chartbox table.spec td { line-height: 1.45; }
 .takes ul.dots { margin-top: 8px; }
 @media (max-width: 560px) { .chartbox table.spec th { white-space: normal; } }
-.nowstats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 18px; padding-top: 14px; border-top: 1px solid #ece8de; }
-.nowstats .stat { padding: 0 16px; border-left: 1px solid #ece8de; }
-.nowstats .stat:first-child { padding-left: 0; border-left: 0; }
-.nowstats .lab { display: block; font-family: "Source Sans 3", sans-serif; font-size: 14.5px; color: #5f5a52; }
-.nowstats b { display: block; font-family: var(--display); font-weight: 400; font-size: 34px; line-height: 1.15; margin-top: 2px; }
-.nowstats b small { font-family: "Source Sans 3", sans-serif; font-size: 14px; color: #9a4a1f; font-weight: 600; }
-@media (max-width: 560px) {
-  .nowstats .stat { padding: 0 8px; }
-  .nowstats b { font-size: 26px; }
-  .nowstats .lab { font-size: 13px; }
-}
-
 /* jepa.html as a technical note */
 .jepapage .byline { font-family: "Source Sans 3", sans-serif; font-size: 15px; color: #5f5a52; margin-top: 14px; }
 .jepapage .linkrow { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
@@ -313,7 +301,6 @@ a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
 .live .statusbox .where b { font-size: 28px; }
 .live .statusbox .where span { font-family: var(--monof); font-size: 12.5px; color: #6f6846; }
 .live .statusbox .dbar { margin-top: 12px; }
-.live #nowstats { display: none !important; }      /* the three cards below show these numbers */
 
 /* the three result cards, as on index.html (.stats there) */
 .live .rcards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
@@ -487,4 +474,72 @@ a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
   .live .mdl .switch button { padding: 8px 12px; font-size: 15.5px; }
   .live.jepapage .usetiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .live.jepapage .usetile b { font-size: 34px; }
+}
+
+/* ============================================================================
+   run.html, the short version (body.lite). Hairline cards, no shadows, no side stripes.
+   Everything starts with .lite, so jepa.html and dataset.html keep what they had.
+   ============================================================================ */
+.lite section.part { padding-top: 52px; }
+.lite section#now.part { padding-top: 30px; }
+.lite section#now .kicker { display: inline-block; font-style: normal; border: 1px solid #dcd9cf; border-radius: 99px; padding: 3px 12px 4px; color: #6f6846; }
+.lite h1.title { margin-top: 10px; }
+.lite h2 { font-size: 30px; line-height: 1.2; }
+.lite h2 .h2s { margin-top: 4px; }
+.lite .what { font-size: 18px; line-height: 1.5; margin-top: 10px; }
+.lite .what b { font-weight: 600; }
+.lite .side nav.toc a { border-left: 0; padding-left: 0; }
+.lite .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 22px; }
+.lite .kpi, .lite .chartbox, .lite .test, .lite .links2 a { background: #fff; border: 1px solid #dcd9cf; border-radius: 12px; box-shadow: none; }
+.lite .kpi { padding: 14px 16px 15px; }
+.lite .kpi .sk { min-height: 3em; line-height: 1.5; }
+.lite .kpi b { display: block; font-family: var(--display); font-weight: 400; font-size: 42px; line-height: 1.1; color: #9a4a1f; white-space: nowrap; }
+.lite .kpi p { font-size: 14px; line-height: 1.4; color: #555; margin-top: 8px; }
+.lite .plan { list-style: none; margin: 16px 0 0; padding: 0; border-bottom: 1px solid #dcd9cf; }
+.lite .plan li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 0 16px; align-items: start; padding: 12px 0 13px; border-top: 1px solid #dcd9cf; }
+.lite .plan b { display: block; font-weight: 600; font-size: 17px; line-height: 1.4; }
+.lite .plan p { font-size: 16px; line-height: 1.45; color: #3a3a3a; }
+.lite .pill { font-family: var(--monof); font-size: 11.5px; line-height: 1.5; letter-spacing: .3px; text-transform: uppercase; text-align: center; color: #6f6846; border: 1px solid #dcd9cf; border-radius: 99px; padding: 1px 8px 2px; margin-top: 2px; }
+.lite .pill.now { background: #2b2925; border-color: #2b2925; color: #f5f4ef; }
+.lite #charts .key { margin-top: 12px; }
+.lite .chartbox { margin-top: 14px; }
+.lite .pair .figcard { padding: 16px 18px 12px; }
+.lite #charts .pair h3 { font-size: 21px; }
+.lite #charts h3 + p { color: #555; margin-top: 2px; }
+.lite .chartbox .tip div::before { top: 7px; bottom: auto; width: 8px; height: 8px; border-radius: 50%; }
+.lite table.final { margin: 0; font-size: 16px; }
+.lite .chartbox:has(table.final) { padding: 8px 20px; }
+.lite table.final thead th { font-family: var(--monof); font-size: 11.5px; font-weight: 400; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; }
+.lite table.final tbody th { color: #000; border-top: 1px solid #ece9df; padding: 9px 12px 9px 0; }
+.lite table.final small { display: block; font-size: 14px; font-weight: 400; color: #6b6b6b; }
+.lite table.final .big { font-family: var(--display); font-size: 25px; line-height: 1.2; color: #9a4a1f; white-space: nowrap; }
+.lite .fine b { font-weight: 600; color: #1a1a1a; }
+.lite details.fold { margin-top: 20px; padding: 0; border: 1px solid #dcd9cf; border-radius: 12px; }
+.lite details.fold > summary { cursor: pointer; padding: 11px 18px 12px; font-family: "Source Sans 3", sans-serif; font-size: 16px; font-weight: 600; }
+.lite details.fold > summary:focus-visible, .lite .links2 a:focus-visible { outline: 2px solid #6f6846; outline-offset: 2px; }
+.lite details.fold > :not(summary) { margin-left: 18px; margin-right: 18px; }
+.lite details.fold > ul.dots { margin-left: 36px; }
+.lite details.fold > :last-child { margin-bottom: 20px; }
+.lite details.fold #tests-read { font-family: "Source Sans 3", sans-serif; font-size: 15px; margin-top: 2px; }
+.lite .mdl { margin-top: 16px; }
+.lite .mdl .archbar { margin-bottom: 14px; }
+.lite .links2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.lite .links2 a { display: block; padding: 14px 18px 15px; color: inherit; text-decoration: none; }
+.lite .links2 a:hover { border-color: #9a958a; }
+.lite .links2 b { display: block; font-family: var(--display); font-weight: 400; font-size: 21px; line-height: 1.3; }
+.lite .links2 span { display: block; font-size: 15px; line-height: 1.4; color: #555; margin-top: 2px; }
+@media (max-width: 760px) {
+  .lite section.part { padding-top: 40px; }
+  .lite section#now.part { padding-top: 18px; }
+  .lite h2 { font-size: 27px; }
+  .lite .what { font-size: 17px; }
+  .lite .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .lite .kpi { padding: 12px 13px 13px; }
+  .lite .kpi b { font-size: 34px; }
+  .lite .plan li { grid-template-columns: 58px minmax(0, 1fr); gap: 0 12px; }
+  .lite .links2 { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .lite .chartbox:has(table.final) { padding: 6px 14px; }
+  .lite table.final { font-size: 14.5px; }
+  .lite table.final small { font-size: 13px; }
+  .lite table.final .big { font-size: 21px; }
 }
