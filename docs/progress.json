@@ -9,9 +9,9 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2027-01-01T10:00Z",
+  "updated": "2027-01-01T13:15Z",
   "current": 6,
-  "next": "The 1.7B run is done: 32.3% in the WidowX simulator (37.5% when it plans again every 2 moves), 0.89 on the SO-100 arms it trains on, and only slightly better than holding still on arms it has never seen. Now we are building a bigger model just for SO-100 and SO-101 arms, with hundreds of new public owners and simulator demos, and we finished timing speed-ups for the 4B main run: about 14.6 to 15.9 days, down from 17.2.",
+  "next": "The 1.7B run is done: 32.3% in the WidowX simulator (37.5% when it plans again every 2 moves), 0.89 on the SO-100 arms it trains on, and only slightly better than holding still on arms it has never seen. Now we are training the 1.7B model further just for SO-100 and SO-101 arms, on about 1,250 new public sets and 2,400 simulator demos, and we finished timing speed-ups for the 4B main run: about 14.6 to 15.9 days, down from 17.2.",
   "current_run": null,
   "weights_are_rough": true,
   "stages": [
@@ -1085,10 +1085,10 @@
                 "note": "60% SO-100 and SO-101 data, 40% Bridge, wrist camera on. From step 82,792 it trains with the SO-100 fixes, and from step 87,719 on faster GPUs. It reached step 112,000 early on 1 January. A copy error at the end lost the final save, so we test the last whole save, step 110,000. <a href=\"run.html\">Run page</a>"
               },
               {
-                "name": "A bigger model just for SO-100 and SO-101 arms",
+                "name": "A 1.7B model just for SO-100 and SO-101 arms",
                 "status": "now",
-                "progress": 0.05,
-                "note": "Unseen arms stayed flat, we think because it trained on only about 239 owners. We are adding hundreds of new public SO-100 and SO-101 owners from Hugging Face and simulator demos with varied rooms, then training a model for these arms alone."
+                "progress": 0.15,
+                "note": "Unseen arms stayed flat, we think because it trained on only about 239 owners. We are adding hundreds of new public SO-100 and SO-101 owners from Hugging Face and simulator demos with varied rooms, then training a model for these arms alone. Packing and simulator demos run now; training (30,000 steps, about 7 hours) starts this afternoon."
               },
               {
                 "name": "Three short test runs from step 90,008",
