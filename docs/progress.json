@@ -1088,7 +1088,7 @@
                 "name": "A 1.7B model just for SO-100 and SO-101 arms",
                 "status": "now",
                 "progress": 0.3,
-                "note": "Unseen arms stayed flat, we think because it trained on only about 239 owners. We are adding hundreds of new public SO-100 and SO-101 owners from Hugging Face and simulator demos with varied rooms, then training a model for these arms alone. Training started at 15:34 UTC on 1 January: 30,000 steps, about 7 hours, with 881 new sets from 607 owners and 2,400 simulator demos."
+                "note": "Unseen arms stayed flat, we think because it trained on only about 239 owners. We are adding hundreds of new public SO-100 and SO-101 owners from Hugging Face and simulator demos with varied rooms, then training a model for these arms alone. Training restarted at 16:34 UTC on 1 January after the first try stopped at step 1,385: 30,000 steps, about 7 hours, with 881 new sets from 607 owners and 2,400 simulator demos."
               },
               {
                 "name": "Three short test runs from step 90,008",

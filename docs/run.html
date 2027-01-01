@@ -17,14 +17,15 @@
 <link rel="stylesheet" href="assets/css/site.css">
 <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@1,400&family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,400&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/css/pi-look.css?v=10">
-<link rel="stylesheet" href="assets/css/run.css?v=16">
+<link rel="stylesheet" href="assets/css/run.css?v=17">
 </head>
 <body class="runpage live lite">
 <div class="page">
 <aside class="side">
   <nav class="toc" aria-label="On this page"><ul>
-    <li><a href="#now">At a glance</a></li>
+    <li><a href="#live">Training now</a></li>
     <li><a href="#next">Now &amp; next</a></li>
+    <li><a href="#now">Base 1.7B run</a></li>
     <li><a href="#learning">Training curves</a></li>
     <li><a href="#tests">Checkpoint results</a></li>
     <li><a href="#inside">Inside the model</a></li>
@@ -38,9 +39,38 @@
     <span class="links"><a href="index.html">about</a><a href="run.html" aria-current="page">live run</a><a href="jepa.html">V&#8209;JEPA test</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
-  <section id="now" class="part">
-    <p class="kicker">1.7B run · Finished (112,000 steps)</p>
+  <!-- The running job: every number in the bar and the charts comes from so100-spec-metrics.json, drawn by jepa.js. -->
+  <section id="live" class="part">
+    <p class="livepill" id="spec-pill"><span id="spec-state"></span>SO&#8209;100 and SO&#8209;101 specialist</p>
     <h1 class="title">Live runs</h1>
+    <div id="spec-now" hidden>
+      <div class="bar" id="spec-bar" role="progressbar" aria-label="Training progress" aria-valuemin="0"><i></i></div>
+      <p class="barline" id="spec-line"></p>
+    </div>
+    <p class="what">30,000 more steps from the 1.7B model's step 98,500 save, on 881 new public SO&#8209;100 and SO&#8209;101 sets from 607 Hugging Face owners and 2,400 simulator demos in varied rooms.</p>
+    <p class="fine" id="spec-note" hidden></p>
+    <div id="spec-charts" hidden>
+      <div class="key"></div>
+      <div class="pair">
+        <article class="chartbox figcard"><h3>Action loss (flow)</h3><div class="plot" id="c-spec-flow"></div></article>
+        <article class="chartbox figcard"><h3>FAST token loss</h3><div class="plot" id="c-spec-fast"></div></article>
+      </div>
+      <p class="fine">Lower is better in both. The axes are zoomed in and do not start at 0.</p>
+    </div>
+  </section>
+
+  <section id="next" class="part">
+    <h2>Now &amp; next</h2>
+    <ul class="plan">
+      <li><span class="pill now">Now</span><div><b>SO&#8209;100 and SO&#8209;101 specialist</b><p>Training restarted at 16:34 UTC on 1 January, after the first try stopped at step 1,385: 30,000 more steps from the step 98,500 save, about 7 hours. It adds 881 new public SO&#8209;100 and SO&#8209;101 sets from 607 Hugging Face owners (about 31,000 episodes; 286 of 1,167 sets failed our camera, unit or instruction checks) and 2,400 simulator demos in varied rooms. A short check of a grasp-timing loss changed nothing, so it stays off.</p></div></li>
+      <li><span class="pill">Done</span><div><b>4B speed check, 8 GPUs</b><p>Steps are 14% faster with no loss change: 14.6 to 15.9 days for 750,000 steps, at 51 GiB peak memory per GPU.</p></div></li>
+      <li><span class="pill">Done</span><div><b>1.7B base run, 112,000 steps</b><p>Finished on 1 January. Step 110,000 (EMA) is tested below.</p></div></li>
+      <li><span class="pill">Next</span><div><b>5.4B main run, v2</b><p>750,000 steps on about 3,950 hours of human video and 8 robot types, with Qwen3&#8209;4B, SigLIP&nbsp;2 and V&#8209;JEPA&nbsp;2.1. <a href="index.html#main-compute">What we need</a></p></div></li>
+    </ul>
+  </section>
+
+  <section id="now" class="part">
+    <h2>Base 1.7B run <span class="h2s">(finished: trained to 112,000 steps, tested at step 110,000)</span></h2>
     <p class="what">Training of the 1.7B model (<b>Qwen3&#8209;1.7B</b> + <b>SigLIP&nbsp;2</b> + <b>V&#8209;JEPA&nbsp;2</b> future prediction) finished on 1 January at step 112,000. The final tests below use the last whole save, step 110,000 (EMA).</p>
     <div class="kpis">
       <div class="kpi"><span class="sk">WidowX simulator</span><b>37.5%</b><p>with 2-step replanning<br>32.3% plain · 288 tries</p></div>
@@ -50,19 +80,9 @@
     </div>
   </section>
 
-  <section id="next" class="part">
-    <h2>Now &amp; next</h2>
-    <ul class="plan">
-      <li><span class="pill now">Now</span><div><b>SO&#8209;100 and SO&#8209;101 specialist</b><p>Training started at 15:34 UTC on 1 January: 30,000 more steps from the step 98,500 save, about 7 hours. It adds 881 new public SO&#8209;100 and SO&#8209;101 sets from 607 Hugging Face owners (about 31,000 episodes; 286 of 1,167 sets failed our camera, unit or instruction checks) and 2,400 simulator demos in varied rooms. A short check of a grasp-timing loss changed nothing, so it stays off.</p></div></li>
-      <li><span class="pill">Done</span><div><b>4B speed check, 8 GPUs</b><p>Steps are 14% faster with no loss change: 14.6 to 15.9 days for 750,000 steps, at 51 GiB peak memory per GPU.</p></div></li>
-      <li><span class="pill">Done</span><div><b>1.7B base run, 112,000 steps</b><p>Finished on 1 January. Step 110,000 (EMA) is tested above.</p></div></li>
-      <li><span class="pill">Next</span><div><b>5.4B main run, v2</b><p>750,000 steps on about 3,950 hours of human video and 8 robot types, with Qwen3&#8209;4B, SigLIP&nbsp;2 and V&#8209;JEPA&nbsp;2.1. <a href="index.html#main-compute">What we need</a></p></div></li>
-    </ul>
-  </section>
-
   <!-- The two loss charts: jepa-metrics.json, drawn by jepa.js. -->
   <section id="learning" class="part">
-    <h2>Training curves</h2>
+    <h2>Training curves <span class="h2s">base 1.7B run</span></h2>
     <p id="nodata" class="fine">The charts need JavaScript. The numbers are also in <a href="jepa-metrics.json">jepa-metrics.json</a>.</p>
     <div id="charts" hidden>
       <div class="key"></div>
@@ -83,7 +103,7 @@
   </section>
 
   <section id="tests" class="part">
-    <h2>Checkpoint results <span class="h2s">step 110,000 · EMA weights</span></h2>
+    <h2>Checkpoint results <span class="h2s">base 1.7B run · step 110,000 · EMA weights</span></h2>
     <div class="chartbox"><table class="final">
       <thead><tr><th scope="col">Test</th><th scope="col">Result</th><th scope="col">Compare with</th></tr></thead>
       <tbody>
@@ -200,6 +220,6 @@
     bs.forEach(function (b) { b.onclick = function () { box.dataset.mode = b.dataset.m; bs.forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); }); }; });
   })();
 </script>
-<script src="assets/js/jepa.js?v=12"></script>
+<script src="assets/js/jepa.js?v=13"></script>
 </body>
 </html>

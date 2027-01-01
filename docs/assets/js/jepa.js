@@ -3,6 +3,8 @@
 // { updated_utc, step, total_steps, status, fork_step, attempts: [{ attempt, code, started_utc, train: [[step, flow, fvu]], val: [[step, flow, fvu, fvu_moving]] }],
 //   compare: { label, from_step, step, updated_utc, train, val } }   compare = the same run without the SO-100 fixes, after fork_step (in the file, not drawn)
 // Test results come from jepa-tests.json. Its "about" says how to add a save.
+// The running job at the top (#live) comes from so100-spec-metrics.json, written by tools/so100_spec_update.py:
+// { step, total_steps, start_step, updated_utc, status: "training" | "finished", train: { flow: [[step, value]], fast, jepa }, val: the same }
 (function () {
   "use strict";
   var LINE = "#b4561f", DOTS = "#2f6690";
@@ -19,10 +21,10 @@
     var raw = v / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
     return [1, 2, 2.5, 5, 10].map(function (m) { return m * p; }).filter(function (s) { return s >= raw; })[0];
   }
-  // One zoomed chart. col: which number of a row to draw. o: { lo, hi, tick, digits, label }
+  // One zoomed chart. col: which number of a row to draw. o: { lo, hi, tick, digits, label, height (optional) }
   function chart(box, d, col, o) {
     box.textContent = "";
-    var W = Math.max(240, box.clientWidth), H = W < 520 ? 250 : 290, m = { l: 42, r: 14, t: 20, b: 44 };
+    var W = Math.max(240, box.clientWidth), H = o.height || (W < 520 ? 250 : 290), m = { l: 42, r: 14, t: 20, b: 44 };
     var rows = d.train.concat(d.val); if (!rows.length) return;
     var xs = rows.map(function (r) { return r[0]; }), last = Math.max.apply(null, xs);
     var xt = nice(last, W < 420 ? 3 : 4), xMax = Math.min(d.total_steps, Math.ceil(last / xt) * xt);
@@ -71,8 +73,8 @@
       e.preventDefault(); show(Math.max(0, Math.min(last, (at == null ? last : at) + by)));
     });
   }
-  function keys(d) {
-    [].forEach.call(document.querySelectorAll("#charts .key"), function (k) {
+  function keys(d, where) {
+    [].forEach.call(document.querySelectorAll(where + " .key"), function (k) {
       k.textContent = "";
       function item(text, c) { var e = el("span", null, text); e.style.setProperty("--c", c); k.appendChild(e); }
       item("Demos it trains on", LINE);
@@ -96,7 +98,7 @@
       $("move").textContent = "Now " + l[1].toFixed(2) + ", down from " + f[1].toFixed(2) + " at step " + num(f[0]) + ".";
       $("pred").textContent = "Now " + l[2].toFixed(2) + ", from " + f[2].toFixed(2) + " at step " + num(f[0]) + ".";
     }
-    keys(d);
+    keys(d, "#charts");
     // Zoomed to where the numbers are now. If later numbers leave this range, it grows.
     var rows = d.train.concat(d.val), settled = rows.filter(function (r) { return r[0] >= 1000; });
     var top = Math.max.apply(null, settled.map(function (r) { return r[1]; }).concat(0)), low = Math.min.apply(null, rows.map(function (r) { return r[2]; }).concat(1));
@@ -104,6 +106,29 @@
     chart($("c-move"), d, 1, { lo: 0, hi: Math.max(0.4, Math.ceil(top * 10) / 10), tick: 0.1, digits: 1, label: "Line chart of the error in the model's moves by training step. Lower is better." + (l ? " Now " + l[1].toFixed(2) + "." : "") });
     chart($("c-pred"), d, 2, { lo: lo, hi: 1.02, tick: lo === 0.88 ? 0.04 : lo > 0.6 ? 0.1 : 0.2, digits: lo === 0.88 ? 2 : 1,
       label: "Line chart of the share of the change the model fails to predict, by training step. 1 is no better than guessing nothing changes, 0 is perfect." + (l ? " Now " + l[2].toFixed(3) + "." : "") });
+  }
+
+  // ---------- the running job ----------
+  function live(d) {
+    var done = d.status === "finished", pct = Math.min(100, 100 * d.step / d.total_steps), at = new Date(d.updated_utc), any = d.train.flow.length > 0;
+    var day = at.toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10) ? "" : " on " + at.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+    $("spec-pill").classList.toggle("on", !done);
+    $("spec-state").textContent = (done ? "Finished" : "LIVE") + " · ";
+    $("spec-bar").firstElementChild.style.width = pct + "%";
+    $("spec-bar").setAttribute("aria-valuemax", d.total_steps); $("spec-bar").setAttribute("aria-valuenow", d.step);
+    $("spec-line").textContent = "Step " + num(d.step) + " of " + num(d.total_steps) + " · " + pct.toFixed(pct < 10 ? 1 : 0) + "% · updated " + at.toISOString().slice(11, 16) + " UTC" + day;
+    $("spec-now").hidden = false; $("spec-charts").hidden = !any;
+    $("spec-note").hidden = any; $("spec-note").textContent = "The curves start with the first training steps.";
+    if (!any) return;
+    keys({ val: d.val.flow }, "#spec-charts");
+    [["flow", "action loss"], ["fast", "FAST token loss"]].forEach(function (c) {
+      var t = d.train[c[0]], v = d.val[c[0]], all = t.concat(v).map(function (r) { return r[1]; });
+      if (!t.length) return;
+      var low = Math.min.apply(null, all), top = Math.max.apply(null, all), tick = nice(Math.max(top - low, top * 0.02), 4);
+      var digits = (String(+tick.toPrecision(3)).split(".")[1] || "").length;
+      chart($("c-spec-" + c[0]), { total_steps: d.total_steps, train: t, val: v }, 1, { lo: Math.floor(low / tick) * tick, hi: Math.ceil(top / tick) * tick, tick: tick, digits: digits, height: 210,
+        label: "Line chart of the " + c[1] + " by training step. Lower is better. Now " + t[t.length - 1][1].toFixed(3) + "." });
+    });
   }
 
   // ---------- checkpoint tests ----------
@@ -137,6 +162,14 @@
     $("tests-read").textContent = (newest.summary ? newest.summary + " " : "") + "We test saved copies, so far from step" + (scored.length > 1 ? "s " : " ") + scored.map(function (s) { return num(s.step); }).reduce(function (t, n, i, l) { return t + (i === l.length - 1 ? " and " : ", ") + n; }) + ".";
     $("tests-body").hidden = false;
   }
+  function onwidth(f) {     // draw again when the page gets wider or narrower
+    var w = innerWidth, timer;
+    addEventListener("resize", function () { clearTimeout(timer); timer = setTimeout(function () { if (innerWidth !== w) { w = innerWidth; f(); } }, 150); });
+  }
+  // Without this file, the top of the page keeps its summary and shows no bar or charts.
+  fetch("so100-spec-metrics.json?t=" + Date.now(), { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    if (d) { live(d); onwidth(function () { live(d); }); }
+  }).catch(function () { $("spec-now").hidden = $("spec-charts").hidden = true; });
   fetch("jepa-tests.json?t=" + Date.now(), { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error(r.status + " jepa-tests.json");
     return r.json();
@@ -145,8 +178,6 @@
     if (!r.ok) throw new Error(r.status + " jepa-metrics.json");
     return r.json();
   }).then(function (d) {
-    join(d); draw(d);
-    var w = innerWidth, timer;
-    addEventListener("resize", function () { clearTimeout(timer); timer = setTimeout(function () { if (innerWidth !== w) { w = innerWidth; draw(d); } }, 150); });
+    join(d); draw(d); onwidth(function () { draw(d); });
   }).catch(function () { $("nodata").textContent = "The numbers did not load. Please reload the page."; });
 })();

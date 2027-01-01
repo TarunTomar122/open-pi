@@ -481,8 +481,18 @@ a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
    Everything starts with .lite, so jepa.html and dataset.html keep what they had.
    ============================================================================ */
 .lite section.part { padding-top: 52px; }
-.lite section#now.part { padding-top: 30px; }
-.lite section#now .kicker { display: inline-block; font-style: normal; border: 1px solid #dcd9cf; border-radius: 99px; padding: 3px 12px 4px; color: #6f6846; }
+.lite section#live.part { padding-top: 30px; }
+/* the running job at the top: pill, progress bar, two small charts */
+.lite .livepill { display: inline-block; font-family: var(--monof); font-size: 12px; line-height: 1.5; letter-spacing: .3px; color: #3a3a3a; background: #fff; border: 1px solid #dcd9cf; border-radius: 99px; padding: 3px 13px 4px; }
+.lite .livepill.on::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #3f7d3a; margin-right: 8px; animation: pulse 2.4s infinite; }
+@media (prefers-reduced-motion: reduce) { .lite .livepill.on::before { animation: none; } }
+.lite .bar { height: 6px; border-radius: 99px; background: #e2dfd4; overflow: hidden; margin-top: 18px; }
+.lite .bar i { display: block; height: 100%; min-width: 6px; border-radius: 99px; background: #b4561f; }
+.lite .barline { font-family: "Source Sans 3", sans-serif; font-size: 15px; line-height: 1.4; color: #5f5a52; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.lite #spec-charts .key { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 15px; line-height: 1.4; color: #3a3a3a; margin-top: 18px; }
+.lite #spec-charts .key span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; background: var(--c); }
+.lite #spec-charts .pair h3 { font-size: 21px; }
+.lite #spec-charts .fine { margin-top: 14px; }
 .lite h1.title { margin-top: 10px; }
 .lite h2 { font-size: 30px; line-height: 1.2; }
 .lite h2 .h2s { margin-top: 4px; }
@@ -530,7 +540,7 @@ a.donecard:focus-visible { outline: 2px solid #6f6846; outline-offset: 3px; }
 .lite .links2 span { display: block; font-size: 15px; line-height: 1.4; color: #555; margin-top: 2px; }
 @media (max-width: 760px) {
   .lite section.part { padding-top: 40px; }
-  .lite section#now.part { padding-top: 18px; }
+  .lite section#live.part { padding-top: 18px; }
   .lite h2 { font-size: 27px; }
   .lite .what { font-size: 17px; }
   .lite .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
