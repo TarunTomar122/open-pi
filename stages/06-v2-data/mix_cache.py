@@ -108,6 +108,11 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     for d in sorted(root.iterdir()) if root.is_dir() else ():
         if d.is_dir() and d.name not in unread:
             add(d.name, list(_files(d, ("meta/*", "data/*.parquet", "wrist/*.parquet", "wrist_left/*.parquet", "wrist_right/*.parquet", "wrist*/*.tar", "pose/*"))))
+    # so100_v4 reads its set lists from $OPI_SO100_V4_DIR: a set turned to keep=no, or the variable unset, must give a new name.
+    if "so100_v4" in requested():
+        v4 = os.environ.get("OPI_SO100_V4_DIR")
+        add("so100_v4 lists", v4, [(p.name, hashlib.sha256(p.read_bytes()).hexdigest())
+                                   for p in (sorted(Path(v4).glob("so100_v4_*.csv")) if v4 and Path(v4).is_dir() else ())])
     data = Path(getattr(args, "data_root", None) or root.parents[1])
     add("bridge", list(_files(data / "datasets", ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet"))))
     for name in ("v2-quality", "reason-v2", "reason"):

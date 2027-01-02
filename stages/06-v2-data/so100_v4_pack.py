@@ -396,6 +396,8 @@ def make_index(rows, hub, out: Path, path: Path, stores: Path | None):
         index.parts += part.parts
         index.owners = sorted({*index.owners, r["owner"]})
     print(f"fingerprints: {len(index):,} test episodes of {len(index.owners)} owners", flush=True)
+    if not stores:
+        print("fingerprints: WARNING no --stores: copies of so100_v1 to _v3 and armnetbench episodes are not found, so re-cut copies can enter so100_v4", flush=True)
     for name in ("so100_v1", "so100_v2", "so100_v3", "armnetbench") if stores else ():
         if not (stores / name / "meta" / "episodes.parquet").exists():
             print(f"fingerprints: WARNING {name} is not under {stores}: its copies are not found", flush=True)

@@ -940,24 +940,31 @@ def test_sets_left_out_by_hand(sim, tmp_path):
         assert got["off"] - got["ivy"] == set(new.values()) and got["ivy"] == {new.get(n, n) for n in here} - LEFT_OUT
 
 
-def test_the_share_asked_for_is_the_target(sim):
-    """The mix check at the start: so100_v4 with a share in $OPI_V2_MIX is held against that share, also in the cool-down and after --mix-shares and the owners'
-    weights. Without its store the run is refused. Every other source, and every run without it, is held against the approved mix as before."""
-    share = 0.04
-    table = {n: v for n, v in F.DEFAULT_MIX.items()} | {"so100_v4": share, "so100_v3": F.DEFAULT_MIX["so100_v3"] - share}
-    text = ",".join(f"{n}={v:g}" for n, v in table.items())
-    got = mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX=text)
-    assert abs(got.target["so100_v4"] - share) < 1e-6 and {n: v for n, v in got.target.items() if n != "so100_v4"} == F.DEFAULT_MIX
+def test_the_approved_mix_with_v4(sim):
+    """A run with so100_v4 in $OPI_V2_MIX is held against MIX_WITH_V4, whatever it typed, also in the cool-down and after --mix-shares and the owners' weights;
+    every other run against DEFAULT_MIX as before."""
+    good = F.MIX_WITH_V4
+    assert abs(sum(good.values()) - 1) < 1e-9 and {n for n in good if good[n] != F.DEFAULT_MIX.get(n)} == {"so100_v2", "so100_v3", "so100_v4"}
+    text = lambda t: ",".join(f"{n}={v:g}" for n, v in t.items())
+    got = mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX=text({**good, "so100_v4": 0.44}))
     both, _ = DQ.rebuilt(got, "", 0.5)
-    for m in (got, got.cooldown(), both):
-        assert m.target["so100_v4"] > 0 and not [p for p in m.drift()[1] if p.endswith("and its target is 0") or p.startswith("so100_v4 is missing")]
-    # the whole mix, every store there
-    whole = F.V2Mix.__new__(F.V2Mix)
-    whole.target, whole.share, whole.no_labels = got.target, {n: v / sum(table.values()) for n, v in table.items() if v > 0}, []
-    assert whole.drift()[1] == []
-    del whole.share["so100_v4"]
-    assert whole.drift()[1] == ["so100_v4 is missing: its target is 3.85% of the draws"]
+    assert got.target == both.target == good and got.cooldown().target == F.cooldown_weights(good)
+
+    def problems(table, asked=""):
+        target = dict(good)
+        if asked:
+            table, target["bc_z"] = DQ.new_shares(table, DQ.parse_shares(asked), lambda n: F.group_of(n) in (F.HUMAN, F.VALUE_POOL)), 0.0
+        out = []
+        for cool in (False, True):
+            m, t = F.V2Mix.__new__(F.V2Mix), F.cooldown_weights(table) if cool else table
+            m.target, m.share, m.no_labels = F.cooldown_weights(target) if cool else target, {n: v / sum(t.values()) for n, v in t.items() if v > 0}, []
+            out.append(m.drift()[1])
+        return out
+    assert problems(good) == [[], []] == problems(good, "bc_z=0")
+    for wrong in (dict(so100_v4=0.44), dict(so100_v4=0.0044), dict(so100_v4=0.0), dict(droid=0.0157), dict(so100_v2=0.0228), dict(so100_v2=0.0228, so100_v3=0.061655)):
+        assert all(problems({**good, **wrong})), wrong
     assert mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX=None).target == F.DEFAULT_MIX == mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX="so100_v1=1").target
+    assert mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX="so100_v1=0.5,so101_sim=0.5").target == F.DEFAULT_MIX          # simulated: only with --allow-mix-drift
 
 
 # ---------- 9. every other run stays as it was ----------

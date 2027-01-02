@@ -192,6 +192,9 @@ MIX_GROUPS = {
                  "droid_fail": 0.0, "roboarena_fail": 0.0, "sim_practice": 0.0},
 }
 DEFAULT_MIX = {n: v for group in MIX_GROUPS.values() for n, v in group.items()}
+# The approved mix of a run that asks for so100_v4 (2 January 2027): its 4.4% come out of so100_v2 and so100_v3, every other share is DEFAULT_MIX's. The run
+# still names the whole mix in $OPI_V2_MIX; drift() holds it against this table. so101_sim has no approved share: --allow-mix-drift.
+MIX_WITH_V4 = {**DEFAULT_MIX, "so100_v2": 0.010921, "so100_v3": 0.029534, "so100_v4": 0.044}
 GROUP_OF = {n: g for g, group in MIX_GROUPS.items() for n in group}
 # The cool-down (train.py --cooldown-frac, the last 12% of the steps by default, while the learning rate falls):
 # the value pool at 4% of all draws, human video at 4.5%, so the robots' demonstrations go from 75 to 91.5%, each
@@ -2850,6 +2853,9 @@ class V2Mix:
             for n in names:
                 if group_of(n) == g:
                     row("  " + n, want.get(n, 0.0), real.get(n, 0.0), DRIFT_SOURCE, n)
+        if want.get("so100_v4", 0) > 0:                # a share typed too low as well; the runs before so100_v4 are judged as they were
+            problems += [f"{n} gets {100 * real[n]:.2f}% of the draws, under 1/{DRIFT_SOURCE:g} of its target {100 * v:.2f}%" for n, v in want.items()
+                         if 0 < real.get(n, 0.0) * DRIFT_SOURCE < v - 1e-3 * v]
         problems += [f"{n} is missing: its target is {100 * v:.2f}% of the draws" for n, v in want.items()
                      if v > 0 and real.get(n, 0.0) == 0]
         problems += [f"{n} has no reasoning labels, and {100 * reason_tables()[0][n]:.1f}% of the reasoning draws are to come from it"
@@ -3751,9 +3757,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
 
     def ready(draws=None):
         m = V2Mix(sources, w, row_weights=draws)
-        # the approved mix, whatever $OPI_V2_MIX says. Only a source of ON_REQUEST, which has no share there, counts with the one it is asked for:
-        # so such a run passes drift() without --allow-mix-drift, and is refused when that source's store is missing
-        m.table, m.target = table, {**DEFAULT_MIX, **{n: v / sum(named.values()) for n, v in named.items() if n in ON_REQUEST and v > 0}}
+        # the approved mix, whatever $OPI_V2_MIX says
+        m.table, m.target = table, dict(MIX_WITH_V4 if named.get("so100_v4", 0) > 0 else DEFAULT_MIX)
         m.reason_keep, m.label_files = keep, label_files
         return m
     mix, draws, on = ready(), {}, split == "train" and (opts.task_temp or opts.agibot_static_weight < 1)
