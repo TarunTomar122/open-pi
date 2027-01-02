@@ -3751,7 +3751,9 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
 
     def ready(draws=None):
         m = V2Mix(sources, w, row_weights=draws)
-        m.table, m.target = table, dict(DEFAULT_MIX)     # the approved mix, whatever $OPI_V2_MIX says
+        # the approved mix, whatever $OPI_V2_MIX says. Only a source of ON_REQUEST, which has no share there, counts with the one it is asked for:
+        # so such a run passes drift() without --allow-mix-drift, and is refused when that source's store is missing
+        m.table, m.target = table, {**DEFAULT_MIX, **{n: v / sum(named.values()) for n, v in named.items() if n in ON_REQUEST and v > 0}}
         m.reason_keep, m.label_files = keep, label_files
         return m
     mix, draws, on = ready(), {}, split == "train" and (opts.task_temp or opts.agibot_static_weight < 1)

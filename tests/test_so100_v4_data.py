@@ -910,6 +910,56 @@ def test_a_run_from_other_weights(sim, tokenizer, monkeypatch):
     assert all(torch.allclose(v.float(), half["model"][k].float(), atol=1e-5) for k, v in ck["model"].items()) and half["args"]["sim_sources"] == ["so101_sim"]
 
 
+
+LEFT_OUT = {"ShunAB/so101_lego_to_plate_v2_3cam", "GeoGebra2/so101-blindness", "JairoEPP/so101_mars_dataset", "jasonmeaux/so101_punching_dataset_with_wrist_cam"}
+
+
+def test_sets_left_out_by_hand(sim, tmp_path):
+    """The 4 sets give no sample in training or validation under the default per-set rules, and every other set of the store stays."""
+    import shutil
+
+    import so100_sets
+    assert {s for s, rule in so100_sets.load_rules("ivy", "so100_v4").items() if rule == "drop"} == LEFT_OUT == set(so100_sets.load_rules("ivy", "so100_v4"))
+    shutil.copytree(sim.root / "so100_v4", tmp_path / "so100_v4")
+    table = tmp_path / "so100_v4/meta/episodes.parquet"
+    et = pq.read_table(table)
+    names, off = et["set"].to_pylist(), {**T2.NO_FILTERS, "OPI_V2_LABELS": "off"}
+    for split in ("train", "val"):
+        here = sorted(set(names))
+        new = {here[0]: sorted(LEFT_OUT)[split == "val"]}
+        rows = [{k: v.replace(here[0], new[here[0]]) if k in ("set", "stats_key") else split if k == "split" else v for k, v in r.items()} for r in et.to_pylist()]
+        pq.write_table(pa.Table.from_pylist(rows, et.schema), table)
+        stats = json.loads((sim.root / "so100_v4/meta/stats.json").read_text())
+        (table.parent / "stats.json").write_text(json.dumps(stats).replace(here[0], new[here[0]]))
+        got = {}
+        for rule in ("off", "ivy"):
+            with TF.clean_env(**{**off, "OPI_V2_SO100_SETS": rule}), redirect_stdout(io.StringIO()):
+                f = F.V2Frames("so100_v4", split, root=tmp_path)
+            at = dict(zip(et["episode"].to_pylist(), [new.get(n, n) for n in names]))
+            got[rule] = {at[e] for e in np.unique(f.ep).tolist()}
+        assert got["off"] - got["ivy"] == set(new.values()) and got["ivy"] == {new.get(n, n) for n in here} - LEFT_OUT
+
+
+def test_the_share_asked_for_is_the_target(sim):
+    """The mix check at the start: so100_v4 with a share in $OPI_V2_MIX is held against that share, also in the cool-down and after --mix-shares and the owners'
+    weights. Without its store the run is refused. Every other source, and every run without it, is held against the approved mix as before."""
+    share = 0.04
+    table = {n: v for n, v in F.DEFAULT_MIX.items()} | {"so100_v4": share, "so100_v3": F.DEFAULT_MIX["so100_v3"] - share}
+    text = ",".join(f"{n}={v:g}" for n, v in table.items())
+    got = mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX=text)
+    assert abs(got.target["so100_v4"] - share) < 1e-6 and {n: v for n, v in got.target.items() if n != "so100_v4"} == F.DEFAULT_MIX
+    both, _ = DQ.rebuilt(got, "", 0.5)
+    for m in (got, got.cooldown(), both):
+        assert m.target["so100_v4"] > 0 and not [p for p in m.drift()[1] if p.endswith("and its target is 0") or p.startswith("so100_v4 is missing")]
+    # the whole mix, every store there
+    whole = F.V2Mix.__new__(F.V2Mix)
+    whole.target, whole.share, whole.no_labels = got.target, {n: v / sum(table.values()) for n, v in table.items() if v > 0}, []
+    assert whole.drift()[1] == []
+    del whole.share["so100_v4"]
+    assert whole.drift()[1] == ["so100_v4 is missing: its target is 3.85% of the draws"]
+    assert mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX=None).target == F.DEFAULT_MIX == mix_of(sim, OPI_V2_SOURCES=None, OPI_V2_MIX="so100_v1=1").target
+
+
 # ---------- 9. every other run stays as it was ----------
 @fixture(scope="module")
 def before(tmp_path_factory):

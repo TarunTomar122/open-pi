@@ -1812,11 +1812,12 @@ def test_so100_sets():
     count = lambda *src: {v: sum(r["verdict"] == v and r["source"] in src for r in rows) for v in Q.RULE}
     assert count("so100_v1", "so100_v2") == {"label_ok": 319, "label_loose": 48, "label_wrong": 26, "unclear": 10}
     assert count("so100_v3") == {"label_ok": 429, "label_loose": 79, "label_wrong": 14, "unclear": 3}, count("so100_v3")
+    assert count("so100_v4") == {"label_ok": 0, "label_loose": 0, "label_wrong": 0, "unclear": 4}                 # left out by hand
     assert all(r["rule"] == Q.RULE[r["verdict"]] for r in rows)
     keys = [(r["source"], r["set"]) for r in rows]
     kept = {(r["source"], r["set"]) for r in manifest_rows()}
-    assert len(set(keys)) == len(keys) and set(keys) <= kept
-    assert sum(len(Q.load_rules("ivy", s)) for s in ("so100_v1", "so100_v2", "so100_v3")) == len(rows)
+    assert len(set(keys)) == len(keys) and {k for k in keys if k[0] != "so100_v4"} <= kept         # so100_v4's manifest is beside its store
+    assert sum(len(Q.load_rules("ivy", s)) for s in ("so100_v1", "so100_v2", "so100_v3", "so100_v4")) == len(rows)
     os.environ["OPI_V2_SO100_SETS"] = "ivy"
     try:
         assert LoadOptions.from_env().so100_sets == "ivy"
