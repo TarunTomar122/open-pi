@@ -1,9 +1,9 @@
-// The two-robot real-arm run on run.html: its two training curves (#learning) and its earlier checkpoint tests (folded, in #tests).
+// The two-robot real-arm run on run.html: its two training curves (folded, in #curves) and its earlier checkpoint tests (folded, in #tests).
 // Live numbers come from jepa-metrics.json, which a script rewrites every hour:
 // { updated_utc, step, total_steps, status, fork_step, attempts: [{ attempt, code, started_utc, train: [[step, flow, fvu]], val: [[step, flow, fvu, fvu_moving]] }],
 //   compare: { label, from_step, step, updated_utc, train, val } }   compare = the same run without the SO-100 fixes, after fork_step (in the file, not drawn)
 // Test results come from jepa-tests.json. Its "about" says how to add a save.
-// The running job at the top (#live) comes from so100-spec-metrics.json, written by tools/so100_spec_update.py:
+// The curves of the 30,000 extra SO-100 steps (#spec-charts) come from so100-spec-metrics.json, written by tools/so100_spec_update.py:
 // { step, total_steps, start_step, updated_utc, status: "training" | "finished", train: { flow: [[step, value]], fast, jepa }, val: the same }
 (function () {
   "use strict";
@@ -108,17 +108,10 @@
       label: "Line chart of the share of the change the model fails to predict, by training step. 1 is no better than guessing nothing changes, 0 is perfect." + (l ? " Now " + l[2].toFixed(3) + "." : "") });
   }
 
-  // ---------- the running job ----------
+  // ---------- the extra SO-100 steps ----------
   function live(d) {
-    var done = d.status === "finished", pct = Math.min(100, 100 * d.step / d.total_steps), at = new Date(d.updated_utc), any = d.train.flow.length > 0;
-    var day = at.toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10) ? "" : " on " + at.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
-    $("spec-pill").classList.toggle("on", !done);
-    $("spec-state").textContent = (done ? "Finished" : "LIVE") + " · ";
-    $("spec-bar").firstElementChild.style.width = pct + "%";
-    $("spec-bar").setAttribute("aria-valuemax", d.total_steps); $("spec-bar").setAttribute("aria-valuenow", d.step);
-    $("spec-line").textContent = "Step " + num(d.step) + " of " + num(d.total_steps) + " · " + pct.toFixed(pct < 10 ? 1 : 0) + "% · updated " + at.toISOString().slice(11, 16) + " UTC" + day;
-    $("spec-now").hidden = false; $("spec-charts").hidden = !any;
-    $("spec-note").hidden = any; $("spec-note").textContent = "The curves start with the first training steps.";
+    var any = d.train.flow.length > 0;
+    $("spec-charts").hidden = !any;
     if (!any) return;
     keys({ val: d.val.flow }, "#spec-charts");
     [["flow", "action loss"], ["fast", "FAST token loss"]].forEach(function (c) {
@@ -162,14 +155,15 @@
     $("tests-read").textContent = (newest.summary ? newest.summary + " " : "") + "We test saved copies, so far from step" + (scored.length > 1 ? "s " : " ") + scored.map(function (s) { return num(s.step); }).reduce(function (t, n, i, l) { return t + (i === l.length - 1 ? " and " : ", ") + n; }) + ".";
     $("tests-body").hidden = false;
   }
-  function onwidth(f) {     // draw again when the page gets wider or narrower
+  function onwidth(f) {     // draw again when the page gets wider or narrower, or when the fold with the charts opens
+    $("curves").addEventListener("toggle", function () { if ($("curves").open) f(); });
     var w = innerWidth, timer;
     addEventListener("resize", function () { clearTimeout(timer); timer = setTimeout(function () { if (innerWidth !== w) { w = innerWidth; f(); } }, 150); });
   }
-  // Without this file, the top of the page keeps its summary and shows no bar or charts.
+  // Without this file, its two charts stay hidden.
   fetch("so100-spec-metrics.json?t=" + Date.now(), { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
     if (d) { live(d); onwidth(function () { live(d); }); }
-  }).catch(function () { $("spec-now").hidden = $("spec-charts").hidden = true; });
+  }).catch(function () { $("spec-charts").hidden = true; });
   fetch("jepa-tests.json?t=" + Date.now(), { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error(r.status + " jepa-tests.json");
     return r.json();

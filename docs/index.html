@@ -420,7 +420,7 @@
 <div class="wrap">
   <nav class="top">
     <a class="name" href="#">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="run.html">live run</a><a href="jepa.html">V&#8209;JEPA test</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="run.html">runs</a><a href="jepa.html">V&#8209;JEPA test</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
   <header>
@@ -446,8 +446,8 @@
         <span class="sv"><small>0.53 →</small> 0.84</span>
         <span class="sl">Match with held-out demos (1 is perfect) after a 15-minute fine-tune on 8 demos from an SO&#8209;101 arm it had never seen.</span>
         <span class="sc">All 8 arms we tried got better. This is on recordings: no real arm has run it yet.</span>
-        <span class="s2"><b id="glance-wx">28.8%</b><span id="glance-wx-note">live two-robot run in the WidowX simulator, step 80,000, EMA weights</span></span>
-        <span class="go">The live run →</span>
+        <span class="s2"><b id="glance-wx">28.8%</b><span id="glance-wx-note">two-robot run in the WidowX simulator, step 80,000, EMA weights</span></span>
+        <span class="go">The two-robot run →</span>
       </a>
       <a class="stat" href="#pilot-practice">
         <span class="sk">Pilot, after practice</span>
@@ -498,7 +498,7 @@
     <h3 class="sub3" id="deeper">Go deeper</h3>
     <div class="hub">
       <a class="hc" href="jepa.html"><span class="hk">Technical note</span><b>Architecture and the V&#8209;JEPA&nbsp;2 test</b><p>How 64 rows predict the future in one pass, and the 1-to-1 test against our old model.</p><span class="go">Read the note →</span></a>
-      <a class="hc" href="run.html"><span class="hk">Live</span><b>The live run, for real SO&#8209;100 arms</b><p>Loss curves and checkpoint tests of the 1.7B model, in simulators and on recordings from real arms.</p><span class="go">Open the run page →</span></a>
+      <a class="hc" href="run.html"><span class="hk">Runs</span><b>The three pilot runs</b><p>Scores, videos and training details of our three 1.7B models.</p><span class="go">See the runs →</span></a>
       <a class="hc" href="dataset.html"><span class="hk">Data</span><b>The 3,950-hour dataset</b><p>Every set with its hours and its licence, and how we cleaned it.</p><span class="go">See the dataset →</span></a>
       <a class="hc" href="https://github.com/TarunTomar122/open-pi"><span class="hk">Code</span><b>Training method and code</b><p>Every script is open under Apache-2.0: data, training, tests and serving.</p><span class="go">Open GitHub →</span></a>
     </div>
@@ -865,14 +865,14 @@
 })();
 </script>
 <script>
-// "At a glance": the newest WidowX score of the live run, from jepa-tests.json.
+// "At a glance": the newest WidowX score of the two-robot run, from jepa-tests.json.
 fetch("jepa-tests.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
   var t = (d.tests || []).filter(function (x) { return x.id === "widowx"; })[0], last = null;
   if (!t || !t.tries) return;
   (d.saves || []).forEach(function (sv) { if ((t.hide || []).indexOf(sv.key) < 0 && typeof (t.results || {})[sv.key] === "number" && sv.step) last = sv; });
   if (!last) return;
   document.getElementById("glance-wx").textContent = (100 * t.results[last.key] / t.tries).toFixed(1) + "%";
-  document.getElementById("glance-wx-note").textContent = "live two-robot run in the WidowX simulator, step " + last.step.toLocaleString("en-US") + ", " + (/EMA/i.test(last.key) ? "EMA" : "raw") + " weights";
+  document.getElementById("glance-wx-note").textContent = "two-robot run in the WidowX simulator, step " + last.step.toLocaleString("en-US") + ", " + (/EMA/i.test(last.key) ? "EMA" : "raw") + " weights";
 }).catch(function () {});
 </script>
 </body>

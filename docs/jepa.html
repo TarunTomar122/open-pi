@@ -49,14 +49,14 @@
 <div class="wrap">
   <nav class="top">
     <a class="name" href="index.html">open-<span class="pi">π1</span></a>
-    <span class="links"><a href="index.html">about</a><a href="run.html">live run</a><a href="jepa.html" aria-current="page">V&#8209;JEPA test</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
+    <span class="links"><a href="index.html">about</a><a href="run.html">runs</a><a href="jepa.html" aria-current="page">V&#8209;JEPA test</a><a href="dataset.html">dataset</a><a href="https://github.com/TarunTomar122/open-pi">github</a></span>
   </nav>
 
   <header>
     <p class="kicker">Technical note · 30 December 2026</p>
     <h1 class="title">Replacing pixel video prediction with 1-pass V&#8209;JEPA&nbsp;2 in open-<span class="pi">π1</span></h1>
     <p class="lede">Representation-space future prediction inside a text-only Qwen3 + SigLIP&nbsp;2 flow action expert, tested 1-to-1 against our old model.</p>
-    <p class="linkrow"><a href="https://github.com/TarunTomar122/open-pi">Code on GitHub</a><a href="jepa-ablation.json">Every score (JSON)</a><a href="run.html">Live run</a><a href="index.html">Main page</a></p>
+    <p class="linkrow"><a href="https://github.com/TarunTomar122/open-pi">Code on GitHub</a><a href="jepa-ablation.json">Every score (JSON)</a><a href="run.html">Pilot runs</a><a href="index.html">Main page</a></p>
   </header>
 
   <section id="abstract" class="part abstract">
@@ -241,7 +241,7 @@
       <li><b>Language-model future queries.</b> 64 learned rows behind the language model's sequence predict the same targets, so the loss also trains Qwen3 and SigLIP&nbsp;2. They are used only in training and dropped on the robot. The 64 rows in the action expert stay, because the actions read them, and they add a little work.</li>
       <li><b>A fair share for human video.</b> Human video was 17 to 18% of the samples but about 25 to 34% of the prediction loss, because heads and hands move a lot. Robots and people now each get their own score, weighted by their number of samples, and one sample, such as a head that turns fast, counts for at most 4 times the median change of its group.</li>
     </ul>
-    <p>The <a href="run.html">live run page</a> follows the two-robot run, which uses the same future rows. <a href="index.html#main-model">See the whole 4B model.</a></p>
+    <p>The <a href="run.html">pilot runs page</a> also has the two-robot run, which uses the same future rows. <a href="index.html#main-model">See the whole 4B model.</a></p>
   </section>
 
       <details class="tech" id="ab-gaps">
@@ -259,7 +259,7 @@
         <ul class="dots" id="ab-uses-list"></ul>
       </details>
 
-  <footer><a href="run.html">See the live run page &rarr;</a> &nbsp; <a href="https://github.com/TarunTomar122/open-pi">Code on GitHub &rarr;</a></footer>
+  <footer><a href="run.html">See all pilot runs &rarr;</a> &nbsp; <a href="https://github.com/TarunTomar122/open-pi">Code on GitHub &rarr;</a></footer>
 </div>
 </main>
 </div>

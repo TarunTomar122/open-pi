@@ -15,7 +15,7 @@
 
 "We" means Tarat and Claude, Anthropic's AI model, who build this together. This is not an official project and is not Physical Intelligence's [openpi](https://github.com/Physical-Intelligence/openpi) repository.
 
-Go deeper: the [project page](https://taruntomar122.github.io/open-pi/index.html) has the plan and the model diagram, the [V-JEPA note](https://taruntomar122.github.io/open-pi/jepa.html) has the architecture and our 1-to-1 test, the [run page](https://taruntomar122.github.io/open-pi/run.html) follows the live run, and the [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) lists every dataset.
+Go deeper: the [project page](https://taruntomar122.github.io/open-pi/index.html) has the plan and the model diagram, the [V-JEPA note](https://taruntomar122.github.io/open-pi/jepa.html) has the architecture and our 1-to-1 test, the [run page](https://taruntomar122.github.io/open-pi/run.html) has our three pilot runs, and the [dataset page](https://taruntomar122.github.io/open-pi/dataset.html) lists every dataset.
 
 ---
 
