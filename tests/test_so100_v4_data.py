@@ -995,5 +995,57 @@ def test_what_names_the_cache(sim, tmp_path, monkeypatch):
     assert {k for k in now if now[k] != was.get(k)} == {"06-v2-data/sources.py"} and now["06-v2-data/sources.py"] not in (was["06-v2-data/sources.py"], plain["06-v2-data/sources.py"])
 
 
+def test_folders_made_again_keep_the_name(sim, tmp_path):
+    """A data root laid out again on another day: the same files with their times in new folders. The name stays. A file's size, time or name changes it,
+    and so does a file that is gone; a link to nothing is an error."""
+    import shutil
+    data = tmp_path / "data"
+    shutil.copytree(sim.data, data, ignore=shutil.ignore_patterns("away"))
+    made = ("derived/v2-quality/filter/so100_v1/episodes.csv", "derived/reason-v2/so100_v1/label-off/notes.txt", "derived/reason/label-off/notes.txt",
+            "datasets/v2/so100_v1/meta/more/x.json", "datasets/v2/so100_v1/pose/more/x.npz", "datasets/bridge_jpeg/meta/more/x.json")
+    for n in made:
+        (data / n).parent.mkdir(parents=True, exist_ok=True)
+        (data / n).write_text(n)
+    folders = lambda: {p: p.stat().st_mtime_ns for p in data.rglob("*") if p.is_dir()}
+    a = argparse.Namespace(data_root=str(data))
+
+    def name():
+        with TF.clean_env():
+            return MC.fingerprint("train", a, data / "datasets/v2")
+    one, old = name(), folders()
+    shutil.copytree(data, tmp_path / "again", copy_function=shutil.copy2)
+    shutil.rmtree(data)
+    data.mkdir()
+    for p in sorted((tmp_path / "again").rglob("*")):
+        to = data / p.relative_to(tmp_path / "again")
+        if p.is_file():
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, to)
+        else:
+            to.mkdir(exist_ok=True)
+    for k, d in enumerate(sorted(folders())):
+        os.utime(d, (1_900_000_000 + 60 * k,) * 2)
+    assert set(folders()) == set(old) and all(folders()[d] != t for d, t in old.items()) and name() == one
+    (data / "derived/v2-quality/empty").mkdir()
+    assert name() == one                                                        # an empty folder holds nothing that the mix reads
+    f = data / made[0]
+    s, text = f.stat(), f.read_text()
+    f.write_text(text + "x")
+    os.utime(f, ns=(s.st_atime_ns, s.st_mtime_ns))
+    assert name() != one                                                        # its size
+    f.write_text(text)
+    os.utime(f, (s.st_atime + 5, s.st_mtime + 5))
+    assert name() != one                                                        # its time
+    os.utime(f, ns=(s.st_atime_ns, s.st_mtime_ns))
+    assert name() == one
+    f.rename(f.with_name("other.csv"))
+    assert name() != one
+    f.with_name("other.csv").unlink()
+    assert name() != one
+    f.symlink_to(data / "nowhere")
+    with pytest.raises(FileNotFoundError):
+        name()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider", *sys.argv[1:]]))

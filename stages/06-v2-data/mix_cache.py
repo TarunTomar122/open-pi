@@ -6,7 +6,8 @@ The file is used only for exactly the run that made it: its name is a hash of th
 variables the loader reads, how the SO-100 targets are scaled (also when no variable says it), the loader's code, and the name,
 size and time of every table and list it reads (the reasoning labels: their contents) and of
 the wrist cameras' picture files, so that a lost one is seen here and not at the first draw. Anything
-else gives a new name, and the mix is built again. Unset, nothing changes.
+else gives a new name, and the mix is built again. Unset, nothing changes. Folders do not count: laying the same
+files out again makes new folders, and until 2 January 2027 each time gave a new name (caches from before have other names now).
 
 One exception for the code: mix_cache_same.json lists files whose present contents give every run without sources.ON_REQUEST the very mix that an earlier
 version gave (tests/test_so100_v4_data.py builds it both ways), each with both hashes. For such a run a listed file counts under its earlier hash, or not at
@@ -26,6 +27,7 @@ import json
 import mmap
 import os
 import pickle
+import stat
 import sys
 import time
 from pathlib import Path
@@ -46,9 +48,12 @@ SAME = HERE / "mix_cache_same.json"          # {"base": commit, "files": {path: 
 
 
 def _files(folder: Path, patterns):
+    """One line a file: its name, size and time. No folder, whose time says only when the files were laid out; a broken link is an error."""
     for pat in patterns:
         for p in sorted(folder.glob(pat)):
             s = p.stat()
+            if stat.S_ISDIR(s.st_mode):
+                continue
             yield f"{p.relative_to(folder)} {s.st_size} {int(s.st_mtime)}"
 
 
