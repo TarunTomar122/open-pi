@@ -14,6 +14,7 @@ pack_episode here for every source of kind tier1_v2, tier1_v3 or roboarena.
   armnetbench, armnetbench_fail           the wins (success_class successful) and the failures
                                           (failure); "suboptimal" (task done badly, 52) in neither
   roboarena_fail                          roboarena.py (binary_success 0, metadata stripped on arrival)
+  so101_sim                               every episode: our own simulated demonstrations, successes only
 
 Only numpy and pyarrow at import; PyAV and Pillow inside the packing worker, as pack_v2.py.
 """
@@ -147,7 +148,7 @@ def list_units(src, raw: Path, max_episodes: int | None) -> tuple[list[dict], di
                 leave(f"fmb_{kind}")
                 continue
             texts = [text]
-        elif src.name == "hydra":
+        elif src.name in ("hydra", "so101_sim"):
             texts = [merge_task(raw_text, merges)]
         elif src.name.startswith("armnetbench"):
             o = extra_cols.get(ep)
@@ -206,7 +207,7 @@ def convert_episode(src, u) -> tuple[np.ndarray, np.ndarray]:
         return convert.fmb(S, A, step)
     if src.name == "hydra":
         return convert.hydra(S, A, step)
-    if src.name.startswith("armnetbench"):
+    if src.name.startswith("armnetbench") or src.name == "so101_sim":
         return convert.so100(S, A, step)
     raise ValueError(src.name)
 

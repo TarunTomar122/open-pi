@@ -438,9 +438,8 @@ def test_the_mix_cache_keeps_its_name():
     """No file that the mix cache's name is made from differs from the commit these flags stand on."""
     sys.path.insert(0, str(REPO / "stages" / "06-v2-data"))
     import mix_cache
-    names = {str(p.relative_to(REPO)) for pat in mix_cache.CODE for p in (REPO / "stages").glob(pat)}
-    changed = subprocess.run(["git", "diff", "--name-only", os.environ.get("OPI_SPEED_REF", "4736279")], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
-    assert len(names) > 100 and not names & set(changed)
+    names = mix_cache.code_hashes()
+    assert len(names) > 100 and names == mix_cache.hashes_in(os.environ.get("OPI_SPEED_REF", "4736279"))
 
 
 if __name__ == "__main__":

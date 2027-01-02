@@ -389,9 +389,10 @@ def calib_lost(path: str, unsure: str = "drop") -> set[str]:
 def mark_duplicates(rows: list[dict]):
     """All but one of the episodes with the same hash (community sets, across sources) get the reason
     duplicate and dup_of naming the kept one: one with no other reason and whose set stays (last: it does not),
-    the validation split's first, then in the order source, set, episode."""
+    the validation split's first, then in the order source, set, episode. so100_v4 comes after every other source, whose lists stay the
+    same with it there."""
     first: dict[str, str] = {}
-    for x in sorted(rows, key=lambda r: (bool(r["reasons"]), bool(r.get("last")), r.get("split") != "val", r["source"], r["set"], r["episode"])):
+    for x in sorted(rows, key=lambda r: (r["source"] == "so100_v4", bool(r["reasons"]), bool(r.get("last")), r.get("split") != "val", r["source"], r["set"], r["episode"])):
         x.setdefault("dup_of", "")
         h = x.get("hash")
         if not h:
@@ -488,6 +489,7 @@ def main():
     ap.add_argument("--sources", default=None, help="default: every packed source")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--nice", type=int, default=19)
+    ap.add_argument("--test-fingerprints", help="so100_v4: the index of the test sets' episodes, default the store's meta/test_fingerprints.npz")
     ap.add_argument("--keep-idle", type=float, default=KEEP_IDLE_S, help="seconds of idle kept at each end")
     a = ap.parse_args()
     low_priority(a.nice)
@@ -509,6 +511,10 @@ def main():
     if not rows_by:
         raise SystemExit("no packed store found")
     mark_duplicates([x for rows in rows_by.values() for x in rows])
+    if "so100_v4" in rows_by:                         # no copy of a test episode may stay, under whatever name it came
+        import so100_leaks
+        n = so100_leaks.mark(rows_by["so100_v4"], root / "so100_v4", a.test_fingerprints)
+        print(f"so100_v4: {n:,} episodes left out, in sets with a copy of a test episode (so100_leaks.py)", flush=True)
     for name, rows in rows_by.items():
         write_lists(out, name, rows)
     table, summ = summarise(rows_by)

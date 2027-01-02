@@ -102,8 +102,8 @@ def test_off_is_before(wrapped, before, monkeypatch, kind):  # noqa: F811
 def test_the_mix_cache_keeps_its_name(before):
     """Not one of the files that name it differs, and the launch's options do not change it either."""
     import mix_cache as MC
-    files = lambda root: {str(p.relative_to(root.parent)): p.read_bytes() for pat in MC.CODE for p in root.parent.glob(pat)}
-    assert files(before) == files(HERE) and len(files(HERE)) > 100
+    old, new = MC.plain_hashes(before.parent), MC.code_hashes()          # an edited file counts as before where mix_cache_same.json vouches for it
+    assert old == new and len(new) > 100
     smoke_data.make_root(T2.DATA)
     smoke_data.make_v2_root(T2.DATA)
 

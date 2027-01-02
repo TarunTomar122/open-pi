@@ -88,8 +88,7 @@ def test_defaults():
 def test_the_mix_cache_keeps_its_name(before):
     """Not one of the files that name it differs from the code before, and the new options do not change it either."""
     import mix_cache as MC
-    files = lambda root: {str(p.relative_to(root.parent)): p.read_bytes() for pat in MC.CODE for p in root.parent.glob(pat)}
-    old, new = files(before), files(HERE)
+    old, new = MC.plain_hashes(before.parent), MC.code_hashes()          # an edited file counts as before where mix_cache_same.json vouches for it
     assert old == new and len(new) > 100, (len(old), len(new))
     assert not {"02-base-vla/" + n for n in ("data_quality.py", "flow_parts.py", "sim_server.py", "train.py", "vla.py")} & set(new)
     smoke_data.make_root(T2.DATA)

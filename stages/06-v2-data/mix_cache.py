@@ -8,6 +8,12 @@ size and time of every table and list it reads (the reasoning labels: their cont
 the wrist cameras' picture files, so that a lost one is seen here and not at the first draw. Anything
 else gives a new name, and the mix is built again. Unset, nothing changes.
 
+One exception for the code: mix_cache_same.json lists files whose present contents give every run without sources.ON_REQUEST the very mix that an earlier
+version gave (tests/test_so100_v4_data.py builds it both ways), each with both hashes. For such a run a listed file counts under its earlier hash, or not at
+all if it is new, so the caches that exist stay good. It holds for exactly the contents listed: one more edit, and the file counts as what it is. A run that
+asks for one of ON_REQUEST gets the hashes as they are. Remake the list only after a change that was tested to change no mix:
+  uv run stages/06-v2-data/mix_cache.py same --base <commit>
+
 The format is pickle protocol 5 with the arrays' bytes beside it in one file, mapped read-only. A cache is this
 project's own output: never load one from somewhere else (a pickle runs code).
 """
@@ -27,6 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from load_options import LoadOptions  # noqa: E402
+from sources import ON_REQUEST, requested  # noqa: E402
 
 STAGES = HERE.parent
 ENV = "OPI_V2_MIX_CACHE"
@@ -35,6 +42,7 @@ ARGS = ("video_all", "video_augment", "pad_mask", "reasoning", "reasoning_parque
 CODE = ("06-v2-data/*.py", "06-v2-data/*.csv", "06-v2-data/paraphrase/*.json", "00-set-the-table/data/*.py", "00-set-the-table/data/*.csv",
         "02-base-vla/v2.py", "02-base-vla/batches.py", "02-base-vla/fast_record.py", "02-base-vla/wrong_text.py")
 ALIGN = 4096
+SAME = HERE / "mix_cache_same.json"          # {"base": commit, "files": {path: [hash now, its hash in base or null if it is new]}}
 
 
 def _files(folder: Path, patterns):
@@ -42,6 +50,42 @@ def _files(folder: Path, patterns):
         for p in sorted(folder.glob(pat)):
             s = p.stat()
             yield f"{p.relative_to(folder)} {s.st_size} {int(s.st_mtime)}"
+
+
+def plain_hashes(stages: Path | None = None) -> dict[str, str]:
+    """{path: hash} of the loader's code under a stages folder, each file as it is."""
+    stages = Path(stages or STAGES)
+    return {str(p.relative_to(stages)): hashlib.sha256(p.read_bytes()).hexdigest() for pat in CODE for p in sorted(stages.glob(pat))}
+
+
+def code_hashes() -> dict[str, str]:
+    """The same, in the same order, as this run's name counts the files (the module text: SAME)."""
+    same = {} if requested() or not SAME.exists() else json.loads(SAME.read_text())["files"]
+    out = plain_hashes()
+    for name, (now, was) in same.items():
+        if out.get(name) == now:
+            out[name] = was                           # its place stays: the order of the names is part of the name
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def hashes_in(commit: str) -> dict[str, str]:
+    """plain_hashes of a commit of this repository."""
+    import subprocess
+    import tarfile
+    import tempfile
+    tar = subprocess.run(["git", "archive", commit, "stages"], cwd=STAGES.parent, capture_output=True, check=True).stdout
+    with tempfile.TemporaryDirectory() as d, tarfile.open(fileobj=io.BytesIO(tar)) as t:
+        t.extractall(d, filter="data")
+        return plain_hashes(Path(d) / "stages")
+
+
+def same_as(base: str) -> dict:
+    """What SAME should hold: every file of the code that differs from its version in the commit `base`."""
+    was, now = hashes_in(base), plain_hashes()
+    gone = sorted(set(was) - set(now))
+    if gone:
+        raise SystemExit(f"{', '.join(gone)}: in {base} and not here, so the names cannot stay")
+    return dict(base=base, files={k: [h, was.get(k)] for k, h in now.items() if was.get(k) != h})
 
 
 def fingerprint(split: str, args, root: Path, extra=()) -> str:
@@ -53,12 +97,11 @@ def fingerprint(split: str, args, root: Path, extra=()) -> str:
     add({k: v for k, v in sorted(os.environ.items()) if k.startswith("OPI_V2_") and k != ENV} | {"OPI_DATA": os.environ.get("OPI_DATA")})
     o = LoadOptions.from_env()
     add("so100 targets", o.so100_relative, o.so100_scale)
-    for pat in CODE:
-        for p in sorted(STAGES.glob(pat)):
-            add(str(p.relative_to(STAGES)), hashlib.sha256(p.read_bytes()).hexdigest())
-    root = Path(root)
+    for name, sha in code_hashes().items():
+        add(name, sha)
+    root, unread = Path(root), set(ON_REQUEST) - set(requested())
     for d in sorted(root.iterdir()) if root.is_dir() else ():
-        if d.is_dir():
+        if d.is_dir() and d.name not in unread:
             add(d.name, list(_files(d, ("meta/*", "data/*.parquet", "wrist/*.parquet", "wrist_left/*.parquet", "wrist_right/*.parquet", "wrist*/*.tar", "pose/*"))))
     data = Path(getattr(args, "data_root", None) or root.parents[1])
     add("bridge", list(_files(data / "datasets", ("bridge_jpeg/meta/*", "bridge_jpeg/*/*.parquet"))))
@@ -190,3 +233,13 @@ def cached(split: str, args, root: Path, live: dict, build):
     print(f"v2 mix cache ({split}): {path.name} loaded in {time.time() - t0:.0f} s (the lines above are from when it was built)",
           flush=True)
     return obj
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="Keep the names of existing mix caches after a change that changes no mix (the module text).")
+    ap.add_argument("what", choices=["same"])
+    ap.add_argument("--base", required=True, help="the commit whose caches stay good")
+    got = same_as(ap.parse_args().base)
+    SAME.write_text(json.dumps(got, indent=1, sort_keys=True) + "\n")
+    print(f"{SAME.name}: {len(got['files'])} files count as in {got['base']} for a run without {' and '.join(ON_REQUEST)}: {', '.join(sorted(got['files']))}")

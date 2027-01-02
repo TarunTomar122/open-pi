@@ -20,7 +20,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 CAPTIONS = HERE / "dirty_captions.csv"
-COMMUNITY = ("so100_v1", "so100_v2", "so100_v3")          # the sets that people recorded at home, each source with many owners
+COMMUNITY = ("so100_v1", "so100_v2", "so100_v3", "so100_v4")          # the sets that people recorded at home, each source with many owners
 OWNER_CAP = 2.0                                           # the most that a row can count, times its source's average row
 OFF = dict(so100_owner_power=1.0, mix_shares="", drop_dirty_captions=0, drop_libero_grounding=0)
 PAIRED = ("armnetbench", "armnetbench_fail")              # one balance domain: its successes and failures keep their ratio
@@ -32,7 +32,7 @@ LIBERO, LIBERO_MIX, LIBERO_BUCKET, LIBERO_SHARE, MOST_PASSES = "libero", "2b-v2"
 def add_arguments(ap):
     g = ap.add_argument_group("which samples are drawn (stage 2b, run v2; data_quality.py, V2.md section 5r)")
     g.add_argument("--so100-owner-power", type=float, default=OFF["so100_owner_power"],
-                   help="0 to 1 (try 0.5): an owner with n rows in so100_v1, so100_v2 or so100_v3 gets a share of that source's draws in proportion to n to this "
+                   help="0 to 1 (try 0.5): an owner with n rows in so100_v1, _v2, _v3 or _v4 gets a share of that source's draws in proportion to n to this "
                         f"power, where no row counts more than {OWNER_CAP:g} times the average. 1 (default): every row alike")
     g.add_argument("--mix-shares", default=OFF["mix_shares"], metavar="SOURCE=SHARE,...",
                    help="shares of all robot draws for some demonstration sources, such as bc_z=0 or fractal=0.077,bc_z=0,droid=0.187; the demonstrations not named "
@@ -42,6 +42,50 @@ def add_arguments(ap):
     g.add_argument("--drop-libero-grounding", type=int, default=OFF["drop_libero_grounding"], choices=[0, 1],
                    help=f"1: train without the image-text records on LIBERO's simulated scenes, so that LIBERO is unseen when it is scored, and with {LIBERO_BUCKET} at "
                         f"{LIBERO_SHARE:g} of the image-text draws, the other buckets taking the rest in proportion. Needs --mix {LIBERO_MIX}; 0 (default): with them")
+
+
+# ---------- Simulated demonstrations, and a tokenizer that was fitted before a store came ----------
+SIM_NOTE = ("Trained on our own simulated SO-101 demonstrations (sim_data; so101_sim). Before anything from here is shared: look at the licences of the "
+            "simulated scene's objects.\n")
+SO100_FAMILY = ("so100_v1", "so100_v2", "so100_v3", "armnetbench")
+
+
+def sim_sources(a) -> list[str]:
+    """The simulated demonstration sources (sources.SIM_SOURCES) that a run with the arguments a asks for by $OPI_V2_SOURCES or $OPI_V2_MIX."""
+    if a.stage != "2b" or a.v2_data == "bridge":
+        return []
+    import sys
+    where = str(HERE.parent / "06-v2-data")
+    if where not in sys.path:
+        sys.path.append(where)
+    from sources import SIM_SOURCES, requested
+    return [n for n in requested() if n in SIM_SOURCES]
+
+
+def settle_sim(a, was=None):
+    """a.sim_data, and a.sim_sources with the names, for a run on simulated demonstrations, or one that goes on from the arguments `was` of such a run.
+    Like practice data they make it private: a.no_publish."""
+    names = sorted({*sim_sources(a), *getattr(a, "sim_sources", ()), *((was or {}).get("sim_sources") or ())})
+    if names:
+        a.sim_sources, a.sim_data, a.no_publish = names, True, True
+
+
+def private_note(a, practice: str) -> str:
+    """What the run's PRIVATE file says. practice: stage5's text, for practice data or weights trained on them."""
+    own = getattr(a, "sim_sources", None)
+    return (practice if a.practice_root or getattr(a, "practice_weights", False) or not own else "") + (SIM_NOTE if own else "")
+
+
+def fast_later(fitted: dict | None, run: dict) -> list[str]:
+    """The sources of a run that its FAST tokenizer was not fitted on and may code all the same: so100_v4 and so101_sim (sources.ON_REQUEST), under the
+    relative SO-100 targets with one scale in degrees, when another store of the family is in the fit. Their targets are then the same joints' moves in
+    the same degrees, and the gripper from 0 to 1, as the chunks it was fitted on. fast_record.problems still judges every other source, and the settings."""
+    from sources import ON_REQUEST
+    have = (fitted or {}).get("stats", {})
+    scale = run.get("so100_scale")
+    if not run.get("so100_relative") or not scale or "," not in str(scale) or not any(s in have for s in SO100_FAMILY):
+        return []
+    return sorted(s for s in run["stats"] if s in ON_REQUEST and s not in have)
 
 
 def parse_shares(text) -> dict[str, float]:

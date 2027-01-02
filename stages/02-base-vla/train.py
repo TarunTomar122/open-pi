@@ -107,7 +107,7 @@ from every weight of another stage-2b run, at step 0 with a fresh optimiser; --p
 the robot draws, beside Bridge or the whole v2 loader; --no-video-data trains no video (only what turns the current
 frame's latent into an input of the actions goes on training); --turn-share sets
 Bridge's share of episodes with a large wrist turn. tools/sim_practice/stage5_driver.py has the settings of a round. Such a run is
-marked sim_data and never published.
+marked sim_data and never published, and so is one with so101_sim in its mix.
 Both: AdamW (0.9, 0.95), weight decay 0 (0.01 on the weight matrices in run v2's 2b), gradient clipping at 1.0, float32 weights with bfloat16
 autocast, activations recomputed in the LM and the vision encoder. Losses are averaged over the
 answer tokens, FAST tokens and valid chunk steps of the whole batch, so splitting a batch into
@@ -1592,6 +1592,7 @@ def parse_args(argv=None):
     a.sim_data = bool(a.practice_root)      # also from the weights it starts from (stage5.load_weights) or its own checkpoint
     if a.practice_root:
         a.no_publish = True
+    DQ.settle_sim(a)                        # so101_sim in the mix
     if (a.video or a.video_debug_from) and a.stage != "2b":
         ap.error("--video belongs to stage 2b")
     if a.video_debug_from:
@@ -2172,10 +2173,13 @@ def check_fast_record(a, src, fast, was_args=None):
     else:                                                      # Bridge alone, or a loader that cannot say
         norm = getattr(getattr(src, "f", None), "norm", None)
         run = dict(action_clip=float(a.action_clip), action_scale=a.action_scale, stats=dict(bridge=fast_record.bridge_hash(norm)) if norm is not None else {})
-    bad = fast_record.problems(fast.manifest.get("fitted_on"), run)
+    later = DQ.fast_later(fast.manifest.get("fitted_on"), run)
+    bad = fast_record.problems(fast.manifest.get("fitted_on"), dict(run, stats={k: v for k, v in run["stats"].items() if k not in later}))
     if bad:
         raise SystemExit(f"v2: the FAST tokenizer {a.fast_dir} does not fit this run: " + "; ".join(bad) +
                          ". Refit it with the run's settings (V2.md, section 2)")
+    if later:
+        print(f"FAST: {', '.join(later)} came after the tokenizer's fit and is coded by it: SO-100 targets on the same scale ({run['so100_scale']} degrees)", flush=True)
     a.fast_settings = run
     a.key_stats = src.key_stats() if hasattr(src, "key_stats") else {}      # for sim_server.py, by statistics entry
     was = (was_args or {}).get("fast_settings")
@@ -2267,6 +2271,9 @@ def check_practice_args(a, was_args):
                 sys.exit(f"the checkpoint was made with {k}={was_args[k]}, not {getattr(a, k)}; use a new --run-id")
     if was_args.get("sim_data"):
         a.sim_data = a.no_publish = True
+        DQ.settle_sim(a, was_args)
+        if was_args.get("practice_weights"):
+            a.practice_weights = True
 
 
 def practice_frames(a, norm, chunk_len, future, was_args):
@@ -2583,7 +2590,7 @@ def train(a, dist):
     if a.sim_data and dist.main:
         import stage5 as S5
         out.mkdir(parents=True, exist_ok=True)
-        (out / "PRIVATE").write_text(S5.PRIVATE_NOTE)
+        (out / "PRIVATE").write_text(DQ.private_note(a, S5.PRIVATE_NOTE))
     if a.jepa_future:              # the open share of the actions' route counts from here
         a.jepa_from = JF.first_step(a, was_args or {}, step)
         if a.jepa_joint:           # and those of the parts that may come later

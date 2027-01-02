@@ -1,0 +1,61 @@
+{
+ "base": "ab3d47e27a47b5e8c6145e779e905c802b0dd0b5",
+ "files": {
+  "06-v2-data/build_manifest.py": [
+   "74dae4eb23135214ad01d6ca010e846a224ef61f28ac674beabcef6a29498244",
+   "41c197a0826205d175be72b3ae62188edfd08b562cf6f28ca4e7eea5e4b15ea6"
+  ],
+  "06-v2-data/filter_v2.py": [
+   "d44d2e14523a298140f821afe57efff436505ab1f08060c1055ad870e6e01d0a",
+   "bf22ec1ea38a24914528ed61f62f4a0e5fa1dcfeb336679ab2749ac0402b7f01"
+  ],
+  "06-v2-data/mix_cache.py": [
+   "f833a0b367b0e6098e9e9125479df0a3260ce34f123dd86be32c1cc13b353a15",
+   "535cb1f08423ade902a1517ce41aea035951a9c3d09ca1f26ddf4013104cda99"
+  ],
+  "06-v2-data/pack_v2.py": [
+   "fb5eb74cc034c595e6bd836d009563e7d67543896fe7ac9f8532951be13f8396",
+   "7d8c052f4d5a67d51f453b0eecacb2932ec65ad397de683dad0352eeb1817305"
+  ],
+  "06-v2-data/pack_wrist.py": [
+   "02de9444bf30392817a8ff3c42e5f58aca65c732e5c714f67b22d43052804d8c",
+   "d6db9ee8892815004f0cfd92644267fb2a05b5bf8b74b2b3c46160a52543bc37"
+  ],
+  "06-v2-data/so100_calib.py": [
+   "708928ba26c00bdb75506b4194c33379694ef859652da77488a98afc8e2be751",
+   "d97e65adc868fa30f19b09aa0ef77aff708cb913437fb7bc2acf24b32fe372c5"
+  ],
+  "06-v2-data/so100_leaks.py": [
+   "0431d35672183b7e4d89c772ff2a8edaa7f1bda6c90b5e98534eafeed3868cf1",
+   null
+  ],
+  "06-v2-data/so100_units.py": [
+   "0b9ba4e71786e64524903b7495b6d4d48f11259878e5a8cab93193cba5f1d1a1",
+   null
+  ],
+  "06-v2-data/so100_v4_pack.py": [
+   "574c6b6fa3f94fdc7c1046acd9bd11fc2ce8eeb65a93cb6246d1547612806ffd",
+   null
+  ],
+  "06-v2-data/so100_views.py": [
+   "7111c36f4b21e16693b942cde1857f1dc435a4dc7853d83f8c4ea7c5738e1a1d",
+   null
+  ],
+  "06-v2-data/sources.py": [
+   "96a904888c6363ff9b69aec1c0d9516c6ba866dff752d9cd1c1d9f4e50f07a20",
+   "156884cfe999d44fa594c7e192b9cc03e238677ddba494deb1fb941a763361cb"
+  ],
+  "06-v2-data/test_v2_fixes.py": [
+   "cf1eb3b7485876918ec5107c5ec4c8453ad28eb8e8d525c9bdfc723df11ab416",
+   "17f1a8c131937e7ed9e1cfef235e5e33a9895487faf39e68019fcecc1020b255"
+  ],
+  "06-v2-data/tier1.py": [
+   "0ed356d4d45dd500549ffa8ee6832fb5e296a0e6349cbef59fa0fd04483eaa37",
+   "07deb949449e123b6a4452a2f79d2dfaf4d3c50ddc5adea5097f8d46844df047"
+  ],
+  "06-v2-data/v2_frames.py": [
+   "a539a7e64f341fac60ff67f2f3151b5f3784d5a49b8976bf99259bf6e711aa12",
+   "dbc901d3cf0c00fbcd6a8d2622a892e5e64a2a5e966f0298f5b5e8945269454a"
+  ]
+ }
+}

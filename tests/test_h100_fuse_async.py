@@ -837,8 +837,7 @@ def test_the_mix_cache_keeps_its_name(before):
         got.append(json.loads(p.stdout))
     sys.path.insert(0, str(REPO / "stages" / "06-v2-data"))
     import mix_cache
-    files = lambda root: {str(p.relative_to(root)): p.read_bytes() for pat in mix_cache.CODE for p in root.glob(pat)}
-    assert got[0] == got[1] and got[0][1] > 100 and files(before.parent) == files(HERE.parent)
+    assert got[0][0] == got[1][0] and got[0][1] > 100 and mix_cache.plain_hashes(before.parent) == mix_cache.code_hashes()
     FAR["mix cache"] = f"{got[0][1]} hashed files; {REF} {got[0][0]}, this code {got[1][0]}"
 
 

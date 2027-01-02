@@ -642,6 +642,10 @@ def load_weights(vla, a) -> str:
         which = "its weights as they were, no EMA"
     if was.get("sim_data"):
         a.sim_data = a.no_publish = True
+        import data_quality
+        data_quality.settle_sim(a, was)
+        if was.get("practice_root") or was.get("practice_weights") or not was.get("sim_sources"):
+            a.practice_weights = True                  # from practice episodes, whatever this run draws (data_quality.private_note)
     return f"run {was.get('run_id')} at step {ck['step']:,} ({which}), with a fresh optimiser"
 
 

@@ -64,6 +64,9 @@ The two failure sources (stage 5, [docs/pilots/2026-12-21-real-failures.md](../.
 | `load_options.py` | the loader's load-time fixes, each behind an `OPI_V2_*` variable; the quality filters, the symmetric action scale and the relative SO-100 targets are on by default, the rest off (below) |
 | `so100_calib.py` | per community set, which joints count the other way (LeRobot's newer calibration) and whether the numbers can be used at all: a verdict file for `OPI_V2_SO100_CALIB` |
 | `so100_scale.py` | measures the five degrees that scale the relative SO-100 targets on the packed stores, with the run's filters, and prints how much each store, set and joint goes past them (it reads no pictures) |
+| `so100_v4_pack.py` | downloads, checks and packs `so100_v4`, the SO-100/101 sets of owners that no other store has, as one CPU job or a job array ("More SO-100/101 owners") |
+| `so100_units.py`, `so100_views.py`, `so100_leaks.py` | its three checks: degrees or percent by the servo's step, scene and gripper camera by their still pixels, copies of test recordings by their states; `so100_calib.py` and `filter_v2.py` use the first and the last |
+| `mix_cache_same.json` | the code files whose present contents build the same mix as an earlier commit for every run without `so100_v4` and `so101_sim`, so that its mix caches stay good (`mix_cache.py`) |
 | `tier1.py` | the Tier-1 sets' rules: which episodes pack, their instructions (F1, F2, M2) and conversions; pack_v2.py calls it |
 | `roboarena.py` | RoboArena's failures: the stripped index (R1), safe unpickling of its NPZ (R2), resumable fetch, packing |
 | `relabel_so100.py` | Ai2's relabels of the community sets (`allenai/MolmoAct2-SO100_101-Dataset`): fetch, spot check, and apply to the stores' episode tables |
@@ -541,6 +544,32 @@ modal run stages/06-v2-data/human1m_modal.py::overlays --source <store> --out <p
 
 `robocolosseum_franka`, `robocolosseum_yam` and `roboarena_paired` hold one win and one failure of the same scene, for the value expert only ([the note](../../docs/pilots/2026-12-24-paired-rollouts.md): numbers, pairing, shortcuts, checks). Each is a balance domain of its own at 50/50. `paired_modal.py` packs them on CPU containers; `fetch_v2.sh` and `pack_v2.py` do not. Copy the finished stores from `open-pi-v2-robocolosseum` and `open-pi-v2-roboarena-paired`, then run `filter_v2.py --sources robocolosseum_franka,robocolosseum_yam,roboarena_paired` like for every store. The YAM store has 14 slots ("Two arms" above) and borrows `yam_molmoact`'s statistics, so copy that store first.
 
+## More SO-100/101 owners
+
+`so100_v4` holds SO-100 and SO-101 sets of owners that none of `so100_v1` to `_v3` has, each straight from its own repository at a fixed revision, at most 40 episodes of each. `so101_sim` holds our own simulated demonstrations. **Neither joins a run by being there:** name it in `OPI_V2_SOURCES`, or give it a share in `OPI_V2_MIX`. A run that names neither keeps its mix and its mix cache.
+
+The candidate file has one row per set (`set`, `revision`, `robot`, `codebase`, `fps`, `episodes`, `cameras`, `licence`, `role`). Only the role `train` is packed; `holdout` (or `heldout_test`) marks owners kept for the test. Those owners and the 30 of the unseen-arm test (`sources.UNSEEN_OWNERS`) are left out whatever the file says. `build_manifest.py --candidates <csv>` prints what the file holds. LeRobot v2.0, v2.1 and v3.0 are read, and the robot type `so_follower`, whose tag is `so101` if the set's name says so and `so100` if not.
+
+```
+P="uv run stages/06-v2-data/so100_v4_pack.py --candidates so100_v4_candidates.csv --out-root <work folder>"
+$P --fingerprints --stores <datasets/v2>       # once, first: the test owners' recordings, and those of the SO-100 stores already packed
+$P --pilot 20 --delete-raw                     # 20 sets of 20 owners
+$P --sheet 60                                  # contact_sheet.jpg and the lists; look at the sheet before going on
+$P --shard-idx <i> --num-shards <N> --delete-raw
+$P --merge --store <datasets/v2>/so100_v4
+```
+
+A set is left out at the first check it fails, and `status/<number>.json` says why:
+
+- **Text.** Every episode has its own instruction. In a v3.0 set many episodes share one file, so the first row of a file does not speak for the others.
+- **Units.** A set in degrees that never goes past 100 looks like one in percent, and would be scaled up to 1.8 times wrong (the wrist roll). The servo tells them apart: it moves in steps of 360 / 4096 or 360 / 4095 degrees on every joint, and in percent every joint has a step of its own. Rounded, filtered or simulated states have no such steps; those sets are `unsure` and left out. The verdicts on `so100_v1` to `_v3` stay as they were.
+- **Copies.** An episode that shares half or more of its rounded states with a recording of a test owner takes its whole set out; one that we have already goes alone. The same recording in other units, or smoothed, is not found. `filter_v2.py` looks again, with the index that the merge puts in `meta/test_fingerprints.npz`, and stops without it.
+- **Cameras.** While the arm moves, the picture of a camera in the room stands still (about 0.8 of it) and that of one on the gripper does not (about 0.3). A set whose cameras are swapped, alike, or both in the room is left out.
+
+After the merge: `export OPI_SO100_V4_DIR=<work folder>/lists`, then `text_embed.py --sources so100_v4`, `so100_calib.py` and `filter_v2.py` over all SO-100 stores. An old FAST tokenizer that was fitted with an SO-100 store under the same scale serves both new sources without a refit. `--so100-owner-power` counts the owners of `so100_v4` too.
+
+`so101_sim` is packed from a LeRobot v2.1 folder at 5 fps (`<raw>/so101_sim`, cameras `observation.images.front` and `.wrist`; `tools/so100_eval/sim_gen.py` writes it) with `pack_v2.py`, `stats_v2.py` and `pack_wrist.py`, each with `--source so101_sim`. Its joints are always read as degrees, although they stay under 100 (`sources.SO100_IN_DEGREES`), and its shoulder_lift is turned over as on real arms of the newer calibration (`Source.turn`), so the calibration file needs no entry for it. Its samples train the actions and give no future pictures. A run that reads it is marked `sim_data`, with the source in `sim_sources`, is never published, and passes both on to runs that start from its weights.
+
 ## Wrist sidecars
 
 `pack_wrist.py --source <name>` adds `wrist/shard-XXXX.tar` and `wrist/shard-XXXX.parquet` next to a store, one pair per data shard with the same number. The parquet has one row per row of `data/shard-XXXX.parquet`, in its order, keyed by its own `episode` and `row`: `wrist_offset` (int64, a byte offset into the tar), `wrist_size` (int32) and `wrist_std` (float32, the pixel spread of the 256 × 256 frame before JPEG, as `pixel_std`; under 5 counts as blank). A row without a wrist frame has offset −1, size 0 and std 0; no row is ever left out. The JPEGs are made exactly as the main frames (`pack_v2.encode_frames`: 256 × 256, quality 90, 4:4:4), and the loader joins them with `v2_frames.join_wrist` (branch v2-wrist). Cameras: MolmoAct `wrist`, FMB `image_wrist_1`, Hydra `wrist_image`, ArmnetBench `wrist`, RoboArena the wrist video, Taco Play `rgb_gripper` (84 × 84, so soft at 256), and the community sets only where `so100_wrist.csv` says `wrist`. DROID's sidecar is built elsewhere. Build reports go to `reports/wrist-shard-XXXX.json`, the coverage to `meta/wrist.json`, so `wrist/` holds only the tar and parquet files. `hf_backup.py` uploads a store's sidecar with the store, and Taco Play's and the community sets' alone (`v2-<name>-wrist`).
@@ -629,6 +658,7 @@ uv run stages/06-v2-data/test_galaxea.py                                      # 
 uv run stages/06-v2-data/test_habit.py                                        # HABIT and the two FR3 arms, made-up data
 uv run stages/06-v2-data/test_raiden.py                                       # TRI Raiden and store_manifest.py, made-up data
 uv run stages/06-v2-data/test_episode_fixes.py                                # episode_fixes.py, made-up stores
+uv run tests/test_so100_v4_data.py                                            # so100_v4 and so101_sim, from download to training, made-up sets
 OPI_V2_SAMPLE=<folder> uv run stages/06-v2-data/bench_decode.py
 OPI_V2_STORE=<packed store> uv run stages/06-v2-data/check_contract.py       # model code from branch v2 (OPI_V2_REF); needs torch and the cached tokenizer
 ```

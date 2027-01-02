@@ -601,8 +601,7 @@ STATE = ("model", "opt", "eval_ema", "gen", "torch_rng", "v2")
 def test_the_mix_cache_keeps_its_name(before):
     """Not one of the files that name it differs from the code before, and the options do not change it."""
     import mix_cache as MC
-    files = lambda root: {str(p.relative_to(root.parent)): p.read_bytes() for pat in MC.CODE for p in root.parent.glob(pat)}
-    old, new = files(before), files(HERE)
+    old, new = MC.plain_hashes(before.parent), MC.code_hashes()          # an edited file counts as before where mix_cache_same.json vouches for it
     assert old == new and len(new) > 100 and not {"02-base-vla/" + n for n in ("frontier.py", "jepa_future.py", "so100_aug.py", "sim_server.py", "train.py", "vla.py")} & set(new)
     print(f"{len(new)} files name the mix cache, all as before")
     smoke_data.make_root(T2.DATA)

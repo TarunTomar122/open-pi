@@ -19,6 +19,9 @@ every original repository (<user>/<set> on the Hub) and keep a set only if:
 Every other set is listed with the reason it is left out.
 
 Run from the repo root:  uv run stages/06-v2-data/build_manifest.py      (about 15 minutes)
+so100_v4 is another list, with rules of its own (v4_problems, v4_row): sets of other owners, each in its uploader's own repository, LeRobot v3.0 and the robot
+type so_follower too. so100_v4_pack.py reads the candidate file, looks at every set and writes its manifest; to look at the file alone:
+  uv run stages/06-v2-data/build_manifest.py --candidates so100_v4_candidates.csv
 After editing so100_cameras.csv only:  uv run stages/06-v2-data/build_manifest.py --cameras  (a minute or two:
 lists the repositories again for the camera sizes and leaves every other column as it is)
 """
@@ -33,13 +36,91 @@ from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sources import MANIFEST, SOURCES, camera_check, choose_camera, read_token  # noqa: E402
+from sources import (MANIFEST, SOURCES, UNSEEN_OWNERS, WRIST_NAME, camera_check, choose_camera, manifest_rows, read_token,  # noqa: E402
+                     v4_candidates, v4_robot, v4_test_owners, v4_train_rows)
 
 PERMISSIVE = {"apache-2.0", "mit", "cc-by-4.0", "cc0-1.0", "bsd-2-clause", "bsd-3-clause", "odc-by",
               "cdla-permissive-2.0", "unlicense"}
 SO_ROBOTS = {"so100", "so101", "so100_follower", "so101_follower", "so-100", "so100-blue", "so100-red"}
 COLUMNS = ["source", "set", "robot", "codebase", "fps", "episodes", "frames", "cameras", "main_camera", "main_shape",
            "state_dim", "action_dim", "licence", "licence_status", "gb_main_camera", "gb_total", "keep", "reason"]
+
+
+# ---------- so100_v4 ----------
+V4_FORMATS = ("v2.0", "v2.1", "v3.0")
+V4_ROBOTS = SO_ROBOTS | {"so_follower", "so-101"}
+V4_MANIFEST = COLUMNS + ["revision", "role", "wrist_camera", "units"]
+JOINTS = ("pan", "lift", "elbow", "wrist_flex", "wrist_roll", "gripper")
+WRIST_FIRST = ("wrist", "grip", "hand", "eye", "arm", "ego")          # which of several gripper views, by a part of its name
+SCENE_FIRST = ("front", "main", "scene", "external", "extern", "third", "context", "base", "side", "left", "right", "webcam", "top", "overhead", "up")
+
+
+def joint_order(names) -> bool:
+    """Whether a feature's six names are the arm's joints in our order; names that say nothing ("motor_1") pass."""
+    while isinstance(names, dict):
+        names = next(iter(names.values()), None)
+    if not isinstance(names, (list, tuple)) or len(names) != 6:
+        return True
+    low = [str(n).lower().replace(".", "_") for n in names]
+    found = [next((j for j in JOINTS if j in n), None) for n in low]
+    return None in found or found == list(JOINTS)
+
+
+def v4_problems(info: dict, licence: str) -> list[str]:
+    """Why a set of the candidate file is left out, from its info.json and its repository's licence tags; [] if it is not."""
+    f, out = info.get("features", {}), []
+    robot = str(info.get("robot_type") or "")
+    if robot.lower() not in V4_ROBOTS:
+        out.append(f"robot {robot or 'unknown'}")
+    dims = [(f.get(k, {}).get("shape") or [None])[0] for k in ("observation.state", "action")]
+    if dims != [6, 6]:
+        out.append(f"state {dims[0]} / action {dims[1]}, not 6")
+    elif not all(joint_order(f[k].get("names")) for k in ("observation.state", "action")):
+        out.append("joints in another order")
+    if not licence:
+        out.append("licence: none stated")
+    elif not set(licence.split()) <= PERMISSIVE:
+        out.append(f"licence {licence} not permissive")
+    fps = float(info.get("fps") or 0)
+    if not fps or fps % 5:
+        out.append(f"{info.get('fps')} fps")
+    if info.get("codebase_version") not in V4_FORMATS:
+        out.append(f"format {info.get('codebase_version')}")
+    return out
+
+
+def v4_cameras(info: dict) -> tuple[str | None, str | None]:
+    """(scene camera, gripper camera) of a set as whole feature keys, by their names alone: WRIST_NAME says which are gripper views, and of several
+    the one named first in SCENE_FIRST or WRIST_FIRST is used. None when there is none. The pictures have to agree (so100_views.py)."""
+    short = {k: k.split(".")[-1] for k, v in sorted(info.get("features", {}).items()) if v.get("dtype") == "video" and "depth" not in k.lower()}
+    first = lambda keys, order: min(keys, default=None, key=lambda k: (next((i for i, n in enumerate(order) if n in short[k].lower()), len(order)), k))
+    wrist = [k for k in short if WRIST_NAME.search(short[k])]
+    return first([k for k in short if k not in wrist], SCENE_FIRST), first(wrist, WRIST_FIRST)
+
+
+def v4_row(cand: dict, info: dict, scene, wrist, why: str = "", units: str = "") -> dict:
+    """The manifest row of a candidate set; cameras are whole feature keys here. why: the reason it is left out."""
+    f = info.get("features", {})
+    dim = lambda k: (f.get(k, {}).get("shape") or [None])[0]
+    return dict(source="so100_v4", set=cand["set"], robot=v4_robot(str(info.get("robot_type") or cand["robot"]), cand["set"]), codebase=info.get("codebase_version"),
+                fps=info.get("fps"), episodes=info.get("total_episodes"), frames=info.get("total_frames"),
+                cameras=" ".join(k for k, v in f.items() if v.get("dtype") == "video"), main_camera=scene or "",
+                main_shape="x".join(str(x) for x in (f.get(scene, {}).get("shape") or [])), state_dim=dim("observation.state"), action_dim=dim("action"),
+                licence=cand["licence"], licence_status="stated" if cand["licence"] else "none stated", keep="no" if why else "yes", reason=why,
+                revision=cand["revision"], role=cand["role"], wrist_camera=wrist or "", units=units)
+
+
+def show_candidates(path):
+    rows = v4_candidates(path)
+    train, test = v4_train_rows(rows), v4_test_owners(rows)
+    known = {r["set"].split("/")[0].lower() for r in manifest_rows(keep_only=False)}
+    owners = lambda rr: len({r["owner"] for r in rr})
+    held = [r for r in rows if r["role"] == "heldout_test"]
+    print(f"{len(rows)} sets of {owners(rows)} owners: {len(train)} to train on ({owners(train)} owners), {len(held)} held out for the test ({owners(held)} owners); "
+          f"{len(rows) - len(train) - len(held)} listed for training but of a test owner, so left out; {len(test)} test owners in all with the {len(UNSEEN_OWNERS)} known ones")
+    print(f"{owners([r for r in train if r['owner'] in known])} of the training owners are in so100_manifest.csv already")
+    for c in ("codebase", "robot", "fps", "licence"):
+        print(f"{c}: " + ", ".join(f"{k} {n}" for k, n in collections.Counter(r[c] for r in train).most_common()))
 
 
 def retry(fn, tries=6):
@@ -171,6 +252,9 @@ def recheck_cameras(api: HfApi, tok):
 
 
 def main():
+    if "--candidates" in sys.argv:
+        show_candidates(sys.argv[sys.argv.index("--candidates") + 1])
+        return
     tok = read_token()
     api = HfApi(token=tok)
     if "--cameras" in sys.argv:

@@ -138,8 +138,8 @@ import wrist_pair as WP  # noqa: E402
 from fd_lru import lru_open  # noqa: E402
 from loader import centred  # noqa: E402
 from load_options import NO_RANGE, LoadOptions  # noqa: E402
-from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, MANIFEST_LAST, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
-                     SO100_IN_DEGREES, gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
+from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, MANIFEST_LAST, ON_REQUEST, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
+                     SIM_SOURCES, SO100_IN_DEGREES, gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
 VALUE_N = 4                      # the TD partner on the 5 Hz grid: 4 rows later (td_frames for any rate)
@@ -533,10 +533,10 @@ def _percent_sets(calib: str, stamp: int) -> frozenset:
 
 def so100_percent(calib: str, source: str, key: str, stats: dict) -> bool:
     """Whether an SO-100 set counts its arm joints in -100 ... 100 of their range and not in degrees. Only the newer
-    calibration does, and a set that goes past 100 is in degrees; so are ArmnetBench and the sets of SO100_IN_DEGREES (the step
-    between their values is a servo's in degrees). A set too small for statistics of its own is what the verdict file says: the pooled
+    calibration does, and a set that goes past 100 is in degrees; so are ArmnetBench, our simulated arm (SIM_SOURCES) whatever its
+    numbers or the file say, and the sets of SO100_IN_DEGREES (the step between their values is a servo's in degrees). A set too small for statistics of its own is what the verdict file says: the pooled
     entry it uses holds other sets, in degrees too. stats: the store's stats.json."""
-    if SOURCES[source].kind != "community" or key in SO100_IN_DEGREES:
+    if SOURCES[source].kind != "community" or source in SIM_SOURCES or key in SO100_IN_DEGREES:
         return False
     if not calib or not Path(calib).exists():
         raise RuntimeError("the scale of the relative SO-100 targets is in degrees and needs so100_calib.py's verdicts: which sets count in "
@@ -3636,6 +3636,8 @@ def build_mix(split, args=None, fast=None, augment=None, latents=None, weights=N
     for name, src in SOURCES.items():
         if src.kind == "bridge" or src.view_of or (only is not None and name not in only and name not in seen_by):
             continue
+        if name in ON_REQUEST and only is None and not any(v > 0 and n.removesuffix(REASON_SUFFIX) == name for n, v in table.items()):
+            continue                                  # its store lies here, and this run did not ask for it
         if src.disabled:
             if (root / name).exists():
                 print(f"v2 robot mix ({split}): WARNING {name} is packed here but disabled, so it is not loaded: {src.disabled}", flush=True)

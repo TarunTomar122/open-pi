@@ -52,7 +52,7 @@ import pyarrow.parquet as pq
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from sources import SOURCES  # noqa: E402
+from sources import SIM_SOURCES, SOURCES  # noqa: E402
 
 FORMAT = "open-pi so100 calibration 2"
 FORMATS = (FORMAT, "open-pi so100 calibration 1")     # 1 (before 26 Dec): by the correlation alone, one slot list
@@ -69,11 +69,28 @@ WRAP, WRAP_SHARE = 180.0, 0.01
 MAX_FRAMES = 20_000       # frames per set used for the correlation (evenly spaced)
 
 
+UNITS_FILE = "so100_units.json"       # so100_v4_pack.py's {set: degrees | percent}, from the uploader's own rows
+
+
+def units_reader(store: Path):
+    """For so100_v4 a function (stats key, states, episode of each row) -> degrees | percent | unsure: what so100_units.py read when the set was
+    packed, else what it reads off the packed rows. A simulated store is in degrees: it is written so, and has no servo steps to read. None for the
+    other stores, whose units stay "unknown" under 100."""
+    if store.name in SIM_SOURCES:
+        return lambda *_: "degrees"
+    if store.name != "so100_v4":
+        return None
+    import so100_units
+    f = store / "meta" / UNITS_FILE
+    said = json.loads(f.read_text()) if f.exists() else {}
+    return lambda k, S, ep: said.get(k.partition("/")[2]) or so100_units.units(S, ep)[0]
+
+
 def set_rows(store: Path, max_frames: int = MAX_FRAMES) -> dict[str, dict]:
     """{stats key: dict(robot, episodes, frames, state, first, step, target, after)} for every set of a packed
     community store, all splits: frames counts every row, state [n, 7] float64 holds at most max_frames evenly
     spaced ones, first [episodes, 7] each episode's first state, step [m, 3] the changes of lift, elbow and wrist_flex over
-    LAG rows, and target, after [k, 5] row r's arm targets and row r + 1's arm state."""
+    LAG rows, and target, after [k, 5] row r's arm targets and row r + 1's arm state. so100_v4's also say their units (units_reader)."""
     et = pq.read_table(store / "meta" / "episodes.parquet", columns=["episode", "shard", "stats_key", "robot"])
     key_of = dict(zip(et["episode"].to_pylist(), et["stats_key"].to_pylist()))
     robot = dict(zip(et["stats_key"].to_pylist(), et["robot"].to_pylist()))
@@ -90,9 +107,10 @@ def set_rows(store: Path, max_frames: int = MAX_FRAMES) -> dict[str, dict]:
         for k in sorted(set(keys.tolist()) - {""}):     # sorted: the same stores give the same file
             at = keys == k
             parts.setdefault(k, []).append((S[at], A[at, :5], ep[at]))
-    out = {}
+    out, units_of = {}, units_reader(store)
     for k, p in parts.items():
         S, A, ep = (np.concatenate([x[j] for x in p]) for j in range(3))
+        said = dict(units=units_of(k, S, ep)) if units_of else {}
         S = S.astype(np.float64)
         total = len(S)
         far = np.flatnonzero(ep[LAG:] == ep[:-LAG])
@@ -100,7 +118,7 @@ def set_rows(store: Path, max_frames: int = MAX_FRAMES) -> dict[str, dict]:
         out[k] = dict(robot=robot.get(k, ""), episodes=n_eps.get(k, 0), frames=total,
                       state=S[np.linspace(0, total - 1, max_frames).astype(int)] if total > max_frames else S,
                       first=S[np.r_[True, ep[1:] != ep[:-1]]], step=(S[far + LAG] - S[far])[:, [LIFT, ELBOW, WRIST]],
-                      target=A[near].astype(np.float64), after=S[near + 1, :5])
+                      target=A[near].astype(np.float64), after=S[near + 1, :5], **said)
     return out
 
 
@@ -134,7 +152,7 @@ def follows(target: np.ndarray, after: np.ndarray) -> dict:
 def measure(rows: dict[str, dict]) -> dict[str, dict]:
     """Per set: the correlation, how much each joint moves (p01 ... p99, its own units), the pose its episodes start in,
     the gripper's tilt under each pair of signs, whether its targets lead to the next state, and a guess of
-    the units (degrees when a joint goes past +-100, else unknown)."""
+    the units (degrees when a joint goes past +-100, else unknown; for so100_v4 what its servo steps say)."""
     out = {}
     for k, r in rows.items():
         S = r["state"]
@@ -146,7 +164,7 @@ def measure(rows: dict[str, dict]) -> dict[str, dict]:
                       elbow_p01=round(float(lo[ELBOW]), 2), elbow_p99=round(float(hi[ELBOW]), 2),
                       lift_first=round(float(np.median(r["first"][:, LIFT])), 2), elbow_first=round(float(np.median(r["first"][:, ELBOW])), 2),
                       tilt=tilt(r["step"]), **follows(r["target"], r["after"]),
-                      units="degrees" if np.abs(S[:, :5]).max() > 100.5 else "unknown")
+                      units=r.get("units") or ("degrees" if np.abs(S[:, :5]).max() > 100.5 else "unknown"))
     return out
 
 
@@ -188,7 +206,7 @@ def decide(sets: dict[str, dict], reference: int = 1, min_corr: float = MIN_CORR
     for k, v in sets.items():
         (lift, elbow), why = directions(v, min_corr), fault(v)
         slots = [s for s, d in ((LIFT, lift * reference), (ELBOW, elbow)) if d < 0]
-        verdict = "bad" if why else "unsure" if not lift else "flip" if slots else "keep"
+        verdict = "bad" if why else "unsure" if not lift or v.get("units") == "unsure" else "flip" if slots else "keep"
         out[k] = dict(v, verdict=verdict, **(dict(slots=slots) if verdict == "flip" else {}), **(dict(why=why) if why else {}))
     return reference, out
 
@@ -213,10 +231,11 @@ def load_flips(path: str | Path) -> dict[str, list[int]]:
 
 def load_percent(path: str | Path) -> set[str]:
     """The sets that may count their joints in -100 ... 100 of the range: the newer calibration's (shoulder_lift counts the
-    new way, elbow_flex the usual one) that never go past 100."""
+    new way, elbow_flex the usual one) that never go past 100. A set of so100_v4 says it itself (units "percent")."""
     d = _read(path)
     new = "flip" if d.get("reference_sign", 1) > 0 else "keep"
-    return {k for k, v in d["sets"].items() if v["verdict"] == new and ELBOW not in v.get("slots", ()) and v.get("units") != "degrees"}
+    return {k for k, v in d["sets"].items() if v["verdict"] == new and ELBOW not in v.get("slots", ()) and v.get("units") != "degrees"
+            or v.get("units") == "percent"}
 
 
 def digest(path: str | Path) -> str:
@@ -287,7 +306,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", required=True, help="the store root, datasets/v2")
     ap.add_argument("--out", required=True, help="the verdict file (json)")
-    ap.add_argument("--sources", default=None, help="community sources, default every one packed")
+    ap.add_argument("--sources", default=None, help="default: every community source packed. so101_sim can be named too, to check its "
+                    "direction; the loader takes that from sources.py and not from this file")
     ap.add_argument("--min-corr", type=float, default=MIN_CORR)
     ap.add_argument("--reference", type=int, choices=(1, -1), default=1,
                     help="the shoulder_lift direction that counts as right: 1 the old calibration's (default), -1 the new one's")

@@ -336,7 +336,7 @@ def test_armnet_turn():
     import stats_v2
     from dataclasses import replace
     from v2_frames import Normaliser, ReasonView, V2Frames, V2Source, turn_text
-    assert {n for n, s in SOURCES.items() if s.turn} == {"armnetbench", "armnetbench_fail"}
+    assert {n for n, s in SOURCES.items() if s.turn} == {"armnetbench", "armnetbench_fail", "so101_sim"}
     assert all(SOURCES[n].turn == K.SLOTS for n in ("armnetbench", "armnetbench_fail"))
 
     def pack(sign):
@@ -1993,7 +1993,7 @@ def test_soar_domain():
     loader for a store packed before (no domain, or "real"); sim_practice is "sim", the rest "real"."""
     from v2_frames import V2Frames, V2Source
     assert {n: s.domain for n, s in SOURCES.items() if s.domain != "real" and s.kind not in ("paired", "view")} == {
-        "soar": "soar_paired", "sim_practice": "sim", "armnetbench": "armnetbench_paired",
+        "soar": "soar_paired", "sim_practice": "sim", "so101_sim": "sim", "armnetbench": "armnetbench_paired",
         "armnetbench_fail": "armnetbench_paired"}                 # the paired sources: test_paired.py; the view: test_yam_mistakes.py
     assert "domain=src.domain" in (HERE / "pack_v2.py").read_text()
     tmp = Path(tempfile.mkdtemp(prefix="opi-soar-"))

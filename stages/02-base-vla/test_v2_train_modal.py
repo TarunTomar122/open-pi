@@ -952,8 +952,8 @@ def test_mix_cache_name_kept():
         subprocess.run(["tar", "-x", "-C", str(tmp)], input=tar.stdout, check=True)
         sys.path.insert(0, str(T2.smoke_data.V2_DATA))
         import mix_cache as MC
-        code = lambda at: {str(p.relative_to(at)): p.read_bytes() for pat in MC.CODE for p in (at / "stages").glob(pat)}
-        assert code(tmp) == code(T2.V.REPO) and len(code(tmp)) > 50, "a file of mix_cache.CODE changed: the launch cache is not valid any more"
+        was = MC.plain_hashes(tmp / "stages")
+        assert was == MC.code_hashes() and len(was) > 50, "a file of mix_cache.CODE changed: the launch cache is not valid any more"
         _here(L)
         cmd = L.train_cmd(L.RUN_ID, "v2-train/s2a-qwen3-4b-1/final.pt", L.STEPS, L.GPUS, 22.5, "")
         now = L.mix_names(cmd)

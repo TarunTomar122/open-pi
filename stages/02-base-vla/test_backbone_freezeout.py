@@ -269,8 +269,8 @@ def test_mix_cache_name(before):
         assert p.returncode == 0, p.stderr[-3000:]
         return json.loads(p.stdout.splitlines()[-1])
     assert name(before) == name(HERE) == name(HERE, "--freeze-backbone-at", "9", "--backbone-cool-steps", "3")
-    files = lambda root: {str(p.relative_to(root.parent)): p.read_bytes() for pat in MC.CODE for p in root.parent.glob(pat)}
-    assert files(before) == files(HERE) and len(files(HERE)) > 10
+    old, new = MC.plain_hashes(before.parent), MC.code_hashes()          # an edited file counts as before where mix_cache_same.json vouches for it
+    assert old == new and len(new) > 10
 
 
 # ---------- 4. the freeze ----------

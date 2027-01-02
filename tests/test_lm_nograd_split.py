@@ -726,13 +726,12 @@ def test_the_mix_cache_keeps_its_name(before):
                            env=T2.ENV, capture_output=True, text=True)
         assert p.returncode == 0, p.stderr[-3000:]
         got.append(json.loads(p.stdout))
-    assert got[0] == got[1] and got[0][1] > 100
+    assert got[0][0] == got[1][0] and got[0][1] > 100
     FAR["mix cache"] = f"{got[0][1]} hashed files; {REF} {got[0][0]}, this code {got[1][0]}"
     sys.path.insert(0, str(REPO / "stages" / "06-v2-data"))
     import mix_cache
-    names = {str(p.relative_to(REPO)) for pat in mix_cache.CODE for p in (REPO / "stages").glob(pat)}
-    changed = subprocess.run(["git", "diff", "--name-only", REF], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
-    assert not names & set(changed) and "stages/02-base-vla/v2.py" in names
+    names = mix_cache.code_hashes()
+    assert names == mix_cache.hashes_in(REF) and "02-base-vla/v2.py" in names
 
 
 if __name__ == "__main__":

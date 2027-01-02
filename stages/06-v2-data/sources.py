@@ -11,6 +11,7 @@ import csv
 import os
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -465,6 +466,102 @@ SOURCES["habit"] = Source(                     # habit.py holds the rules, habit
 TAGS["habit"] = SPLIT_TAGS["habit"] = "fr3_two_arms"
 
 
+# ---------- SO-100/101 sets beyond the three community aggregations (1 January 2027; README, "More SO-100/101 owners") ----------
+# so100_v4: sets of owners that no other store has, each read from its uploader's own repository at a fixed revision
+# (the candidate file, v4_candidates below). so100_v4_pack.py downloads, checks and packs them.
+SOURCES["so100_v4"] = Source(
+    "so100_v4", "community", "per set (candidate file)", "per set (candidate file)", "per set (candidate file)", "so100",
+    "observation.images.front", 30, 6, 8, "joint_abs", 0.0)
+# so101_sim: our own simulated SO-101 demonstrations, every one a success, in degrees of the newer calibration (so turn, as
+# ArmnetBench): a local LeRobot v2.1 folder at 5 fps, packed by pack_v2.py and pack_wrist.py. Its store says sim_data, so no video
+# or future target comes from its pictures (V2Frames.no_video), and train.py marks the run.
+SOURCES["so101_sim"] = Source(
+    "so101_sim", "tier1_v2", "generated here", "local", "our own; not shared before the licences of the scene's objects are checked", "so100",
+    "observation.images.front", 5, 1, 8, "joint_abs", 0.0, redistribute=False, turn=(1,), domain="sim")
+TAGS["so101_sim"] = SPLIT_TAGS["so101_sim"] = "so101"
+SIM_SOURCES = ("so101_sim",)               # demonstrations from a simulator: a run that draws them is marked sim_data (train.py)
+# Loaded only by a run that asks for them, and no part of the name of another run's mix cache: every other run stays as it was with
+# their stores beside the others.
+ON_REQUEST = ("so100_v4", "so101_sim")
+
+
+def requested(env=None) -> tuple:
+    """Which of ON_REQUEST a run with these variables asks for: those $OPI_V2_SOURCES names or, without that variable, those that $OPI_V2_MIX gives
+    a share. (A share for a source that $OPI_V2_SOURCES leaves out is no request.)"""
+    env = os.environ if env is None else env
+    only, mix = env.get("OPI_V2_SOURCES"), env.get("OPI_V2_MIX")
+    if only:
+        names = {x.strip() for x in only.split(",")}
+    else:
+        pairs = [x.partition("=") for x in (mix or "").split(",") if x.strip()]
+        names = {k.strip().removesuffix("+reason") for k, _, v in pairs if float(v or 0) > 0}
+    return tuple(n for n in ON_REQUEST if n in names)
+
+
+# The owners of the 30 sets on which every run is scored as on arms it never saw (Hub names, lower case).
+UNSEEN_OWNERS = frozenset(
+    "0xnoy daviddai102 dmitrystrog kimz1 raquelisqueen shizhec temmp1e twu31 ankithreddy anvilbot-patrickhhh azaracla c299m cchenalds17 furuya02 "
+    "gabrycina infoslack joelsung karimnihal msmandelbrot omunaman pargup pryorwk puneetpanwar rads2 tachikoki targabor tobdeu wkal yadan0418 "
+    "yinxinyuchen".split())
+V4_ROLES = {"train": "train", "holdout": "heldout_test", "heldout_test": "heldout_test"}
+V4_COLUMNS = ("set", "revision", "robot", "codebase", "fps", "episodes", "cameras", "licence", "role")
+V4_DIR = "OPI_SO100_V4_DIR"                # the folder with so100_v4_manifest.csv and so100_v4_wrist.csv that so100_v4_pack.py writes
+WRIST_NAME = re.compile(r"wrist|grip|hand|arm|ego|eye", re.I)       # a camera's short name that says gripper view
+
+
+def v4_candidates(path) -> list[dict]:
+    """The rows of the candidate file, `at` their number in it, `owner` in lower case, `role` train or heldout_test. Refuses a file with a set
+    twice, a set without a fixed revision, an unknown role, or an owner that has both roles."""
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    miss = [c for c in V4_COLUMNS if not rows or c not in rows[0]]
+    if miss:
+        raise SystemExit(f"{path}: no rows or no column {', '.join(miss)}")
+    roles: dict[str, set] = {}
+    for k, r in enumerate(rows):
+        if r["role"] not in V4_ROLES:
+            raise SystemExit(f"{path}: {r['set']} has the role {r['role']!r}: train or heldout_test")
+        if not re.fullmatch(r"[0-9a-f]{40}", r["revision"]):
+            raise SystemExit(f"{path}: {r['set']} has no fixed revision (40 hexadecimal digits)")
+        if not re.fullmatch(r"[\w.\-]+/[\w.\-]+", r["set"]) or ".." in r["set"]:
+            raise SystemExit(f"{path}: {r['set']!r} is no <owner>/<set>")
+        r.update(at=k, owner=r["set"].split("/")[0].lower(), role=V4_ROLES[r["role"]])
+        roles.setdefault(r["owner"], set()).add(r["role"])
+    names = [r["set"].lower() for r in rows]
+    if len(set(names)) < len(names):
+        raise SystemExit(f"{path}: {next(n for n in names if names.count(n) > 1)} is listed twice")
+    both = sorted(o for o, x in roles.items() if len(x) > 1)
+    if both:
+        raise SystemExit(f"{path}: {', '.join(both[:5])}: an owner is for training or for the test, not both")
+    return rows
+
+
+def v4_test_owners(rows) -> set[str]:
+    """Every owner (lower case) no run may train on: the 30 of UNSEEN_OWNERS and the candidate file's held-out ones."""
+    return set(UNSEEN_OWNERS) | {r["owner"] for r in rows if r["role"] == "heldout_test"}
+
+
+def v4_train_rows(rows) -> list[dict]:
+    """The candidate rows that may be trained on: the role train, without any test owner whatever the file says."""
+    test = v4_test_owners(rows)
+    return [r for r in rows if r["role"] == "train" and r["owner"] not in test]
+
+
+def v4_robot(robot: str, set_name: str) -> str:
+    """One robot type for the many spellings of these sets ("so_follower", "so-101", "SO101_Follower"), so that tag_of's rule reads it: an SO-101 if
+    the type or the set's name says so, else an SO-100 (the same arm to the model, but for its tag)."""
+    return "so101_follower" if re.search(r"so[-_]?101", f"{robot} {set_name.split('/')[-1]}", re.I) else "so100_follower"
+
+
+def v4_rows(name: str) -> list[dict]:
+    """so100_v4_<name>.csv of $OPI_SO100_V4_DIR, [] without the variable."""
+    folder = os.environ.get(V4_DIR)
+    if not folder:
+        return []
+    with open(Path(folder) / f"so100_v4_{name}.csv", newline="") as f:
+        return list(csv.DictReader(f))
+
+
 # The stores with two wrist cameras (two arms, or a person's two hands): the loader reads wrist_left/ and wrist_right/
 # (wrist_pair.py) and gives wrist_left_image and wrist_right_image. Their old wrist/ folder holds both views stitched into
 # one picture; it is only read, cut in two, for a shard without a pair. Every other store has one wrist camera at most.
@@ -487,9 +584,12 @@ def source_step(src: Source, fps: float | None = None) -> int:
 
 
 def manifest_rows(source: str | None = None, keep_only: bool = True) -> list[dict]:
-    """The community sets of so100_manifest.csv (built by build_manifest.py)."""
-    with open(MANIFEST, newline="") as f:
-        rows = list(csv.DictReader(f))
+    """The community sets of so100_manifest.csv (built by build_manifest.py); so100_v4's are in its own manifest (v4_rows), and only when it is named."""
+    if source == "so100_v4":
+        rows = v4_rows("manifest")
+    else:
+        with open(MANIFEST, newline="") as f:
+            rows = list(csv.DictReader(f))
     if source:
         rows = [r for r in rows if r["source"] == source]
     if keep_only:
@@ -547,11 +647,21 @@ def choose_camera(source: str, set_name: str, cameras, check: dict) -> tuple[str
 _SET_CAMERAS: dict[tuple[str, str], str] = {}
 
 
+@lru_cache(maxsize=2)
+def _v4_cameras(path: str, stamp: int) -> dict[str, str]:
+    """{set: main camera} of so100_v4's manifest, read once. stamp: the file's time, so a new file is read."""
+    with open(path, newline="") as f:
+        return {r["set"]: r["main_camera"] for r in csv.DictReader(f)}
+
+
 def set_camera(src: Source, set_name: str = "") -> str:
     """The LeRobot feature key of the camera we use: the source's own, or for a community set the
     main_camera of its manifest row."""
     if src.kind != "community":
         return src.camera
+    if src.name == "so100_v4":                       # its own manifest, whole feature keys
+        p = Path(os.environ[V4_DIR]) / "so100_v4_manifest.csv" if os.environ.get(V4_DIR) else None
+        return _v4_cameras(str(p), p.stat().st_mtime_ns).get(set_name) or src.camera if p else src.camera
     if not _SET_CAMERAS:
         _SET_CAMERAS.update({(r["source"], r["set"]): r.get("main_camera") or ""
                              for r in manifest_rows(keep_only=False)})
@@ -577,8 +687,9 @@ MIN_GRIPPER_SPAN = 5.0
 
 # Community sets in degrees that so100_calib.py cannot tell from sets in -100 ... 100, because no joint of theirs passes 100: the step
 # between their values is 360 / 4096 of a turn on every joint. Found by that check on all 928 sets (26 December 2026); it agrees with
-# the calibration file on every other set a run trains on.
-SO100_IN_DEGREES = ("so100_v3/willnorris/cylinder-in-box-hillside-1", "so100_v3/willnorris/cylinder-in-box-hillside-2")
+# the calibration file on every other set a run trains on. so101_sim is written in degrees and has no servo step at all; its one
+# statistics entry has the source's name.
+SO100_IN_DEGREES = ("so100_v3/willnorris/cylinder-in-box-hillside-1", "so100_v3/willnorris/cylinder-in-box-hillside-2", "so101_sim")
 
 
 def _owner(key: str) -> str:

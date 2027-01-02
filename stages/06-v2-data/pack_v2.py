@@ -55,7 +55,7 @@ sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 import convert  # noqa: E402
 from common import JPEG_QUALITY, JPEG_SUBSAMPLING, atomic_write_json, data_root, normalise_instruction, write_parquet  # noqa: E402
 from lerobot_io import LeRobotSet, column, decode_range  # noqa: E402
-from sources import (ACT_DIM, CHUNK, EMBODIMENTS, IMAGE_SIZE, MODEL_HZ, PAST_SECONDS, SOURCES, STATE_DIM,  # noqa: E402
+from sources import (ACT_DIM, CHUNK, EMBODIMENTS, IMAGE_SIZE, MODEL_HZ, PAST_SECONDS, SIM_SOURCES, SOURCES, STATE_DIM,  # noqa: E402
                      manifest_rows, set_camera, source_step, tag_of)
 
 FORMAT = "open-pi v2 frame store 1"
@@ -89,6 +89,30 @@ def tasks_v2(root: Path) -> dict[int, str]:
             r = json.loads(line)
             out[int(r["task_index"])] = r["task"]
     return out
+
+
+def task_texts(root: Path) -> dict[int, str]:
+    """{task index: text} of a LeRobot folder: meta/tasks.jsonl, or v3.0's meta/tasks.parquet, whose text is the table's index (a pandas one)
+    or a column."""
+    if (root / "meta" / "tasks.jsonl").exists():
+        return tasks_v2(root)
+    t = pq.read_table(root / "meta" / "tasks.parquet")
+    text = [n for n in t.column_names if pa.types.is_string(t[n].type) or pa.types.is_large_string(t[n].type)]
+    text = "task" if "task" in text else text[0] if len(text) == 1 else None
+    if text is None or "task_index" not in t.column_names:
+        raise ValueError(f"{root}/meta/tasks.parquet has the columns {t.column_names}: no task_index, or no one text column")
+    return {int(i): s or "" for i, s in zip(t["task_index"].to_pylist(), t[text].to_pylist())}
+
+
+def episode_text(ds: LeRobotSet, e: dict, texts: dict[int, str]) -> str:
+    """One episode's own instruction: the task of its frames (the community sets store a cleaned task there, marked "remapped"), else the
+    episode list's text. A v3.0 file holds many episodes, so its rows are read by episode; the first row of the file is another one's."""
+    if ds.v3:
+        t = ds.table(e["episode_index"], ["task_index"])
+    else:
+        t = pq.read_table(ds.data_path(e["episode_index"]), columns=["task_index"])
+    ti = int(t["task_index"][0].as_py()) if len(t) else -1
+    return normalise_instruction(texts.get(ti) or (e["tasks"][0] if e["tasks"] else ""))
 
 
 def load_task_map(path: str | None) -> dict[int, str]:
@@ -144,6 +168,8 @@ def list_units(src, raw: Path, max_episodes: int | None, task_map: dict | None =
         ds = LeRobotSet(root, cameras=(cam,))
         step = source_step(src, ds.fps)
         eps = [e for e in ds.episodes if ds.available(e["episode_index"], cam)]
+        if src.name == "so100_v4" and not max_episodes:
+            raise SystemExit("so100_v4: --max-episodes 40 (so that no set outweighs the others)")
         if max_episodes and src.kind != "lerobot_v3":    # DROID: the first N of the kept outcome, below
             eps = eps[:max_episodes]
         if src.kind == "lerobot_v3":                 # DROID: success flag and the three instructions
@@ -172,13 +198,9 @@ def list_units(src, raw: Path, max_episodes: int | None, task_map: dict | None =
                     if max_episodes and len(units) >= max_episodes:
                         break
         else:
-            task_text = tasks_v2(root)
+            task_text = task_texts(root)
             for e in eps:
-                # The task of the episode's frames (the community sets store a cleaned task there,
-                # marked "remapped"); the episode list's own text otherwise.
-                t = pq.read_table(ds.data_path(e["episode_index"]), columns=["task_index"])
-                ti = int(t["task_index"][0].as_py()) if len(t) else -1
-                text = normalise_instruction(task_text.get(ti) or (e["tasks"][0] if e["tasks"] else ""))
+                text = episode_text(ds, e, task_text)
                 if text:
                     units.append(dict(set=set_name, root=str(root), robot=robot, camera=cam,
                                       src_episode=e["episode_index"], length=e["length"], fps=ds.fps, step=step,
@@ -393,6 +415,7 @@ def finalize(src, out: Path, plan: dict):
                 hours_grid=round(sum(r["n_rows"] * r["step"] / float(r["fps"]) for r in rows) / 3600, 2),
                 plan_report=plan.get("report", {}),
                 episodes=len(rows), frames=frames, bad_episodes=bad, shards=len(plan["shards"]),
+                **(dict(sim_data=True) if src.name in SIM_SOURCES else {}),
                 jpeg_gb=round(sum(r["jpeg_bytes"] for r in reports) / 1e9, 2),
                 frames_std_below_2=sum(r["frames_std_below_2"] for r in reports),
                 short_videos=sum(r["short_videos"] for r in reports))

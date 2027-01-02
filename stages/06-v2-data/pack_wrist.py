@@ -47,7 +47,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "00-set-the-table" / "data"))
 from common import atomic_write_json, data_root, write_parquet  # noqa: E402
-from sources import IMAGE_SIZE, SOURCES  # noqa: E402
+from sources import IMAGE_SIZE, SOURCES, V4_DIR, v4_rows  # noqa: E402
 
 FORMAT = "open-pi v2 wrist sidecar 1"
 WRIST_CSV = HERE / "so100_wrist.csv"
@@ -63,11 +63,20 @@ WRIST_KEY = {
     "so100_v1": "so100_wrist.csv",
     "so100_v2": "so100_wrist.csv",
     "so100_v3": "so100_wrist.csv",
+    "so100_v4": "so100_v4_wrist.csv",
+    "so101_sim": "observation.images.wrist",
 }
+BESIDE = ("so100_v4", "so101_sim")           # their wrist videos lie in the set's own folder, beside the main camera's, and not under wrist/
 
 
 def so100_wrist(source: str) -> dict[str, str]:
-    """{set: wrist camera feature key} of so100_wrist.csv (view "wrist") for a community source."""
+    """{set: wrist camera feature key} of so100_wrist.csv (view "wrist") for a community source; so100_v4's list is so100_v4_pack.py's, with whole
+    feature keys, each checked by its share of still pixels."""
+    if source == "so100_v4":
+        rows = v4_rows("wrist")
+        if not rows:
+            raise SystemExit(f"so100_v4: no wrist cameras: ${V4_DIR} names no folder with so100_v4_wrist.csv")
+        return {r["set"]: r["camera"] for r in rows if r["view"] == "wrist"}
     with open(WRIST_CSV, newline="") as f:
         return {r["set"]: f"observation.images.{r['camera']}" for r in csv.DictReader(f)
                 if r["source"] == source and r["view"] == "wrist"}
@@ -88,12 +97,12 @@ def episode_jobs(source: str, store: Path, raw: Path) -> dict[int, dict]:
         j = dict(source=source, src_episode=int(e["src_episode"]), length=int(e["length"]), fps=float(e["fps"]))
         if src.kind == "community":
             cam = cams.get(e["set"])
-            j.update(meta=str(base / e["set"]), wrist=str(base / "wrist" / e["set"]), camera=cam)
+            j.update(meta=str(base / e["set"]), wrist=str(base / e["set"] if source in BESIDE else base / "wrist" / e["set"]), camera=cam)
         elif src.kind == "roboarena":
             p = ra.get((e.get("session"), e.get("policy_label")))
             j.update(video=str(base / "wrist" / p) if p else None, camera="video_wrist" if p else None)
         else:
-            j.update(meta=str(base), wrist=str(base / "wrist"), camera=WRIST_KEY[source])
+            j.update(meta=str(base), wrist=str(base if source in BESIDE else base / "wrist"), camera=WRIST_KEY[source])
         out[int(e["episode"])] = j
     return out
 
