@@ -139,7 +139,7 @@ from fd_lru import lru_open  # noqa: E402
 from loader import centred  # noqa: E402
 from load_options import NO_RANGE, LoadOptions  # noqa: E402
 from sources import (ACTION_CLIP, CHUNK, EMBODIMENTS, HAND_TAGS, HUMAN_BAD_TEXT, HUMAN_POSE, MANIFEST_LAST, ON_REQUEST, PAST_SECONDS, SOURCES, STATE_CLIP, TWO_WRISTS, arm_slots, gripper_low_open, reason_gripper_wrong,  # noqa: E402
-                     SIM_SOURCES, SO100_IN_DEGREES, gripper_slots, label_dropped, label_mode, manifest_rows, set_camera, tag_of, value_only)
+                     SIM_SOURCES, SO100_IN_DEGREES, gripper_slots, label_dropped, label_mode, manifest_rows, requested, set_camera, tag_of, value_only)
 
 VIDEO_ONLY = "video_only"        # sources.Source.role of human video
 VALUE_N = 4                      # the TD partner on the 5 Hz grid: 4 rows later (td_frames for any rate)
@@ -354,7 +354,8 @@ def one_sided(sources: dict) -> dict[str, set]:
     match_group) has only wins or only failures among the domain's rated episodes that are sampled at all. The instruction
     alone would give their outcome away: ArmnetBench's policies never put the Displayport cable into its holder, 266 failures
     and 27% of the domain's failure rows. The other half of a pair goes with it, so a store of pairs stays half and half.
-    Repeated until every task, scene and pair left holds both."""
+    Repeated until every task, scene and pair left holds both. In validation the rest of the store counts as well (V2Frames.elsewhere): of a task
+    with a win in training and a failure here both stay, or nearly all of a small store's held-out episodes would go."""
     eps = {}
     for name, s in sources.items():
         if isinstance(s, V2Source) and s.f.domain.endswith("_paired"):
@@ -363,6 +364,10 @@ def one_sided(sources: dict) -> dict[str, set]:
                 if e not in f.unrated:
                     where = [(f.domain, "task", f.task[e])] + ([(f.domain, "scene", f.match_group[e])] if f.match_group else [])
                     eps[name, e] = bool(f.success[e]), where, (name, f.pair[e]) if e in f.pair else None
+            for e, (ok, task, scene, pair) in getattr(f, "elsewhere", {}).items():          # seen, and never in the answer
+                where = [(f.domain, "task", task)] + ([(f.domain, "scene", scene)] if f.match_group else [])
+                eps[name, e] = ok, where, None if pair is None else (name, pair)
+    here = {n: getattr(s.f, "elsewhere", {}) for n, s in sources.items() if isinstance(s, V2Source)}
     out: dict[str, set] = {}
     while True:
         seen: dict = {}
@@ -375,7 +380,8 @@ def one_sided(sources: dict) -> dict[str, set]:
         if not bad:
             return out
         for name, e in bad:
-            out.setdefault(name, set()).add(e)
+            if e not in here[name]:
+                out.setdefault(name, set()).add(e)
             del eps[name, e]
 
 
@@ -391,7 +397,8 @@ def settle_outcomes(sources: dict, split: str, drawn=None):
         n = len(f.ep_start)
         if bad - keep:
             s.leave_out(bad - keep)
-        print(f"{name} ({split}): {len(bad):,} of {n:,} episodes are of a task or scene with one outcome only in {f.domain} (or the other half of such a "
+        whole = ", its training split included," if getattr(f, "elsewhere", None) else ""
+        print(f"{name} ({split}): {len(bad):,} of {n:,} episodes are of a task or scene with one outcome only in {f.domain}{whole} (or the other half of such a "
               f"pair): {len(keep):,} give no value data, {len(bad - keep):,} are not sampled", flush=True)
         if not len(s):
             print(f"v2 robot mix ({split}): WARNING {name} is left out: no task of {f.domain} has both a win and a failure", flush=True)
@@ -991,6 +998,14 @@ class V2Frames:
                                              f"\"{BY_HAND}\", e.g. {failed[:3]}) would train the policy as demonstrations")
                 print(f"{self.source} ({split}): WARNING {self.quality_problems[-1]}", flush=True)
             self.unrated = by_hand - set(failed)
+        # A paired store's rated episodes of the other split, for one_sided: {episode: (won, task, scene, pair)}. Only in a run that asks for one of
+        # sources.ON_REQUEST: every other run keeps its validation frames, and with them its mix cache (mix_cache_same.json).
+        if split != "train" and self.domain.endswith("_paired") and requested():
+            rest = all_eps.filter(pc.not_equal(all_eps["split"], split))
+            have = lambda name, none: rest[name].to_pylist() if name in rest.column_names else [none] * len(rest)
+            self.elsewhere = {e: (bool(ok), _task(t[0] if t else ""), scene, pair) for e, ok, t, scene, pair, who in zip(
+                have("episode", None), have("success", True), have("instructions", ()), have("match_group", None), have("pair", None), have("policy_type", None))
+                if not (ok and who == BY_HAND)}
         # The robot and scene an episode is compared within (soar, the paired sets), and the pair it belongs to; every group
         # and every pair holds both outcomes.
         self.match_group = col("match_group") if "match_group" in et.column_names else {}

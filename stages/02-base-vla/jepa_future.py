@@ -360,43 +360,119 @@ def count(bs, ok=frame_ok, human=None) -> float:
     return float(sum(int(ok(b).any(0).sum()) for b in bs))
 
 
+def frames_by_kind(bs, ok=frame_ok) -> list[float]:
+    """This GPU's future frames with a target in a step: of the robots for each future frame, then of human video. What whole_count() and Whole take once
+    they are added up over the GPUs (--jepa-global-denom)."""
+    n = sum(torch.stack([ok(b).cpu()[human_rows(b) == h].sum(0) for h in (False, True)]) for b in bs)
+    return n.flatten().tolist()
+
+
+def whole_count(n, human=None) -> float:
+    """count() of a whole step from frames_by_kind()'s numbers, added up over the GPUs: one ratio for each future frame that any sample has, whatever the
+    micro-batches are; with --jepa-human-weight the frames themselves, as in count()."""
+    robots, people = n[:N_FUTURE], n[N_FUTURE:]
+    return float(sum(x + y > 0 for x, y in zip(robots, people)) if human is None else sum(robots) + human * sum(people))
+
+
+class Whole:
+    """--jepa-global-denom 1, for one of a step's losses: what its ratios divide by, over the samples of the whole step on all GPUs and not those of one micro-batch. So
+    the loss is the same however the step's draws are shared out (--balance-ranks, --lm-nograd-split's prices, --micro-batch, the number of GPUs). No gradient.
+      n [2, frames]           the future frames with a target, of the robots and of human video
+      den, cap {what: [2, frames]}   the squared size of their change ("change") and joint_terms()'s size ("joint"), after --jepa-sample-cap, and that
+                              cap, of each group's median over the step (None without the flag)
+    kind [samples, frames]: 1 a robot's with a target, 2 human video's, 0 none. size {what: [samples, frames]}. cells: the numbers in one sample's frame."""
+
+    def __init__(self, kind, size, cells, cap=0.0):
+        part = torch.stack([kind == 1, kind == 2])
+        self.n, self.den, self.cap = part.sum(1).float(), {}, {}
+        for what, x in size.items():
+            x = torch.where(part, x, 0.0)
+            self.cap[what] = most = cap_of(x, part, cells, cap, 1) if cap else None
+            self.den[what] = (x if most is None else torch.minimum(x, most[:, None])).sum(1)
+
+    def of(self, group, what):
+        """(den, n) [frames] of the robots (0), of human video (1) or of both (None)."""
+        both = lambda x: x.sum(0) if group is None else x[group]
+        return both(self.den[what]), both(self.n)
+
+
+def over_step(bs, dist, slots, cap=0.0) -> dict:
+    """--jepa-global-denom: {"jepa_whole": the rows' Whole, "jepa_lm_whole": that of --jepa-lm-queries}, to go into each of this GPU's micro-batches bs (on the
+    device, with_targets). One all-reduce of a small table, a line for each of the step's samples; the medians of --jepa-sample-cap need every sample's size and not a
+    sum. It stays on the GPU, so nothing waits for it there. slots: a place for each sample that one GPU can have, the whole batch, since
+    --sort-buckets gives them unequal numbers."""
+    with torch.no_grad():
+        lines = []
+        for b in bs:
+            human = human_rows(b).to(b["jepa_ok"].device)[:, None]
+            delta, both = ready(b["jepa_delta"]).float(), ready(b["jepa_both"]).float() if "jepa_both" in b else None
+            kind = [torch.where(ok, 1.0 + human, 0.0) for ok in (b["jepa_ok"], lm_ok(b))]
+            lines.append(torch.stack([*kind, delta.pow(2).sum((2, 3)), *([] if both is None else [joint_size(both).sum(2)])], -1).float())
+        mine = torch.cat(lines)
+        table = mine.new_zeros(dist.world, slots, *mine.shape[1:])
+        table[dist.rank, :len(mine)] = mine
+        table = dist.add(table).flatten(0, 1)
+        size = dict(zip(("change", "joint"), table[..., 2:].unbind(-1)))
+        return {k: Whole(table[..., i], size, delta.shape[2] * delta.shape[3], cap) for i, k in enumerate(("jepa_whole", "jepa_lm_whole"))}
+
+
 def human_rows(b):
     """[B], on the CPU: the samples of human video."""
     return torch.tensor([is_human(s) for s in b["source"]], dtype=torch.bool)
 
 
-def balanced(b, ok, loss):
-    """A micro-batch's loss, added over the future frames with a target. loss(ok) -> [frames]: a ratio over the samples of ok.
+def balanced(b, ok, loss, whole=None):
+    """A micro-batch's loss, added over the future frames with a target. loss(ok, group) -> [frames]: a ratio over the samples of ok, which are all (group None), the
+    robots' (0) or human video's (1).
     Without --jepa-human-weight, one ratio over all samples. The squared errors of all of them are pooled in it, so a sample weighs as much as its picture
     changes, and in human video the camera turns with the head: at --jepa-target-layer 12 its change has about 3.5 times the robots' size (V2.md, 5p).
     With it (b["jepa_human"], b["jepa_human_weight"]) the robots and human video have a ratio each, and each counts for its number of samples,
-    human video's times the weight. Either way a prediction of no change scores 1 once it is divided by count()."""
+    human video's times the weight. Either way a prediction of no change scores 1 once it is divided by count().
+    whole (Whole, --jepa-global-denom 1): loss() divides by the step's sums, so this is the micro-batch's part of the step's ratios, a group counts for its samples in
+    the whole step, and what it is divided by is whole_count()."""
     if "jepa_human" not in b:
-        return loss(ok).sum()
+        return loss(ok, None).sum()
     human = b["jepa_human"].to(ok.device)[:, None]
     parts = ((ok & ~human, 1.0), (ok & human, float(b["jepa_human_weight"])))
-    return sum(w * (part.sum(0).float() * loss(part)).sum() for part, w in parts)
+    return sum(w * ((part.sum(0).float() if whole is None else whole.n[g]) * loss(part, g)).sum() for g, (part, w) in enumerate(parts))
 
 
-def ratios(b, ok):
-    """What balanced()'s sum is to be divided by for this micro-batch alone: count()'s number for it."""
-    return balanced(b, ok, lambda part: part.any(0).float())
+def ratios(b, ok, whole=None):
+    """What balanced()'s sum is to be divided by for this micro-batch alone: count()'s number for it. whole: its part of whole_count(), for the sums of the log."""
+    if whole is None:
+        return balanced(b, ok, lambda part, group: part.any(0).float())
+    if "jepa_human" not in b:
+        return (ok.sum(0).float() / whole.n.sum(0).clamp(min=1)).sum()
+    return torch.where(b["jepa_human"].to(ok.device), float(b["jepa_human_weight"]), 1.0) @ ok.sum(1).float()
 
 
-def sample_cap(b, ok, size, cells):
+def pooled(num, size, part, each, whole=None, group=None, what="change"):
+    """[frames] explained() over the samples of part: their errors num over the sizes of their changes, both [B, frames, tokens]; each: the numbers in one sample's
+    frame. whole: over those of the whole step."""
+    w = part[..., None]
+    den, n = ((size * w).sum((0, 2)), part.sum(0).float()) if whole is None else whole.of(group, what)
+    return explained((num * w).sum((0, 2)), den, n * each)
+
+
+def cap_of(energy, part, cells, cap, dim):
+    """[..., frames] cap times the median of energy over the samples of part (along dim), which is taken as the floor of explained() at least."""
+    median = energy.masked_fill(~part, float("nan")).nanmedian(dim).values.nan_to_num(0.0)          # NaN: no sample of the group has this frame
+    return float(cap) * median.clamp(min=1e-3 * cells)
+
+
+def sample_cap(b, ok, size, cells, cap=None):
     """[B, frames] what --jepa-sample-cap multiplies a sample's squared error and the squared size of its change with, or None without the flag: 1, or
     what brings a change above b["jepa_cap"] times the median of its group (robots, human video) in this micro-batch down to that. A copy of now
     still scores 1. The median is the lower one of an even number, so of two samples the larger can be cut. It is taken as the floor of
     explained() at least (cells: the numbers in one sample's frame), so that a group that mostly stands still does not cut its moving samples to 0.
-    size [B, frames, tokens], 0 where nothing counts. No gradient."""
+    size [B, frames, tokens], 0 where nothing counts. No gradient. cap [2, frames] (Whole.cap): the two groups' largest sizes, from medians over the whole step."""
     if "jepa_cap" not in b:
         return None
     energy, human = size.detach().sum(2), b["jepa_cap_human"].to(ok.device)[:, None]
     k = torch.ones_like(energy)
-    for part in (ok & ~human, ok & human):
-        median = energy.masked_fill(~part, float("nan")).nanmedian(0).values.nan_to_num(0.0)          # NaN: no sample of the group has this frame
-        cap = float(b["jepa_cap"]) * median.clamp(min=1e-3 * cells)
-        k = torch.where(part & (energy > cap), cap / energy.clamp(min=1e-12), k)
+    for g, part in enumerate((ok & ~human, ok & human)):
+        most = cap_of(energy, part, cells, b["jepa_cap"], 0) if cap is None else cap[g]
+        k = torch.where(part & (energy > most), most / energy.clamp(min=1e-12), k)
     return k
 
 
@@ -583,7 +659,7 @@ class JepaRows(nn.Module):
         return self.grasp(feats[self.layer])
 
     def terms(self, pred, b, flow=None, flow_n=None) -> dict:
-        """jepa_sum: the micro-batch's FVU, added over the frames with a target (count() is their number). For the log: the squared errors and
+        """jepa_sum: the micro-batch's FVU, added over the frames with a target (count() is their number); with b["jepa_whole"] (--jepa-global-denom) its part of the step's. For the log: the squared errors and
         the changes behind it, for all cells and for the fifth of each frame's cells that changes most (moving); the frames predicted better
         than a copy (beat); and the action loss (flow, flow_n [B]) apart for the samples whose actions read the rows and the others. The
         two-way samples of --jepa-bidir have both apart (bidir), and are in neither of the last two. Those of --jepa-clean-action have their
@@ -592,10 +668,10 @@ class JepaRows(nn.Module):
         w = ok[..., None].float()
         err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w                  # [B, frames, tokens]
         cells = ok.sum(0).float() * self.tokens * self.dim
-        each = self.tokens * self.dim
-        k = sample_cap(b, ok, size, each)
+        each, whole = self.tokens * self.dim, b.get("jepa_whole")
+        k = sample_cap(b, ok, size, each, whole and whole.cap["change"])
         pair = (err, size) if k is None else (err * k[..., None], size * k[..., None])
-        out = dict(jepa_sum=balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in pair), part.sum(0).float() * each)))
+        out = dict(jepa_sum=balanced(b, ok, lambda part, group: pooled(*pair, part, each, whole, group), whole))
         with torch.no_grad():
             keep_sources(b, "jepa_fvu", err, size)
             top = torch.zeros_like(size).scatter_(2, size.topk(max(1, round(0.2 * self.tokens)), dim=2).indices, 1.0)
@@ -622,29 +698,35 @@ class JepaRows(nn.Module):
         return out
 
 
-def joint_terms(pred, b, ok) -> dict:
+def joint_size(z):
+    """[B, frames, tokens] the smooth L1 error of a prediction of 0, which joint_terms() divides by."""
+    return F.smooth_l1_loss(torch.zeros_like(z), z, reduction="none").sum(-1)
+
+
+def joint_terms(pred, b, ok, whole=None) -> dict:
     """--jepa-joint: the loss of a prediction [B, frames, tokens, dim] of V-JEPA 2's features of [now, future frame] as one clip, over the
     frames of ok. For each of the two future frames, half 1 - cosine, averaged over the cells, and half the smooth L1 error over that of a
     prediction of 0. Each half is 1 for a prediction that says nothing, so the sum is on the scale of terms()'s FVU, and as there it is added
     over the frames with a target (jepa_joint_n: their number). The features are of unit size (LayerNorm), so smooth L1's knee is at 1. For the
     log: the cosine, and the one that the current frame's own features, [now, now], would score (copy). Most of a scene stands still,
-    so a high cosine says little without the other."""
+    so a high cosine says little without the other. whole: the Whole of the loss that asks (--jepa-global-denom)."""
     z = ready(b["jepa_both"]).float()
     w = ok[..., None].float()
     n = ok.sum(0).float() * z.shape[2]                                    # the cells that count, for each of the two frames
     cos = F.cosine_similarity(pred, z, dim=-1, eps=1e-6) * w
-    err, size = (F.smooth_l1_loss(x, z, reduction="none").sum(-1) * w for x in (pred, torch.zeros_like(z)))
-    k = sample_cap(b, ok, size, z.shape[2] * z.shape[3])          # seldom below 1: these features have one size whatever moves
+    err, size = F.smooth_l1_loss(pred, z, reduction="none").sum(-1) * w, joint_size(z) * w
+    k = sample_cap(b, ok, size, z.shape[2] * z.shape[3], whole and whole.cap["joint"])          # seldom below 1: these features have one size whatever moves
     if k is not None:
         err, size = err * k[..., None], size * k[..., None]
 
-    def halves(part):
-        n_, w_ = part.sum(0).float() * z.shape[2], part[..., None]
-        return 0.5 * (n_ - (cos * w_).sum((0, 2))) / n_.clamp(min=1) + 0.5 * explained((err * w_).sum((0, 2)), (size * w_).sum((0, 2)), n_ * z.shape[3])
-    loss = balanced(b, ok, halves)
+    def halves(part, group):
+        n_ = part.sum(0).float() * z.shape[2]
+        of = n_ if whole is None else whole.of(group, "joint")[1] * z.shape[2]
+        return 0.5 * (n_ - (cos * part[..., None]).sum((0, 2))) / of.clamp(min=1) + 0.5 * pooled(err, size, part, z.shape[2] * z.shape[3], whole, group, "joint")
+    loss = balanced(b, ok, halves, whole)
     with torch.no_grad():
         copy = F.cosine_similarity(ready(b["jepa_now"]).float().expand_as(z), z, dim=-1, eps=1e-6) * w
-        return dict(jepa_joint_sum=loss, jepa_joint_n=ratios(b, ok), jepa_joint_cos=cos.mean(2).sum(), jepa_joint_copy_cos=copy.mean(2).sum())
+        return dict(jepa_joint_sum=loss, jepa_joint_n=ratios(b, ok, whole), jepa_joint_cos=cos.mean(2).sum(), jepa_joint_copy_cos=copy.mean(2).sum())
 
 
 # ---------- The same loss in the LM (--jepa-lm-queries) ----------
@@ -760,7 +842,7 @@ def lm_terms(b, share=0.0) -> dict:
     joint_terms', added over the frames of lm_ok (jepa_lm_n: their number). In float32, whatever the caller's autocast. For the log: the
     change's squared errors and sizes, of all cells, of the fifth that changes most, and apart for the samples whose rows do not read their
     FAST tokens (hidden) and those that do (seen)."""
-    ask, ok = b["jepa_lm"], lm_ok(b)
+    ask, ok, whole = b["jepa_lm"], lm_ok(b), b.get("jepa_lm_whole")
     if isinstance(ask, Picked):            # the samples with rows alone; the others' terms are 0
         ok, b = ok.index_select(0, ask.at), {**b, **{k: ready(b[k]).index_select(0, ask.at) for k in OF_SAMPLES if k in b}}
     p, x, delta, w = ask.part, ask.take(), ready(b["jepa_delta"]).float(), ok[..., None].float()
@@ -769,11 +851,11 @@ def lm_terms(b, share=0.0) -> dict:
         shaped = lambda t: t.unflatten(-1, (N_FUTURE, p.dim)).transpose(1, 2)
         pred, err_joint = shaped(p.change(h)), None
         if p.joint is not None and "jepa_both" in b:
-            err_joint = joint_terms(shaped(p.joint(h)), b, ok)["jepa_joint_sum"]
+            err_joint = joint_terms(shaped(p.joint(h)), b, ok, whole)["jepa_joint_sum"]
     err, size = (pred - delta).pow(2).sum(-1) * w, delta.pow(2).sum(-1) * w
-    k = sample_cap(b, ok, size, p.tokens * p.dim)
+    k = sample_cap(b, ok, size, p.tokens * p.dim, whole and whole.cap["change"])
     pair = (err, size) if k is None else (err * k[..., None], size * k[..., None])
-    total = balanced(b, ok, lambda part: explained(*((x * part[..., None]).sum((0, 2)) for x in pair), part.sum(0).float() * p.tokens * p.dim))
+    total = balanced(b, ok, lambda part, group: pooled(*pair, part, p.tokens * p.dim, whole, group), whole)
     keep_sources(b, "jepa_lm_fvu", err.detach(), size, ask.at if isinstance(ask, Picked) else None)
     out = dict(jepa_lm_sum=total if err_joint is None else (1 - share) * total + share * err_joint)
     with torch.no_grad():
@@ -782,7 +864,7 @@ def lm_terms(b, share=0.0) -> dict:
         for m, k in {"": torch.ones_like(size), "_moving": top, "_hidden": (coded & ask.hide)[:, None, None], "_seen": (coded & ~ask.hide)[:, None, None]}.items():
             for name, t in dict(num=err * k, den=size * k).items():
                 out.update({f"jepa_lm_{name}{m}{f}": t[:, f].sum() for f in range(N_FUTURE)})
-        out.update(jepa_lm_n=ratios(b, ok), jepa_lm_frames=ok.sum().float())
+        out.update(jepa_lm_n=ratios(b, ok, whole), jepa_lm_frames=ok.sum().float())
     return out
 
 
@@ -842,7 +924,8 @@ def lm_gradients(vla, b, share=0.0, n=2):
 # ---------- train.py ----------
 OFF = dict(jepa_future=0, jepa_tokens=64, jepa_model=DEFAULT_MODEL, jepa_weight=0.1, jepa_action_warm_steps=1000, jepa_look=1, jepa_bidir=0.0,
            jepa_joint=0.0, jepa_lm_queries=0.0, jepa_lm_warmup=1000, jepa_lm_layer=-6, jepa_lm_hide_fast=0.5, jepa_clean_action=0.0, jepa_blind_text=0.5,
-           jepa_target_layer=0, jepa_steps="", jepa_side=0, jepa_compile=0, jepa_async_stream=0, jepa_human_weight=None, jepa_sample_cap=0.0)       # train.py's defaults
+           jepa_target_layer=0, jepa_steps="", jepa_side=0, jepa_compile=0, jepa_async_stream=0, jepa_human_weight=None, jepa_sample_cap=0.0,
+           jepa_global_denom=0)       # train.py's defaults
 
 
 def add_arguments(ap):
@@ -861,6 +944,9 @@ def add_arguments(ap):
                    help="1 or more (try 4): in the FVU of the change, a sample whose change is above so many times the median of its group (robots, human video) in the "
                         "micro-batch counts as if it were that large, so that one turning head does not fill the loss. The logged FVU stays that of the whole "
                         "changes. 0: off")
+    g.add_argument("--jepa-global-denom", type=int, default=OFF["jepa_global_denom"], choices=[0, 1],
+                   help="1: the ratios of these losses (and the medians of --jepa-sample-cap) are over the whole step's samples on all GPUs, so that they do not depend on which "
+                        "samples share a micro-batch: --balance-ranks and --lm-nograd-split then leave the loss as it is. 0: a ratio for each micro-batch, as before 2 January. A run keeps it")
     g.add_argument("--jepa-tokens", type=int, default=OFF["jepa_tokens"], help="rows, a square grid over the picture: 64 is 8 x 8; each predicts both frames")
     g.add_argument("--jepa-look", type=int, default=OFF["jepa_look"], choices=[0, 1],
                    help="1: each row starts from what the LM sees in the row's own cell of the current picture. 0: as before 29 Dec (evening), rows that all start "
@@ -924,7 +1010,7 @@ def settle_arguments(a, error):
     for k in ("jepa_joint", "jepa_lm_queries", "jepa_clean_action"):
         if getattr(a, k) and not a.jepa_future:
             error(f"--{k.replace('_', '-')} needs --jepa-future 1")
-    for k in ("jepa_target_layer", "jepa_steps", "jepa_side", "jepa_compile", "jepa_async_stream"):
+    for k in ("jepa_target_layer", "jepa_steps", "jepa_side", "jepa_compile", "jepa_async_stream", "jepa_global_denom"):
         if getattr(a, k) and not a.jepa_future:
             error(f"--{k.replace('_', '-')} needs --jepa-future 1")
     if a.jepa_human_weight is not None:
@@ -999,6 +1085,8 @@ def check_resume(a, was: dict):
     fixed, free = differ(("jepa_tokens", "jepa_model", "video_all")), differ(("jepa_weight", "jepa_action_warm_steps"))
     if int(was.get("jepa_side") or 0) != a.jepa_side:       # none: a checkpoint from before the flag, whose encoder had its own size
         fixed.append(f"jepa_side={was.get('jepa_side') or 0}, not {a.jepa_side}")
+    if int(was.get("jepa_global_denom") or 0) != a.jepa_global_denom:          # likewise: a ratio for each micro-batch. Another loss, so never in the middle of a run
+        fixed.append(f"jepa_global_denom={was.get('jepa_global_denom') or 0}, not {a.jepa_global_denom}")
     share = float(was.get("jepa_bidir") or 0)          # none: a checkpoint from before the flag
     if share != a.jepa_bidir:
         free.append(f"jepa_bidir={share:g}, not {a.jepa_bidir:g}")

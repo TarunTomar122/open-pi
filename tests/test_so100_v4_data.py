@@ -911,11 +911,12 @@ def test_a_run_from_other_weights(sim, tokenizer, monkeypatch):
 
 
 
-LEFT_OUT = {"ShunAB/so101_lego_to_plate_v2_3cam", "GeoGebra2/so101-blindness", "JairoEPP/so101_mars_dataset", "jasonmeaux/so101_punching_dataset_with_wrist_cam"}
+LEFT_OUT = {"ShunAB/so101_lego_to_plate_v2_3cam", "GeoGebra2/so101-blindness", "JairoEPP/so101_mars_dataset", "jasonmeaux/so101_punching_dataset_with_wrist_cam",
+            "kamada-riku/so101_pick_toy_v15.1", "kamada-riku/so101_pick_toy_v16"}
 
 
 def test_sets_left_out_by_hand(sim, tmp_path):
-    """The 4 sets give no sample in training or validation under the default per-set rules, and every other set of the store stays."""
+    """The 6 sets give no sample in training or validation under the default per-set rules, and every other set of the store stays."""
     import shutil
 
     import so100_sets

@@ -190,6 +190,19 @@ def test_mirror_left_alone():
     assert np.array_equal(SA.Mirror(empty, 1.0, 0, Codes()).get(0, 3)["image"], flipped(empty.s["image"]))
 
 
+def test_mirror_other_languages():
+    """A text that may name a side in another language is left alone: anything beyond ASCII, and the side words of six languages. An English text without a side is not."""
+    sided = ("Pon el cubo en la caja izquierda", "mueve el brazo a la DERECHA", "mets le cube a gauche", "pose le cube a droite", "Lege den Block nach links", "der linke Becher",
+             "in die rechte Schale", "zet het blok rechts", "coloque o cubo na esquerda", "vire para a direita", "metti il cubo a sinistra", "gira verso destra",
+             "\u5de6\u306e\u7bb1\u306b\u5165\u308c\u308b", "\u043f\u043e\u043b\u043e\u0436\u0438 \u043a\u0443\u0431 \u0441\u043b\u0435\u0432\u0430", "pick up the caf\u00e9 cup")
+    for text in sided:
+        src = Source(text=text)
+        assert same(SA.Mirror(src, 1.0, 0, None).get(0, 3), src.get(0)), text
+    for text in ("put the cube in the box", "Pick up the blue link of the chain", "stack the erect cups", "grab the straight pen", "pon el cubo en la caja", "collect the block"):
+        src = Source(text=text)
+        assert not same(SA.Mirror(src, 1.0, 0, Codes()).get(0, 3), src.get(0)), text
+
+
 def test_mirror_is_the_mirrored_arm():
     """The sign change on normalised numbers is what the loader's normaliser gives a mirrored arm: pan and roll negated in degrees, with the range -hi ... -lo."""
     sys.path.insert(0, str(T2.smoke_data.V2_DATA))
@@ -261,19 +274,19 @@ def test_mirror_rule(capsys):
     """A run with the mirror records which rule leaves samples alone. A checkpoint with another rule, or from before there was one, stops a resume by name; without the mirror on
     both sides nothing is recorded or said."""
     off, on = T.parse_args(V2), T.parse_args([*V2, "--so100-mirror", "0.5"])
-    assert not hasattr(off, "so100_mirror_rule") and on.so100_mirror_rule == SA.MIRROR_RULE == 2
+    assert not hasattr(off, "so100_mirror_rule") and on.so100_mirror_rule == SA.MIRROR_RULE == 3
     before = {k: v for k, v in vars(on).items() if k != "so100_mirror_rule"}
-    for was, n in ((before, 1), (dict(before, so100_mirror_rule=1), 1), (dict(before, so100_mirror_rule=3), 3)):
+    for was, n in ((before, 1), (dict(before, so100_mirror_rule=1), 1), (dict(before, so100_mirror_rule=2), 2), (dict(before, so100_mirror_rule=4), 4)):
         with pytest.raises(SystemExit) as e:
             T.check_resume_args(on, was)
-        assert f"so100_mirror_rule={n}, not 2 (1 mirrors texts with a chess square too" in str(e.value) and "--allow-resume-changes" in str(e.value)
+        assert f"so100_mirror_rule={n}, not 3 (1 mirrors texts with a chess square too" in str(e.value) and "--allow-resume-changes" in str(e.value)
     T.check_resume_args(on, dict(vars(on)))
     T.check_resume_args(off, dict(vars(off)))
     assert SA.check_resume(off, before) == ["so100_mirror=0.5, not 0"] and SA.check_resume(on, vars(off)) == ["so100_mirror=0, not 0.5"]
     on.allow_resume_changes = True
     capsys.readouterr()
     T.check_resume_args(on, before)
-    assert "WARNING --allow-resume-changes: the checkpoint was made with so100_mirror_rule=1, not 2" in capsys.readouterr().out
+    assert "WARNING --allow-resume-changes: the checkpoint was made with so100_mirror_rule=1, not 3" in capsys.readouterr().out
 
 
 def test_mirror_run():

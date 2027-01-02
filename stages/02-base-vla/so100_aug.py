@@ -17,11 +17,14 @@ SHIFT, SPAN = np.array([0.40, 0.15, 0.25, 0.60, 1.00]), np.array([0.40, 0.16, 0.
 JITTER = "OPI_V2_IMAGE_JITTER"
 # --so100-mirror. PICTURES: every picture a v2 sample can hold, [..., H, W, 3]. MIRROR: the slots that count the other way in a mirror, shoulder_pan
 # and wrist_roll. The other three turn in the arm's own upright plane, which a mirror keeps, and so does how far the jaw is open. SIDED: texts that a
-# mirror makes untrue: a side, or a square of a chess board ("e2 to e4", "e2e4"), which a mirror puts on another file. PLACED: what names a place in the picture or a side, and is not turned here.
+# mirror makes untrue: a side, or a square of a chess board ("e2 to e4", "e2e4"), which a mirror puts on another file. FOREIGN: texts that may name a side in another
+# language, as some owners of so100_v4 write: anything beyond ASCII (also an English text with a curly quote: it only loses its mirror), and the side words of Spanish,
+# Portuguese, French, Italian, German and Dutch. PLACED: what names a place in the picture or a side, and is not turned here.
 PICTURES = ("image", "past_images", "video_frames", "future_images", "wrist_image", "wrist_left_image", "wrist_right_image")
 MIRROR = [0, 4]
 SIDED = re.compile(r"left|right|clockwise|letter|word|\b(?:[a-hkqrn]?x?[a-h][1-8])+\b")          # with a piece's letter or a capture too: "nf3", "qxd4"
-MIRROR_RULE = 2     # which samples --so100-mirror leaves alone, in the run's arguments: 2 since 31 December, with the squares; none there: 1, sides alone. Count up with every change
+FOREIGN = re.compile(r"[^\x00-\x7f]|izquierd|derech|gauche|droite|link[es]|recht[es]|esquerd|direit|sinistr|destr")
+MIRROR_RULE = 3     # which samples --so100-mirror leaves alone, in the run's arguments: 3 since 2 January, with FOREIGN; 2 from 31 December, with the squares; none there: 1, sides alone. Count up with every change
 PLACED = ("reason", "boxes", "box", "points", "masks")
 FLAT = 3.0          # --so100-cam-drop: a wrist picture whose pixels spread less shows nothing (v2_frames.WRIST_BLANK_STD, 5, before the colour jitter)
 
@@ -56,7 +59,7 @@ class Mirror:
     draw decides for all of a sample: the current, past, future (V-JEPA 2's targets are made from them later) and wrist pictures are flipped,
     shoulder_pan and wrist_roll change sign in the state, the targets and the previous action, and the FAST codes are made again (codes: actions, robot,
     used slots -> codes). The sign change is exact in the normalised numbers too: the mirrored arm's own range is -hi ... -lo, and relative targets have a
-    symmetric scale. Left as it is: every other robot, a sample without a draw (validation), one whose text names a side, one with anything that names a
+    symmetric scale. Left as it is: every other robot, a sample without a draw (validation), one whose text names a side or may do so in another language (SIDED, FOREIGN), one with anything that names a
     place in the picture (PLACED: reasoning text with its points, boxes), and one whose future comes as ready-made latents, which cannot be flipped."""
 
     def __init__(self, src, p, seed, codes):
@@ -70,7 +73,8 @@ class Mirror:
         if draw is None or s["embodiment"] not in ("so100", "so101") or np.random.default_rng((self.seed, 101, int(draw))).random() >= self.p:
             return False
         ready = s.get("latents") is not None and (s.get("has_video") or s.get("has_clean"))
-        return not (ready or SIDED.search(s["instruction"].lower()) or any(s.get(k) is not None for k in PLACED))
+        text = s["instruction"].lower()
+        return not (ready or SIDED.search(text) or FOREIGN.search(text) or any(s.get(k) is not None for k in PLACED))
 
     def get(self, i, draw=None):
         s = self.src.get(i, draw)
@@ -199,5 +203,5 @@ def check_resume(a, was: dict) -> list[str]:
     """What a resume changes; a checkpoint without the settings had them off."""
     changed = [f"{k}={was.get(k) or off}, not {getattr(a, k) or off}" for k, off in (("so100_state_jitter", 0), ("so100_mirror", 0), ("so100_cam_drop", 0), ("image_jitter", None)) if (was.get(k) or off) != (getattr(a, k) or off)]
     if a.so100_mirror and was.get("so100_mirror") and (was.get("so100_mirror_rule") or 1) != MIRROR_RULE:
-        changed.append(f"so100_mirror_rule={was.get('so100_mirror_rule') or 1}, not {MIRROR_RULE} (1 mirrors texts with a chess square too, 2 leaves them alone)")
+        changed.append(f"so100_mirror_rule={was.get('so100_mirror_rule') or 1}, not {MIRROR_RULE} (1 mirrors texts with a chess square too, 2 leaves them alone, 3 also texts in other languages that may name a side)")
     return changed

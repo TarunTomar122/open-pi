@@ -127,6 +127,12 @@ class Dist:
     def max(self, xs):
         return self._reduce(xs, tdist.ReduceOp.MAX)
 
+    def add(self, t):
+        """The tensor t added up over the GPUs, in place. On a GPU it goes over NCCL in the step's own stream, so the CPU does not wait for it, as sum() would."""
+        if self.on:
+            tdist.all_reduce(t)
+        return t
+
     def gather(self, obj):
         """Every rank's obj, in rank order."""
         if not self.on:

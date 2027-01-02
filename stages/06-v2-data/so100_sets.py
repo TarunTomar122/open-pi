@@ -14,8 +14,8 @@ checked the same way with Qwen 3.5 397B (so100_audit.py: Ivy's question and rule
   unclear       drop   every episode leaves
 A loose set whose text is the default one still leaves with filter_v2.py's lists (4 sets, 230 episodes).
 Every other rule (filter_v2.py's lists, the calibration check, sources.label_problem) applies as before.
-A set the file does not name is left alone. so100_v4 has no such check: its 4 rows (checked 0) are sets left out by hand after
-the run of 1 January 2027.
+A set the file does not name is left alone. so100_v4 has no such check: its 6 rows (checked 0) are sets left out by hand, 4 after
+the run of 1 January 2027 and 2 on 2 January, kamada-riku's, whose gripper counts the other way (shut at 96, wide open at 58 to 71).
 
 so100_ivy_sets.csv, next to this file, holds the verdicts. To make it again from the labels
 (open-pi-ivy-labels on the Hub, so100_label_check_sets.json):

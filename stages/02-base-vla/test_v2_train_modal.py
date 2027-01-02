@@ -936,12 +936,12 @@ def _here(L, root=None):
 
 def test_mix_cache_name_kept():
     """The launch's mix cache stays valid: the names of its two files are those that the code of before works out for its own launch command, on the
-    same stores, and --allow-stitched-wrists is no part of them, while the settings that are change them. "Before" is $OPI_MIX_REF, or the newest
-    of the two commits below that this repository has (the loader's code is the same in both). A change to the loader on purpose needs a new
+    same stores, and --allow-stitched-wrists is no part of them, while the settings that are change them. "Before" is $OPI_MIX_REF, or the commit
+    below: the base of mix_cache_same.json, whose train.py takes every flag of the launch command. A change to the loader on purpose needs a new
     cache and a new commit here."""
     import test_v2 as T2
     T2.smoke_data.make_v2_root(T2.DATA)
-    refs = [os.environ["OPI_MIX_REF"]] if os.environ.get("OPI_MIX_REF") else ["1755a4e", "b9c165c"]
+    refs = [os.environ["OPI_MIX_REF"]] if os.environ.get("OPI_MIX_REF") else ["ab3d47e"]
     with folder() as tmp, launcher() as (L, _):
         for ref in refs:
             tar = subprocess.run(["git", "archive", ref, "stages", "tools"], cwd=T2.V.REPO, capture_output=True)

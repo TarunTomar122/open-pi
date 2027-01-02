@@ -931,3 +931,5 @@ so100_v4,GeoGebra2/so101-blindness,unclear,drop,50,0,0,0,0,0
 so100_v4,JairoEPP/so101_mars_dataset,unclear,drop,50,0,0,0,0,0
 so100_v4,ShunAB/so101_lego_to_plate_v2_3cam,unclear,drop,121,0,0,0,0,0
 so100_v4,jasonmeaux/so101_punching_dataset_with_wrist_cam,unclear,drop,10,0,0,0,0,0
+so100_v4,kamada-riku/so101_pick_toy_v15.1,unclear,drop,40,0,0,0,0,0
+so100_v4,kamada-riku/so101_pick_toy_v16,unclear,drop,40,0,0,0,0,0

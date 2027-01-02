@@ -5115,6 +5115,7 @@ def test_fixed_val():
         assert all(len({tuple(x) for x in v}) == len(v) for v in s["source"].values())
         dom = [mix.get(int(i))["value"] for i in idx["domain real"]]
         assert len(dom) == 120 and sum(v["success"] for v in dom) == 60 and {v["domain"] for v in dom} == {"real"}
+        assert doc["outcomes"] == dict(real=[60, 60])
         fails = [v for v in dom if not v["success"]]
         assert min(sum(v["episode"] == e for v in fails) for e in {v["episode"] for v in fails}) >= FV.PER_EPISODE
         big = F.large_turns(src["droid"].f, np.arange(len(src["droid"])))

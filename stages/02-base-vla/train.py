@@ -1232,7 +1232,8 @@ def parse_args(argv=None):
                     "GPU's own shards (multigpu.LocalAdamW, V2.md section 6i). The same numbers; on several GPUs those of --fused-adamw")
     ap.add_argument("--flash-attn-impl", default="", choices=["", "FA3", "FA4"], help="the FlashAttention that PyTorch's own switch puts under every attention call "
                     "the bundled one takes (V2.md section 6h). FA4 needs the flash-attn-4 package and a Hopper or Blackwell GPU, FA3 its own build. The start checks "
-                    "its outputs and gradients, and where that fails on any GPU the run says why and keeps the bundled one. Empty: nothing is touched")
+                    "its outputs and gradients, and where that fails on any GPU the run says why and keeps the bundled one. Empty: nothing is touched. FA4 on several GPUs "
+                    "needs OPI_ALLOW_FA4=1: in the drill of 1 January SigLIP's gradient norm was 36%% off with it, which the check at the start does not see")
     ap.add_argument("--no-length-groups", action="store_true",
                     help="keep the image-text micro-batches as drawn, not regrouped by length (same gradient, more padding)")
     ap.add_argument("--pack", type=int, default=None, choices=[0, 1], help="1: the sequences of a micro-batch run through "
@@ -1760,6 +1761,9 @@ def parse_args(argv=None):
     a.run_id = a.run_id or (f"s{a.stage}{'-v2' if a.recipe == 'v2' else ''}{'-video' if a.video else '-jepa' if a.jepa_future else ''}-{a.lm}-"
                             f"{'smoke' if a.smoke else 'test'}")
     a.world = MG.world_size(a.gpus)
+    if a.flash_attn_impl == "FA4" and max(a.world, a.gpus) > 1 and os.environ.get("OPI_ALLOW_FA4") != "1":
+        ap.error("--flash-attn-impl FA4 on several GPUs: on 8 H100s SigLIP's gradient norm at step 1 was 54.8 with it and about 40.3 without (1 January), and nobody "
+                 "knows why. Leave it out, or set OPI_ALLOW_FA4=1 for a test")
     if a.overfit:      # on several GPUs each takes its share of the fixed examples
         a.batch = a.text_batch = a.overfit
         a.micro_batch = a.text_micro_batch = max(1, a.overfit // a.world)
@@ -2063,6 +2067,39 @@ def vit_text_report(*mixes, smoke=False) -> str:
     return "ViT head instruction: " + lines[0]
 
 
+def check_v4(a, src):
+    """A run without $OPI_V2_MIX trains on the mix from before so100_v4 and every other check passes: the store on the disk and no share for it stops the run,
+    unless --allow-mix-drift says that it is meant."""
+    from v2_frames import REASON_SUFFIX, store_root
+    at = Path(store_root(a)) / "so100_v4" / "meta" / "stats.json"
+    if not at.exists() or any(v > 0 and n.removesuffix(REASON_SUFFIX) == "so100_v4" for n, v in src.share.items()):
+        return
+    what = f"so100_v4 is on the disk ({at.parents[1]}) and not in the mix"
+    if not a.allow_mix_drift:
+        raise SystemExit(f"v2: {what}: this is the older mix. Set OPI_V2_MIX to the approved one (v2_frames.MIX_WITH_V4), or pass --allow-mix-drift to train without it "
+                         "on purpose")
+    print(f"WARNING --allow-mix-drift: {what}", flush=True)
+
+
+# --reason-denom is counted before the run and stays for all of it: every so many steps the log says so when they wrote another number of tokens than that. A step of 256
+# writes 137 to 729 (5th to 95th percentile, V2.md, section 6b), so the mean of one log line's 25 steps is only known to 9%, and that of 500 to 2%
+REASON_DRIFT_OVER, REASON_DRIFT = 500, 0.10
+
+
+def reason_drift(seen, denom, step) -> str | None:
+    """What to say when the steps since the last look wrote another number of reasoning tokens than `denom`, by which the loss is divided (--reason-denom; 0: by each step's own).
+    seen: [their tokens, their number], emptied here at each look, once there are REASON_DRIFT_OVER of them."""
+    tokens, steps = seen
+    if not denom or steps < REASON_DRIFT_OVER:
+        return None
+    seen[:] = 0, 0
+    mean = tokens / steps
+    if abs(mean / denom - 1) <= REASON_DRIFT:
+        return None
+    return (f"WARNING step {step}: the last {steps} steps wrote {mean:.1f} reasoning tokens each and --reason-denom is {denom:g}, so the reasoning loss weighs {mean / denom:.2f} "
+            "times what --reason-weight says. Was it counted on another mix?")
+
+
 # What a resume may not change by accident (--allow-resume-changes): the draws, the schedule, the value expert's targets.
 RESUME_ALWAYS = ("seed", "lr_new", "lr_lm", "lr_vision", "lr_new_pre", "freeze_steps", "ramp_steps", "vision_freeze_steps",
                  "vision_ramp_steps", "new_warmup", "decay_frac", "decay_to")
@@ -2341,6 +2378,9 @@ def check_resume_args(a, was_args):
             was, now = was_args.get(k) or 0, getattr(a, k)      # none: off, as before 29 Dec
             if was != now:
                 changed.append(f"{k}={was:g}, not {now:g}")
+    was = was_args.get("flash_attn_impl") or ""                # none: a checkpoint from before the flag
+    if was != a.flash_attn_impl:
+        changed.append(f"flash_attn_impl={was or 'none'}, not {a.flash_attn_impl or 'none'} (the attention kernels of every step)")
     if "text_weight" in was_args and was_args["text_weight"] is not None and not same(was_args["text_weight"], a.text_weight):
         print(f"WARNING text_weight was {was_args['text_weight']:g} in the checkpoint, now {a.text_weight:g} "     # allowed: made to change
               f"(--text-weight {was_args['text_weight']:g} keeps it)", flush=True)
@@ -2772,6 +2812,7 @@ def train(a, dist):
             # Missing stores hand their shares to the ones that are here: refuse a mix far from the approved one.
             from v2_frames import check_drift
             phases = {"main mix": src, **({"cool-down": src.cooldown()} if cooldown_start(a) is not None else {})}
+            check_v4(a, src)
             print(check_drift(phases, a.allow_mix_drift), flush=True)
             if a.wrist:
                 from v2_frames import check_stitched
@@ -3379,6 +3420,8 @@ def train(a, dist):
               f"weight {a.jepa_weight:g}; the actions of a growing share of the samples read them, {JF.open_share(10 ** 9, 0):g} from step {a.jepa_from + a.jepa_action_warm_steps}; "
               + (f"in {a.jepa_bidir:g} of the samples with actions the rows read the actions too (--jepa-bidir); " if a.jepa_bidir else "") + "no Wan encoder, "
               f"expert recomputed {'yes' if vla.expert.checkpoint else 'no'}" + ("; the frozen encoder runs on a CUDA stream of its own (--jepa-async-stream)" if jepa_beside else ""), flush=True)
+        if a.jepa_global_denom:
+            print("future, ratios: over the samples of the whole step on every GPU, so the same however the draws are shared out (--jepa-global-denom)", flush=True)
         if a.jepa_joint:
             print(f"future, joint target: a second head on these rows predicts now and each future frame encoded as one clip; {a.jepa_joint:g} of the weight, "
                   f"in full from step {a.jepa_joint_from + a.jepa_action_warm_steps} (--jepa-joint)", flush=True)
@@ -3453,6 +3496,7 @@ def train(a, dist):
     sums.update({k: 0.0 for k in FR.keys(a)})
     v2acc, by_source = {}, {}
     n_bad = bad_run = replaced = n_replaced = 0      # steps left out (in all, in a row); unreadable samples replaced
+    written = [0, 0]                                 # reason_drift's: the reasoning tokens of the steps since it last looked, and their number
     cuts = [0, 0]                                    # CUTS since the last log line
     NBINS = 4
     vbins = np.zeros((2, NBINS))      # the video loss by action noise level: sums, token counts
@@ -3669,7 +3713,16 @@ def train(a, dist):
                         rb = [v2t.ready(b) for b in rb]
                 if jenc is not None:
                     joint, ask_lm = JF.joint_share(a, step), bool(a.jepa_lm_queries) and not frozen      # the LM stands still after --freeze-backbone-at
-                    n_jepa, *n_lm = dist.sum([JF.count(rb, human=a.jepa_human_weight), *([JF.count(rb, JF.lm_ok, a.jepa_human_weight)] if ask_lm else [])])
+                    if a.jepa_global_denom:      # every micro-batch's targets first: the step's ratios divide by all of them, on every GPU
+                        k = 2 * JF.N_FUTURE
+                        got = dist.sum([x for ok in (JF.frame_ok, *([JF.lm_ok] if ask_lm else [])) for x in JF.frames_by_kind(rb, ok)])
+                        n_jepa, *n_lm = (JF.whole_count(got[i:i + k], a.jepa_human_weight) for i in range(0, len(got), k))
+                        if rb_gpu is None:
+                            rb_gpu = [to_device(dict(b, **V.host_parts(b, bool(a.sparse_last_lm))) if a.pack else b, device) for b in rb]
+                        rb_gpu = [b if "jepa_delta" in b else JF.with_targets(b, jenc, joint=bool(a.jepa_joint), stream=jepa_beside) for b in rb_gpu]
+                        whole = JF.over_step(rb_gpu, dist, a.batch, a.jepa_sample_cap)
+                    else:
+                        n_jepa, *n_lm = dist.sum([JF.count(rb, human=a.jepa_human_weight), *([JF.count(rb, JF.lm_ok, a.jepa_human_weight)] if ask_lm else [])])
                     jacc = dict.fromkeys(jepa_keys, 0.0)
                 if a.offline_recap_frac:
                     for k, v in zip(FR.RECAP_KEYS, dist.sum(FR.counts(rb))):
@@ -3719,6 +3772,8 @@ def train(a, dist):
                         b = W.encode_video(b, venc, (vla.video.lat_mean, vla.video.lat_std))
                     if jenc is not None:     # what V-JEPA 2 sees in the future frames, for the loss alone (no graph)
                         b = dict(b if "jepa_delta" in b else JF.with_targets(b, jenc, joint=bool(a.jepa_joint), stream=jepa_beside), jepa_open=JF.open_rows(b, step, a.jepa_action_warm_steps, a.seed, a.jepa_from))
+                        if a.jepa_global_denom:
+                            b.update(whole)
                         if a.jepa_human_weight is not None:
                             b.update(jepa_human=V.up(JF.human_rows(b), device), jepa_human_weight=a.jepa_human_weight)
                         if a.jepa_sample_cap:
@@ -3970,6 +4025,10 @@ def train(a, dist):
                     if sums["neg_n"]:      # perturbed-action negatives: how many, and E[Q(s, a)] - E[Q(s, a~)]
                         extra.update(action_negatives=round(sums["neg_n"] / max(sums["value_samples"], 1), 4),
                                      action_neg_q_gap=round(sums["neg_gap"] / sums["neg_n"], 5))
+                    if not agg.get("frozen"):      # a backbone that stands still writes nothing
+                        written[:] = written[0] + sums["reason_tok"], written[1] + agg["n"]
+                    if said := reason_drift(written, a.reason_denom, step):
+                        print(said, flush=True)
                 if a.video:
                     extra["grad_norm_video_parts"] = round(agg.get("gnorm_video", 0.0) / agg["n"], 4)
                     extra["video_share"] = round(sums["with_video"] / max(sums["robot"], 1), 4)

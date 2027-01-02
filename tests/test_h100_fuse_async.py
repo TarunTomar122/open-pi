@@ -61,7 +61,7 @@ from test_lm_nograd_split import MIXES, S, TERMS, WEIGHT, batch, far, installed 
 fixture, parametrize = pytest.fixture, pytest.mark.parametrize
 REF = os.environ.get("OPI_FUSE_REF", "59cdfc5")
 NEW = {"fuse_text_lm", "async_opt_sync"}
-LATER = {"offline_recap_frac", "offline_recap_drop", "offline_recap_min_eps", "grasp_event_weight", "grasp_event_horizon"}      # frontier.py's, which came after REF too
+LATER = {"offline_recap_frac", "offline_recap_drop", "offline_recap_min_eps", "grasp_event_weight", "grasp_event_horizon", "jepa_global_denom"}      # frontier.py's and the step-wide ratios, which came after REF too
 FAR = {}                                 # the largest differences that the tests below measured, printed at the end
 
 

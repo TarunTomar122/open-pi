@@ -642,7 +642,7 @@ def test_off_is_before(runs, before, procs):
     assert "lm_nograd_rows" not in json.dumps(now) and "FlashAttention:" not in out and "forward only" not in out
     assert new["args"]["lm_nograd_split"] == 0 and new["args"]["flash_attn_impl"] == ""
     assert set(new["args"]) - set(old["args"]) == {"lm_nograd_split", "flash_attn_impl", "drop_libero_grounding", "diag_breakdown", "fuse_text_lm", "async_opt_sync", "offline_recap_frac",
-                                                   "offline_recap_drop", "offline_recap_min_eps", "grasp_event_weight", "grasp_event_horizon"}
+                                                   "offline_recap_drop", "offline_recap_min_eps", "grasp_event_weight", "grasp_event_horizon", "jepa_global_denom"}
     FAR[f"off against {REF}, {procs} process(es)"] = f"{len(new['model'])} tensors and {len(now)} log lines the same bit for bit"
 
 
@@ -687,8 +687,9 @@ def test_a_run_takes_it_up_and_freezes(runs):
 
 
 @parametrize("procs", [1, 2])
-def test_a_run_asks_for_fa4(runs, procs):
-    """No GPU: a warning that says why, and the run without the flag, bit for bit."""
+def test_a_run_asks_for_fa4(runs, monkeypatch, procs):
+    """No GPU: a warning that says why, and the run without the flag, bit for bit. On two processes it needs OPI_ALLOW_FA4=1."""
+    monkeypatch.setitem(T2.ENV, "OPI_ALLOW_FA4", "1" if procs > 1 else "0")
     flags = (*BASE, "--val-every", "0")
     _, rows_, a = runs(f"fa4-off-{procs}", *flags, procs=procs, **V2)
     out, same, b = runs(f"fa4-on-{procs}", *flags, "--flash-attn-impl", "FA4", procs=procs, **V2)

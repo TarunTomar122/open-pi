@@ -102,12 +102,13 @@ def digest(sets: dict) -> str:
 
 def build(mix, sizes: dict | None = None, deg: float = 45.0, drawn=()) -> dict:
     """The index of a validation mix. drawn: the ordinary validation's sample numbers (set "mix"). "short" names every
-    source or domain with fewer frames than asked, and what it has."""
+    source or domain with fewer frames than asked, and what it has; "outcomes" each domain's frames of won and of lost episodes (the kit of the long
+    run stops on a paired domain without one of them). Neither is in the hash."""
     from v2_frames import large_turns
     n = {**SIZES, **(sizes or {})}
     rows = {name: Rows(s) for name, s in zip(mix.names, mix.sets)}
     at = lambda name, k: [[int(rows[name].ep[i]), int(rows[name].row[i])] for i in k]
-    sets, short = dict(source={}, domain={}, turn={}, reason={}, mix=[]), {}
+    sets, short, outcomes = dict(source={}, domain={}, turn={}, reason={}, mix=[]), {}, {}
     plain = [x for x in mix.names if not x.endswith(REASON)]
     for name, r in rows.items():
         what = "source" if name in plain else "reason"
@@ -138,6 +139,7 @@ def build(mix, sizes: dict | None = None, deg: float = 45.0, drawn=()) -> dict:
             for x, m in evenly({x: len(k) for x, k in p.items()}, half[w]).items():
                 got.setdefault(x, []).extend(at(x, p[x][:m]))
         sets["domain"][d] = {x: v for x, v in got.items() if v}
+        outcomes[d] = [half[True], half[False]]
         if sum(half.values()) < n["domain"]:
             short[f"domain {d}"] = sum(half.values())
 
@@ -152,7 +154,7 @@ def build(mix, sizes: dict | None = None, deg: float = 45.0, drawn=()) -> dict:
     for i in drawn:
         k, j = mix.locate(int(i))
         sets["mix"].append([mix.names[k], *at(mix.names[k], [j])[0]])
-    return dict(version=VERSION, seed=SEED, sizes=n, turn_deg=float(deg), short=short, sets=sets, hash=digest(sets))
+    return dict(version=VERSION, seed=SEED, sizes=n, turn_deg=float(deg), short=short, outcomes=outcomes, sets=sets, hash=digest(sets))
 
 
 def groups(doc: dict) -> dict[str, list]:
