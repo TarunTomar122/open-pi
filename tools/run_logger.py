@@ -69,17 +69,24 @@ class RunLogger:
 
         idx = self.dir / "samples" / "index.json"
         self._samples = json.loads(idx.read_text()) if idx.exists() else {"checkpoints": []}
-        self._metrics = open(self.dir / "metrics.jsonl", "a", buffering=1)
+        metrics = self.dir / "metrics.jsonl"
+        self._metrics = open(metrics, "a", buffering=1)
+        if resuming and self._metrics.tell():
+            with metrics.open("rb") as f:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    self._metrics.write("\n")
         self.status(self._last_step() if resuming else 0, "training")
 
     def _last_step(self):
         last = 0
         try:
-            for line in open(self.dir / "metrics.jsonl"):
-                try:
-                    last = max(last, int(json.loads(line)["step"]))
-                except (ValueError, KeyError):
-                    pass
+            with open(self.dir / "metrics.jsonl") as f:
+                for line in f:
+                    try:
+                        last = max(last, int(json.loads(line)["step"]))
+                    except (ValueError, KeyError):
+                        pass
         except OSError:
             pass
         return last
