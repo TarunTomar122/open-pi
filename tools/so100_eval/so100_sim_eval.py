@@ -385,7 +385,7 @@ def score(a, policy: Server | None, units: str) -> dict:
         print("note: no wrist picture is sent" + ("" if a.no_wrist else ": this checkpoint was trained without the wrist camera"), flush=True)
     settings = dict(units=units, exec_steps=a.exec_steps, blend=a.blend, view=a.view, backend=a.backend, seconds=a.seconds, wrist=wrist, layouts=[a.layout_start, a.layouts],
                     seeds=a.seeds, hz=policy.hz if policy else E.CONTROL_HZ, arm=f"mujoco_menagerie {E.MENAGERIE[:10]} robotstudio_so101" if a.backend == "mujoco" else "stub")
-    server = {k: info.get(k) for k in ("ckpt", "run_id", "step", "weights", "lm", "precision", "flow_steps", "stats_sha256", "so100_scale")} | dict(v2=v) if info else None
+    server = {k: info.get(k) for k in ("ckpt", "run_id", "step", "weights", "lm", "precision", "flow_steps", "stats_sha256", "so100_scale", "so100_finetune")} | dict(v2=v) if info else None
     total, episodes, clips, t0 = len(a.tasks) * len(a.seeds) * a.layouts, [], [], time.time()
     print(f"== SO-101 sim | {(server or {}).get('ckpt', 'scripted hand')} step {(server or {}).get('step', 0)} | {len(a.tasks)} tasks x {a.layouts} layouts x seeds {a.seeds} | "
           f"{a.exec_steps} of {ROWS} rows, blend {a.blend:g} | {units} | {out}", flush=True)

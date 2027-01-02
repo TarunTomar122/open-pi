@@ -285,6 +285,7 @@ def test_wan_checkpoint_and_no_holdout():
     assert rep["ready"] is None and "NOT CHECKED" in said and "--clean-latent skip" in rep["serve"] and rep["arm"]["gripper_state"] == [0, 90] and "raw ones" in said
     pol = policy(out / "policy.pt", clean_latent="skip")
     assert pol.info["v2"]["clean_latent"] == "skipped"
+    assert policy(out / "policy.pt").info["v2"]["clean_latent"] == "skipped"          # without the flag too: the checkpoint says how it was adapted
     got = pol.act_v2(np.zeros((256, 256, 3), np.uint8), C.to_slots([0, -60, 50, 40, 0, 40]), "x", np.zeros((8, 7), np.float32), np.zeros((5, 256, 256, 3), np.uint8), np.zeros(5, bool))
     assert np.isfinite(got["chunk_raw"]).all() and got["nonfinite"] == 0
     # as a program, with worker processes, and in the half precision of a graphics card

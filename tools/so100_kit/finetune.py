@@ -519,7 +519,7 @@ def main(argv=None) -> int:
     if test:
         got["after"] = check(new)                        # with the weights that are saved
     out.mkdir(parents=True, exist_ok=True)
-    args["so100_finetune"] = dict(demos=len(train), held_out=len(test), steps=a.steps, batch=a.batch, seed=a.seed, base_ema=a.ema)
+    args["so100_finetune"] = dict(demos=len(train), held_out=len(test), steps=a.steps, batch=a.batch, seed=a.seed, base_ema=a.ema, **(dict(clean_latent="skip") if clean else {}))
     save(out / "policy.pt", vla, args, step)
     ready = verdict(got) if test else None
     serve = (f"uv run stages/02-base-vla/sim_server.py --ckpt {out / 'policy.pt'} --robot {a.arm} --so100-arm {a.units}" + (" --clean-latent skip" if clean else "") + " --port 8000")

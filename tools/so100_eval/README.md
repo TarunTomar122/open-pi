@@ -6,7 +6,9 @@ It scores a run-v2 checkpoint in a closed loop on a simulated SO-101: `sim_serve
 |---|---|
 | `so100_env.py` | the arm, the table, six tasks with seeded layouts, the success rules, a scripted hand; a second backend without physics for tests |
 | `so100_sim_eval.py` | the client of `stages/02-base-vla/sim_server.py`: pictures, history, chunks, `results.json`, `rollouts.mp4` |
+| `record_sim_demos.py` | demos of the scripted hand as a LeRobot folder, for `tools/so100_kit/finetune.py` |
 | `test_so100_sim_eval.py` | CPU tests against the training code and a real `sim_server.py` |
+| `test_record_sim_demos.py` | CPU tests from the demos through `finetune.py` and `sim_server.py` to a score |
 
 None of these files is read by the loader or the mix cache, so they change no cache name.
 
@@ -37,6 +39,21 @@ uv run tools/so100_eval/so100_sim_eval.py --ckpt <final.pt> --robot-store "$OPI_
 - The simulator takes about 1 second per episode of the scripted hand on a laptop; with a model the time is nearly all policy calls, up to 38 per episode at the default of 4 executed rows.
 
 Settings worth comparing, each on the same layouts: `--exec-steps 2`, `--blend 0.3` (mixes a new chunk with what earlier chunks said of the same moment, in the six joints), `--no-wrist`, `--view side|top`, `--server-args="--reasoning on"`. The output folder's name holds them all, and a folder with results is never overwritten.
+
+## Rehearse the fine-tune
+
+The whole way of section 6 of `tools/so100_kit/README.md`, with the simulated arm in place of a real one: record, fine-tune, score on layouts that were not recorded.
+
+```bash
+uv run tools/so100_eval/record_sim_demos.py --out sim_demos --task cube_in_bowl --episodes 12
+uv run tools/so100_kit/finetune.py --ckpt final.pt --ema --data sim_demos --out sim_arm
+uv run tools/so100_eval/so100_sim_eval.py --ckpt sim_arm/policy.pt --tasks cube_in_bowl --layout-start 100 --layouts 20
+```
+
+- Score the model before it on the same layouts: `--ckpt final.pt --server-args="--ema"`. `policy.pt` takes no `--ema`: it has one set of weights.
+- `sim_demos/meta/sim_record.json` lists the recorded layouts. An episode in which the scripted hand fails is left out and the next layout is tried.
+- Give `--view` and `--units` alike to the recorder and to the evaluator, and `--units` to `finetune.py` too.
+- A good score shows that the steps fit together and that a few demos teach this table. It says nothing about a real arm.
 
 ## The arm
 
@@ -115,6 +132,7 @@ On a real arm: calibrate with LeRobot's present routine, start folded with the j
 
 ```bash
 uv run --python 3.12 tools/so100_eval/test_so100_sim_eval.py
+uv run --python 3.12 tools/so100_eval/test_record_sim_demos.py
 ```
 
 They need the Qwen3 tokenizer in the Hugging Face cache, as `test_v2.py` does. Without the arm's files the MuJoCo tests are skipped, and the rest runs on the stub.

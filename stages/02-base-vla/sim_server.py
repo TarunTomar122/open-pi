@@ -81,7 +81,7 @@ A run-v2 checkpoint (V2.md, section 5d) takes, in the same body, the client's pa
                              one picture
               A checkpoint trained with --action-latent 1 (V2.md, section 5g) also reads the Wan latent of
               the current frame, which the server encodes itself:
-                --clean-latent auto|skip   auto (default): as trained; skip: without it (no VAE needed)
+                --clean-latent auto|skip   auto (default): as trained (or as finetune.py adapted it); skip: without it (no VAE needed)
               One trained with --jepa-bidir above 0 (section 5n) can also serve with rows that read the actions:
                 --jepa-bidir-serve 0|1     0 (default): the actions read the rows and the rows no action, as in the
                                      other training samples; 1: both ways
@@ -565,6 +565,7 @@ def load_model(args):
                      trained=a.get("fast_settings"), fast_files=a.get("fast_files"), key_stats=a.get("key_stats"), quality_start=a.get("quality_start"), fail_policy=a.get("fail_policy"),
                      latent={k: a.get(k) for k in ("video_encoder", "latent_stats", "latent_stats_used", "video_augment")},
                      **(dict(jepa_bidir=float(a["jepa_bidir"])) if a.get("jepa_future") and a.get("jepa_bidir") else {}),
+                     **(dict(so100_finetune=a["so100_finetune"]) if a.get("so100_finetune") else {}),      # adapted by tools/so100_kit/finetune.py
                      **(dict(offline_recap=float(a["offline_recap_frac"])) if a.get("offline_recap_frac") else {}))
 
 
@@ -942,6 +943,9 @@ class Policy:
         "skip" hides the latent, as in training's samples without one, for a machine without the VAE."""
         self.latent, self.latent_stats = False, None
         route = self.vla.video is not None and self.vla.video.action_latent
+        if route and mode == "auto" and (self.info.get("so100_finetune") or {}).get("clean_latent") == "skip":
+            print("finetune.py adapted this checkpoint without the clean latent: served without it", flush=True)
+            mode = "skip"
         self.vla.skip_clean_latent = route and mode == "skip"
         if self.vla.jepa is not None:        # its rows run beside the actions, as in training: no V-JEPA 2 and no Wan encoder here
             self.info["v2"]["jepa_future"] = self.vla.jepa.tokens
