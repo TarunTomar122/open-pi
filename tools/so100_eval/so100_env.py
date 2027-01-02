@@ -20,6 +20,11 @@ what a row is in training: the last command of its window (06-v2-data/convert.py
 Two backends with the same tasks, layouts and success rules: MujocoEnv, and StubEnv, which has the arm's
 geometry but no physics and draws a plan of the table (for tests, no download, no graphics).
 
+The evaluator's scene is the default and does not change. Two options, both off, change what MujocoEnv shows:
+  room_closed=True             adds the wall ahead of the arm and a ceiling. Without them the wrist camera, when it looks up or ahead, sees black
+  rand=random_scene(...)       one drawn scene for one layout: surfaces, light, cameras, arm and object colours and sizes, extra objects, friction,
+                               motor gain and the scripted hand's tilt and speed. sim_gen.py makes training episodes with it
+
   uv run tools/so100_eval/so100_env.py --fetch      # the arm's files (23 MB), once, where there is internet
   uv run tools/so100_eval/so100_env.py --signs      # each joint's direction, measured on the model
 """
@@ -30,7 +35,7 @@ import hashlib
 import os
 import sys
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -213,10 +218,11 @@ TASKS = {
 }
 
 
-def layout(task: str, lid: int) -> dict:
+def layout(task: str, lid: int, spec: Task | None = None) -> dict:
     """Where everything starts in layout `lid` of a task: the same numbers on every machine. Object and place lie 16 ... 24 cm from
-    the pan axis, within 55 degrees to either side, apart from each other and from the jaws of the folded arm, which starts within 2 degrees of START."""
-    t = TASKS[task]
+    the pan axis, within 55 degrees to either side, apart from each other and from the jaws of the folded arm, which starts within 2 degrees of START.
+    spec: the task with other sizes (random_scene); its places then keep their distance by those."""
+    t = spec or TASKS[task]
     rest, mount = fk(START)["tip"][:2], np.array([0.17, 0.055])          # the folded arm's jaws and its wrist camera
     g = np.random.default_rng(int.from_bytes(hashlib.sha256(f"so100-eval 1|{task}|{lid}".encode()).digest()[:8], "little"))
 
@@ -233,6 +239,185 @@ def layout(task: str, lid: int) -> dict:
     arm = START + np.r_[g.uniform(-2, 2, 5) * [1, 0.5, 0.5, 1, 1], 0]
     return dict(task=task, layout=int(lid), thing=[*obj.tolist(), float(yaw[0])], place=place.tolist(),
                 other=[*other.tolist(), float(yaw[1])] if t.other else None, arm=arm.tolist())
+
+
+# ---------- drawn scenes, for training data ----------
+BACKGROUNDS = Path(__file__).resolve().parents[1] / "sim_practice" / "backgrounds"          # photos of tables (Poly Haven, CC0), see backgrounds.py there
+COLOURS = {"red": (0.80, 0.10, 0.08), "blue": (0.10, 0.25, 0.80), "green": (0.15, 0.60, 0.20), "yellow": (0.95, 0.80, 0.10), "orange": (0.95, 0.47, 0.05),
+           "purple": (0.45, 0.15, 0.65), "pink": (0.95, 0.50, 0.68), "white": (0.93, 0.93, 0.90), "black": (0.06, 0.06, 0.07), "brown": (0.40, 0.23, 0.11),
+           "grey": (0.45, 0.46, 0.48)}
+PLAIN = {"cube_in_bowl": ("red", "white"), "brick_in_bin": ("yellow", "grey"), "cube_on_plate": ("green", "blue"), "ball_in_bowl": ("orange", "white"),
+         "red_not_blue": ("red", "white"), "cube_on_square": ("blue", "green")}          # the colours of TASKS, by name: the object's, the place's
+_INTO = ("put the {c} THING in the {p} PLACE", "grab the {c} THING and drop it into the {p} PLACE", "place the {c} THING inside the {p} PLACE",
+         "move the {c} THING into the {p} PLACE", "take the {c} THING and put it in the {p} PLACE", "pick the {c} THING up and put it into the PLACE",
+         "the {c} THING goes in the {p} PLACE")
+_ONTO = ("place the {c} THING on the {p} PLACE", "grab the {c} THING and set it on the {p} PLACE", "move the {c} THING onto the {p} PLACE",
+         "take the {c} THING and put it on the {p} PLACE", "pick up the {c} THING and put it down on the {p} PLACE", "put the {c} THING onto the PLACE",
+         "the {c} THING goes on the {p} PLACE")
+_say = lambda first, rest, thing, place: (first, *(x.replace("THING", thing).replace("PLACE", place) for x in rest))
+PHRASES = {                                      # eight ways to ask; the first is the evaluator's, with the colours of the scene
+    "cube_in_bowl": _say("pick up the {c} cube and place it in the {p} bowl", _INTO, "cube", "bowl"),
+    "brick_in_bin": _say("grasp a lego block and put it in the bin", _INTO, "lego block", "bin"),
+    "cube_on_plate": _say("put the {c} cube on the {p} plate", _ONTO, "cube", "plate"),
+    "ball_in_bowl": _say("pick up the {c} ball and put it in the bowl", _INTO, "ball", "bowl"),
+    "red_not_blue": _say("pick up the {c} cube and place it in the {p} bowl", _INTO, "cube", "bowl"),
+    "cube_on_square": _say("pick up the {c} cube and place it on the {p} square", _ONTO, "cube", "square"),
+}
+
+
+def surface(s: dict) -> np.ndarray:
+    """A drawn surface as a picture, [h, w, 3] uint8, that tiles without a seam."""
+    g, a = np.random.default_rng(s["seed"]), np.array(s["rgb"])
+    if s["kind"] == "plain":
+        pic = np.ones((8, 8, 3)) * a
+    elif s["kind"] == "checker":
+        pic = np.where((np.indices((64, 64)) // 32).sum(0)[..., None] % 2, a, np.array(s["rgb2"]))
+    elif s["kind"] == "noise":                   # soft spots of several sizes between two colours
+        from PIL import Image
+        v = sum(np.asarray(Image.fromarray(g.random((n, n)).astype(np.float32)).resize((256, 256), Image.Resampling.BICUBIC)) / k
+                for k, n in enumerate(s["grains"], 1))
+        v = np.clip((v - v.mean()) / (4 * v.std() + 1e-6) + 0.5, 0, 1)[..., None]
+        pic = a * v + np.array(s["rgb2"]) * (1 - v)
+    else:                                        # the table's part of a photo: above 42% of the height some show their wall
+        from PIL import Image
+        im = Image.open(BACKGROUNDS / s["file"]).convert("RGB")
+        pic = np.asarray(im.crop((0, int(0.42 * im.height), im.width, im.height)).resize((512, 256), Image.Resampling.BICUBIC)) / 255 * a
+    if s["kind"] in ("noise", "photo"):
+        pic = np.concatenate([pic, pic[::-1]])
+        pic = np.concatenate([pic, pic[:, ::-1]], 1)
+    return np.ascontiguousarray(np.clip(255 * pic, 0, 255).astype(np.uint8))
+
+
+def _surface(g, metres, soft=False) -> dict:
+    """Draw one. metres: the range of what one tile covers; soft: pale, as most walls."""
+    kind = str(g.choice(["photo", "plain", "checker", "noise"], p=[0.3, 0.45, 0.05, 0.2] if soft else [0.5, 0.2, 0.1, 0.2]))
+    grey = g.uniform(0.5, 0.95) if soft else g.uniform(0.25, 0.95)
+    tone = lambda spread: np.clip(grey + g.uniform(-spread, spread, 3), 0.05, 1).round(3).tolist()
+    s = dict(kind=kind, seed=int(g.integers(2 ** 31)), metres=round(float(g.uniform(*metres)), 3), rgb=tone(0.1 if soft else 0.18))
+    if kind == "photo":
+        s.update(file=f"bg-{g.integers(16):02d}.jpg", rgb=g.uniform(0.75, 1.1, 3).round(3).tolist())
+    elif kind == "checker":
+        s.update(rgb2=tone(0.3), metres=round(s["metres"] / 4, 3))
+    elif kind == "noise":
+        s.update(rgb2=tone(0.3), grains=[int(x) for x in g.choice([3, 6, 12, 40, 120], 3, replace=False)])
+    return s
+
+
+def view_of(pos, at, roll=0.0, up=(0, 0, 1.0)) -> list[float]:
+    """xyaxes of a camera at pos that looks at `at`, turned by `roll` degrees."""
+    z = np.subtract(pos, at) / np.linalg.norm(np.subtract(pos, at))
+    x = np.cross(up, z)
+    x /= np.linalg.norm(x)
+    y, r = np.cross(z, x), np.radians(roll)
+    return [*(x * np.cos(r) + y * np.sin(r)).tolist(), *(y * np.cos(r) - x * np.sin(r)).tolist()]
+
+
+def in_view(cam: dict, points, margin=0.0) -> bool:
+    """Are all the points in a 4:3 camera's picture, `margin` (a share of the half size) inside its edge?"""
+    x, y = np.reshape(cam["xyaxes"], (2, 3))
+    p = (np.asarray(points, float) - cam["pos"]) @ np.stack([x, y, np.cross(x, y)], 1)
+    half = np.tan(np.radians(cam["fovy"]) / 2)
+    return bool((p[:, 2] < 0).all() and (np.abs(p[:, :2]) <= -p[:, 2:] * half * np.array([4 / 3, 1]) * (1 - margin)).all())
+
+
+def _camera(g, family, see) -> dict:
+    """A place for the main camera: in front of the arm, above it or at its side, with the points `see` in the picture."""
+    while True:
+        at, dist, roll = np.array([0.18, 0, 0.04]) + g.uniform(-0.04, 0.04, 3), g.uniform(0.5, 0.9), g.uniform(-4, 4)
+        if family == "top":
+            lean, turn, up = np.radians(g.uniform(0, 20)), g.uniform(0, 2 * np.pi), (1.0, 0, 0)          # ahead is up, as in VIEWS
+            pos = at + dist * np.array([np.sin(lean) * np.cos(turn), np.sin(lean) * np.sin(turn), np.cos(lean)])
+        else:
+            high, turn, up = g.uniform(0.25, 0.65), np.radians(g.uniform(-35, 35) + (0 if family == "front" else 90 * g.choice([-1, 1]))), (0, 0, 1.0)
+            rise = high - at[2]
+            if rise > 0.85 * dist:
+                continue
+            flat = np.sqrt(dist ** 2 - rise ** 2)
+            pos = np.array([at[0] + flat * np.cos(turn), at[1] + flat * np.sin(turn), high])
+        cam = dict(family=family, pos=pos.tolist(), at=at.tolist(), xyaxes=view_of(pos, at, roll, up), fovy=float(g.uniform(40, 70)))
+        if in_view(cam, see, 0.05):
+            return cam
+
+
+def random_scene(name: str, lid: int, seed: int, family: str | None = None) -> dict:
+    """Everything that MujocoEnv(name, rand=...) needs for one episode of layout `lid`, drawn from `seed`: the task with its sizes, colours and text, the
+    layout with extra objects and the start, the look, the physics and the scripted hand's motion. family: front | top | side, else drawn 60 : 20 : 20.
+    The same arguments give the same scene on every machine."""
+    g, base = np.random.default_rng([101, seed, lid, list(TASKS).index(name)]), TASKS[name]
+    kinds = [str(x) for x in g.permutation(list(COLOURS))]
+    (c, p), rest = kinds[:2], kinds[2:]
+    paint = lambda n: tuple(np.clip(np.array(COLOURS[n]) + g.uniform(-0.04, 0.04, 3), 0, 1).round(3).tolist())
+    scale, mass = float(g.uniform(0.8, 1.25)), float(g.uniform(0.7, 1.3))
+
+    def thing(t, colour):
+        half = (float(g.uniform(0.010, 0.015)),) * 3 if t.half == CUBE else t.half
+        return replace(t, name=f"{colour} {t.name.split(' ', 1)[1] if t.name.split()[0] in COLOURS else t.name}", half=half, color=paint(colour), mass=t.mass * mass)
+    place = replace(base.place, color=paint(p))
+    if place.shape in ("bowl", "plate"):
+        place = replace(place, inner=place.inner * scale, outer=place.outer * scale)
+    say = int(g.integers(8))
+    spec = Task(PHRASES[name][say].format(c=c, p=p), thing(base.thing, c), place, thing(base.other, rest[0]) if base.other else None)
+    roomy = replace(spec, place=replace(place, outer=max(place.outer, base.place.outer)))
+    lay = layout(name, lid, roomy)
+    lay["above"] = bool(g.random() < 0.2)
+    while lay["above"]:                              # a hand that is over the table already
+        r, a, high = g.uniform(0.14, 0.24), np.radians(g.uniform(-50, 50)), g.uniform(0.10, 0.20)
+        try:
+            lay["arm"] = [*ik([PAN[0] + r * np.cos(a), PAN[1] + r * np.sin(a), high], g.uniform(60, 90))[0].tolist(), float(g.uniform(-45, 45)), float(g.uniform(0, 50))]
+            break
+        except ValueError:
+            continue
+
+    # extra objects: off the way from the object to its place, and away from the jaws and the camera of the folded arm
+    obj, goal, things, spots = np.array(lay["thing"][:2]), np.array(lay["place"]), [], []
+    keep_off = [(obj, 0.09), (goal, place.outer + 0.05), (fk(START)["tip"][:2], 0.07), (np.array([0.17, 0.055]), 0.07), (PAN, 0.14)]
+    keep_off += [(np.array(lay["other"][:2]), 0.07)] if lay["other"] else []
+    # no second block where the text does not say which one, and none beside the cube and its bowl: that scene is red_not_blue, a held-out test
+    shapes = ["sphere", "cylinder", "box"][: 2 if name == "cube_in_bowl" or "{c}" not in PHRASES[name][say] else 3]
+    for colour in rest[1: 1 + int(g.integers(3))]:
+        for _ in range(200):
+            xy = g.uniform([0.02, -0.32], [0.42, 0.32])
+            on = np.clip(np.dot(xy - obj, goal - obj) / np.dot(goal - obj, goal - obj), 0, 1)
+            if all(np.hypot(*(xy - q)) >= d for q, d in keep_off) and np.hypot(*(xy - obj - on * (goal - obj))) >= 0.08:
+                shape, r = str(g.choice(shapes)), g.uniform(0.010, 0.018, 3).tolist()
+                half = (r[0],) * 3 if shape == "sphere" else (r[0], r[0], r[2]) if shape == "cylinder" else tuple(r)
+                things.append(Thing(f"{colour} {shape}", shape, half, paint(colour), 0.02 * float(g.uniform(0.7, 1.3))))
+                spots.append([*xy.tolist(), float(g.uniform(-45, 45))])
+                keep_off.append((xy, 0.06))
+                break
+    lay["extras"] = spots
+
+    # surfaces; on a table of its own colour an object could not be seen
+    while True:
+        table = _surface(g, (0.5, 1.2))
+        mean = surface(table).reshape(-1, 3).mean(0) / 255
+        if all(np.linalg.norm(mean - x.color) > 0.25 for x in (spec.thing, place)):
+            break
+    flat, back, ahead, side = float(g.uniform(0.5, 0.75)), float(g.uniform(0.5, 0.9)), float(g.uniform(1.3, 1.9)), float(g.uniform(1.1, 1.5))
+    h = 0.5 ** 0.5                                   # a wall is a floor turned up, so that its picture lies on its face
+    sizes = dict(table=dict(pos=[0.25, 0, -0.02], size=[flat, flat, 0.02]), room0=dict(pos=[-back, 0, 0.6], size=[1.4, 2, 0.01], quat=[h, 0, h, 0]),
+                 room1=dict(pos=[0, side, 0.6], size=[2, 1.4, 0.01], quat=[h, h, 0, 0]), room2=dict(pos=[0, -side, 0.6], size=[2, 1.4, 0.01], quat=[h, h, 0, 0]),
+                 room3=dict(pos=[0, 0, -0.75], size=[2, 2, 0.01]), room4=dict(pos=[ahead, 0, 0.6], size=[1.4, 2, 0.01], quat=[h, 0, h, 0]),
+                 room5=dict(pos=[0, 0, 2.0], size=[2, 2, 0.01]))
+    while True:                                      # each light 0.5 ... 1.6 times the evaluator's; together neither so dark nor so bright that a camera would adjust
+        ambient, head, lamp = (float(v * g.uniform(0.5, 1.6)) for v in (0.38, 0.22, 0.42))
+        if 0.8 <= ambient + head + lamp <= 1.3:
+            break
+    pos = np.array([0.5, -0.5, 1.6]) + g.uniform([-0.6, -0.3, -0.4], [0.4, 1.3, 0.25])
+    aim = np.array([0.2, 0, 0]) + g.uniform(-0.2, 0.2, 3) * [1, 1, 0]
+    light = dict(ambient=ambient, headlight=head, diffuse=(lamp * g.uniform(0.85, 1.1, 3)).tolist(), pos=pos.tolist(), dir=((aim - pos) / np.linalg.norm(aim - pos)).tolist(),
+                 shadows=bool(g.random() < 0.8))
+    links = np.clip(np.array(COLOURS[str(g.choice(list(COLOURS)))]) + g.uniform(-0.08, 0.08, 3), 0.03, 1)
+    jaws = np.clip(np.array(COLOURS[str(g.choice(list(COLOURS)))]) + g.uniform(-0.08, 0.08, 3), 0.03, 1) if g.random() < 0.25 else links
+    around = [[goal[0] + place.outer * x, goal[1] + place.outer * y, 0.02] for x, y in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+    cam = _camera(g, family or str(g.choice(["front", "top", "side"], p=[0.6, 0.2, 0.2])), [[*obj, 0.0], [*obj, 0.06], *around])
+    look = dict(table=table, walls=_surface(g, (0.8, 2.0), True), front=_surface(g, (0.8, 2.0), True), floor=_surface(g, (0.8, 2.0)),
+                ceiling=dict(_surface(g, (1, 2), True), kind="plain", rgb=[round(float(g.uniform(0.6, 0.95)), 3)] * 3), sizes=sizes, light=light, camera=cam,
+                wrist=dict(shift=g.uniform(-0.005, 0.005, 3).tolist(), turn=g.uniform(-5, 5, 3).tolist(), fovy=float(g.uniform(-10, 10))),
+                arm=dict(links=links.tolist(), jaws=jaws.tolist()))
+    return dict(name=name, task=spec, colours=[c, p], phrase=say, layout=lay, extras=things, look=look,
+                physics=dict(friction=float(g.uniform(0.7, 1.3)), mass=mass, gain=float(g.uniform(0.7, 1.3))),
+                motion=dict(tilt=float(g.uniform(60, 90)), speed=float(g.uniform(0.7, 1.3))))
 
 
 # ---------- success ----------
@@ -296,11 +481,18 @@ class TabletopEnv:
     and wrist (480 x 640 x 3 uint8). A backend gives _reset, _advance, _joints and _picture."""
     backend = ""
 
-    def __init__(self, task: str, units: str = "degrees", view: str = "front", hz: float = CONTROL_HZ):
+    def __init__(self, task: str, units: str = "degrees", view: str = "front", hz: float = CONTROL_HZ, rand: dict | None = None):
         self.name, self.task, self.units, self.view, self.hz = task, TASKS[task], ArmUnits(units), view, float(hz)
+        self.rand = rand                             # random_scene()'s, for one layout; view "scene" is its camera
+        if rand:
+            if rand["name"] != task:
+                raise ValueError(f"the scene was drawn for {rand['name']}, not for {task}")
+            self.task = rand["task"]
 
     def reset(self, lid: int) -> dict:
-        self.layout = layout(self.name, lid)
+        if self.rand and lid != self.rand["layout"]["layout"]:
+            raise ValueError(f"the scene was drawn for layout {self.rand['layout']['layout']}, not for {lid}")
+        self.layout = self.rand["layout"] if self.rand else layout(self.name, lid)
         self.progress = Progress(self.task, self.layout["place"])
         self.command, self.steps, self.clipped = clip_joints(self.layout["arm"]), 0, 0
         self._reset()
@@ -399,8 +591,9 @@ class MujocoEnv(TabletopEnv):
     backend = "mujoco"
     TRACK = 5                                    # physics steps (5 ms) between two looks at the progress
 
-    def __init__(self, task, units="degrees", view="front", hz=CONTROL_HZ, assets=None):
-        super().__init__(task, units, view, hz)
+    def __init__(self, task, units="degrees", view="front", hz=CONTROL_HZ, assets=None, room_closed=False, rand=None):
+        super().__init__(task, units, view, hz, rand)
+        self.room_closed = bool(room_closed or rand)
         if sys.platform == "linux" and not os.environ.get("DISPLAY"):
             os.environ.setdefault("MUJOCO_GL", "egl")
         import mujoco
@@ -414,6 +607,8 @@ class MujocoEnv(TabletopEnv):
         self.jaw = {self.body["gripper"]: 0, self.body["moving_jaw_so101_v1"]: 1}
         self.substeps = round(1 / self.hz / self.model.opt.timestep)
         self.renderer = None
+        if rand:
+            self._vary()
 
     def _below(self, root):
         out = {root}
@@ -432,7 +627,10 @@ class MujocoEnv(TabletopEnv):
         s.visual.map.znear, s.visual.map.zfar = 0.004, 10          # metres now: by the room's own size the wrist camera would not see the jaws or what they hold
         w.add_light(pos=[0.5, -0.5, 1.6], dir=[-0.25, 0.3, -1], diffuse=[0.42] * 3, specular=[0.1] * 3, castshadow=True)
         w.add_geom(name="table", type=G.mjGEOM_BOX, size=[0.6, 0.6, 0.02], pos=[0.25, 0, -0.02], rgba=[0.77, 0.70, 0.59, 1], friction=[1, 0.005, 0.0005])
-        for k, (pos, size) in enumerate((((-0.7, 0, 0.3), (0.01, 2, 1.3)), ((0, 1.4, 0.3), (2, 0.01, 1.3)), ((0, -1.4, 0.3), (2, 0.01, 1.3)), ((0, 0, -0.75), (2, 2, 0.01)))):
+        room = (((-0.7, 0, 0.3), (0.01, 2, 1.3)), ((0, 1.4, 0.3), (2, 0.01, 1.3)), ((0, -1.4, 0.3), (2, 0.01, 1.3)), ((0, 0, -0.75), (2, 2, 0.01)))
+        if self.room_closed:                         # the same walls up to a ceiling above the lamp, and one ahead of the arm, behind the front camera
+            room = tuple(((x, y, 0.6), (a, b, 1.4)) for (x, y, _), (a, b, _) in room[:3]) + (room[3], ((1.9, 0, 0.6), (0.01, 2, 1.4)), ((0, 0, 2.0), (2, 2, 0.01)))
+        for k, (pos, size) in enumerate(room):
             w.add_geom(name=f"room{k}", type=G.mjGEOM_BOX, pos=pos, size=size, rgba=[0.72, 0.73, 0.74, 1], contype=0, conaffinity=0)
         for name, (pos, at, fovy) in VIEWS.items():
             z = np.subtract(pos, at) / np.linalg.norm(np.subtract(pos, at))
@@ -448,7 +646,57 @@ class MujocoEnv(TabletopEnv):
                 b.add_freejoint()
                 b.add_geom(name=name, type=G.mjGEOM_BOX if th.shape == "box" else G.mjGEOM_SPHERE, size=th.half, mass=th.mass, rgba=[*th.color, 1],
                            condim=6, friction=[1, 0.005, 0.0005], solref=[0.01, 1])
+        if self.rand:
+            self._dress(s, G)
         return s
+
+    def _dress(self, s, G):
+        """The drawn look, put on the finished scene before it is compiled."""
+        mj, w, look = self.mj, s.worldbody, self.rand["look"]
+        geoms = {g.name: g for g in w.geoms}
+        for name, on in (("table", ("table",)), ("floor", ("room3",)), ("walls", ("room0", "room1", "room2")), ("front", ("room4",)), ("ceiling", ("room5",))):
+            pic = surface(look[name])
+            t = s.add_texture(name=name, type=mj.mjtTexture.mjTEXTURE_2D, width=pic.shape[1], height=pic.shape[0], nchannel=3)
+            t.data = pic.tobytes()
+            for g in on:
+                size, geom = look["sizes"][g], geoms[g]
+                geom.pos, geom.size = size["pos"], size["size"]
+                if "quat" in size:
+                    geom.quat = size["quat"]
+                m = s.add_material(name=f"{g}_look", texrepeat=[2 * x / look[name]["metres"] for x in size["size"][:2]])
+                m.textures[mj.mjtTextureRole.mjTEXROLE_RGB] = name
+                geom.material, geom.rgba = m.name, [0.5, 0.5, 0.5, 1]          # MuJoCo's "not set": the material counts
+        light, head = w.lights[0], s.visual.headlight
+        light.pos, light.dir, light.diffuse, light.castshadow = look["light"]["pos"], look["light"]["dir"], look["light"]["diffuse"], look["light"]["shadows"]
+        if not look["light"]["shadows"]:             # a spot without shadows paints whatever lies above it black (MuJoCo 4.2 on a Mac)
+            light.type = mj.mjtLightType.mjLIGHT_DIRECTIONAL
+        head.ambient, head.diffuse = [look["light"]["ambient"]] * 3, [look["light"]["headlight"]] * 3
+        cam = look["camera"]
+        w.add_camera(name="scene", pos=cam["pos"], xyaxes=cam["xyaxes"], fovy=cam["fovy"])
+        for m in s.materials:
+            if m.name.endswith("_v1_material") or m.name.endswith("_v2_material"):
+                if "sts3215" not in m.name:          # the motors stay black
+                    m.rgba = [*look["arm"]["jaws" if "jaw" in m.name or "follower" in m.name else "links"], 1]
+        for k, th in enumerate(self.rand["extras"]):
+            b = w.add_body(name=f"extra{k}", pos=[0.5, 0.4 + 0.1 * k, 0.05])
+            b.add_freejoint()
+            b.add_geom(name=f"extra{k}", type=dict(box=G.mjGEOM_BOX, sphere=G.mjGEOM_SPHERE, cylinder=G.mjGEOM_CYLINDER)[th.shape],
+                       size=[th.half[0], th.half[2], 0] if th.shape == "cylinder" else th.half, mass=th.mass, rgba=[*th.color, 1],
+                       condim=6, friction=[1, 0.005, 0.0005], solref=[0.01, 1])
+
+    def _vary(self):
+        """The drawn numbers that live in the compiled model: friction, motor gain, where the wrist camera sits."""
+        m, phys, wrist = self.model, self.rand["physics"], self.rand["look"]["wrist"]
+        m.geom_friction[:] *= phys["friction"]
+        for k in self.motor:
+            m.actuator_gainprm[k, 0] *= phys["gain"]
+            m.actuator_biasprm[k, 1] *= phys["gain"]
+            m.actuator_biasprm[k, 2] *= phys["gain"] ** 0.5                     # the damping of a softer motor shrinks less than its stiffness
+        c, turn, q = self.model.camera("wrist_cam").id, np.radians(wrist["turn"]), np.zeros(4)
+        angle = np.linalg.norm(turn)
+        self.mj.mju_mulQuat(q, m.cam_quat[c].copy(), np.r_[np.cos(angle / 2), np.sin(angle / 2) * turn / max(angle, 1e-9)])
+        m.cam_pos[c] += wrist["shift"]
+        m.cam_quat[c], m.cam_fovy[c] = q, m.cam_fovy[c] + wrist["fovy"]
 
     def _add_place(self, b, G):
         """The place does not move: a bowl pushed over the table would change the task."""
@@ -492,6 +740,10 @@ class MujocoEnv(TabletopEnv):
                 x, y, yaw = self.layout[name]
                 a = np.radians(yaw) / 2
                 d.joint(m.body_jntadr[self.body[name]]).qpos[:] = [x, y, th.half[2] + 0.0005, np.cos(a), 0, 0, np.sin(a)]
+        for k, th in enumerate(self.rand["extras"] if self.rand else ()):
+            x, y, yaw = self.layout["extras"][k]
+            a = np.radians(yaw) / 2
+            d.joint(m.body(f"extra{k}").jntadr[0]).qpos[:] = [x, y, th.half[2] + 0.0005, np.cos(a), 0, 0, np.sin(a)]
         mj.mj_forward(m, d)
         for _ in range(100):                      # half a second to settle, before the episode's clock starts
             mj.mj_step(m, d)
@@ -536,10 +788,12 @@ def make_env(backend: str, task: str, **kw) -> TabletopEnv:
 
 
 # ---------- a scripted hand, to show that a task can be done ----------
-def expert(task: str, lay: dict, hz: float = CONTROL_HZ) -> np.ndarray:
+def expert(task: str, lay: dict, hz: float = CONTROL_HZ, spec: Task | None = None, tilt: float = 90.0, speed: float = 1.0, phases: list | None = None) -> np.ndarray:
     """[steps, 6] targets in degrees that do a layout's task open loop, from where everything starts. It shows that the
-    layouts are in reach and that the success rules can be met; it is no baseline."""
-    t = TASKS[task]
+    layouts are in reach and that the success rules can be met; it is no baseline.
+    For random_scene: spec, the task with its drawn sizes; tilt, how steeply the hand comes down (90: straight); speed, a factor; phases, a list that
+    gets each row's part of the job ("up", "over", "down", "close", "lift", "carry", "lower", "open", "leave")."""
+    t = spec or TASKS[task]
     (x, y, yaw), th, pl = lay["thing"], t.thing, t.place
     half = th.half[1]                             # the jaws close over the short side, the object's own y
     pan = -np.degrees(np.arctan2(y - PAN[1], x - PAN[0]))
@@ -552,33 +806,42 @@ def expert(task: str, lay: dict, hz: float = CONTROL_HZ) -> np.ndarray:
     grasp = np.array([x, y]) + (0.002 - half) * np.array([np.cos(a), np.sin(a)])        # beside the roll axis: the fixed jaw stands still
     hold, wide = max(0.0, 2 * half / StubEnv.GAP - 8), 2 * half / StubEnv.GAP + 26
     low, high = max(0.009, min(th.half[2], 0.016)), 0.085
+    if tilt < 90:                                 # a leaning hand: the roll that shows the same jaw direction from above, and the lower jaw clear of the table
+        b, lean = np.radians(roll + ROLL0), np.radians(ik([*grasp, low], tilt)[1])
+        r = np.arctan2(np.sin(b) * np.sin(lean), np.cos(b))
+        roll = float(np.degrees(r) - ROLL0)
+        low = max(low, 0.002 + 0.0052 * np.sin(lean) + np.cos(lean) * (0.0101 * abs(np.cos(r)) + 0.0046 * abs(np.sin(r))))
     place = np.asarray(lay["place"], float)
     release = pl.floor + th.half[2] + (0.018 if pl.wall > 0.02 else 0.006)
 
     def joints(xy, z, grip):
-        return np.r_[ik([*xy, z])[0], roll, grip]
-    rows, at = [], np.array(lay["arm"], float)
+        return np.r_[ik([*xy, z], tilt)[0], roll, grip]
+    rows, at, names = [], np.array(lay["arm"], float), [] if phases is None else phases
 
-    def joint_move(goal, sec):
+    def joint_move(goal, sec, name):
         nonlocal at
-        n = round(sec * hz)
+        n = round(sec * hz / speed)
+        names.extend([name] * n)
         s = np.linspace(0, 1, n + 1)[1:]
         rows.extend(at + (goal - at) * (v * v * (3 - 2 * v)) for v in s)
         at = goal
 
-    def vertical(xy, z0, z1, grip, sec):
+    def vertical(xy, z0, z1, grip, sec, name):
         nonlocal at
-        rows.extend(joints(xy, z, grip) for z in np.linspace(z0, z1, round(sec * hz) + 1)[1:])
+        n = round(sec * hz / speed)
+        names.extend([name] * n)
+        rows.extend(joints(xy, z, grip) for z in np.linspace(z0, z1, n + 1)[1:])
         at = rows[-1]
-    joint_move(np.r_[at[0], ik([PAN[0] + 0.16, 0, 0.125])[0][1:], at[4:]], 1.2)        # up first, over whatever stands in the way
-    joint_move(joints(grasp, high, wide), 1.6)
-    vertical(grasp, high, low, wide, 1.4)
-    joint_move(joints(grasp, low, hold), 1.0)
-    vertical(grasp, low, high, hold, 1.2)
-    joint_move(joints(place, high, hold), 2.0)
-    vertical(place, high, release, hold, 1.2)
-    joint_move(joints(place, release, wide), 0.8)
-    vertical(place, release, high, wide, 1.0)
+    if not lay.get("above"):
+        joint_move(np.r_[at[0], ik([PAN[0] + 0.16, 0, 0.125])[0][1:], at[4:]], 1.2, "up")        # up first, over whatever stands in the way
+    joint_move(joints(grasp, high, wide), 1.6, "over")
+    vertical(grasp, high, low, wide, 1.4, "down")
+    joint_move(joints(grasp, low, hold), 1.0, "close")
+    vertical(grasp, low, high, hold, 1.2, "lift")
+    joint_move(joints(place, high, hold), 2.0, "carry")
+    vertical(place, high, release, hold, 1.2, "lower")
+    joint_move(joints(place, release, wide), 0.8, "open")
+    vertical(place, release, high, wide, 1.0, "leave")
     return np.stack(rows)
 
 
