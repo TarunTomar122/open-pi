@@ -1,5 +1,5 @@
 {
- "base": "ab3d47e27a47b5e8c6145e779e905c802b0dd0b5",
+ "base": "ab3d47e",
  "files": {
   "06-v2-data/build_manifest.py": [
    "74dae4eb23135214ad01d6ca010e846a224ef61f28ac674beabcef6a29498244",
@@ -38,7 +38,7 @@
    null
   ],
   "06-v2-data/so100_views.py": [
-   "7111c36f4b21e16693b942cde1857f1dc435a4dc7853d83f8c4ea7c5738e1a1d",
+   "b4e5558f7f836b34761e2a9a942d9bb7e4c1f86e805a54dc7e798c7f06f94505",
    null
   ],
   "06-v2-data/sources.py": [

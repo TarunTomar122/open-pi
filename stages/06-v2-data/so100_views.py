@@ -60,6 +60,8 @@ def verdict(scene: float | None, wrist: float | None) -> str:
         return f"{said} (still share {scene:.2f} on the scene view, {wrist:.2f} on the wrist view)"
     if scene - wrist < MARGIN:
         return f"cameras alike: still share {scene:.2f} on the scene view, {wrist:.2f} on the wrist view"
+    if wrist >= BOTH_STILL:                                                        # two room cameras, the closer one named "wrist"
+        return f"no gripper camera: the wrist view stands still (still share {wrist:.2f}; {scene:.2f} on the scene view)"
     if scene < SCENE_LEAST:
         return f"scene camera moves: still share {scene:.2f}"
     return "ok"

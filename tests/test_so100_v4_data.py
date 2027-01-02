@@ -437,6 +437,9 @@ def test_still_pixels():
     a, b = (VW.still_share(lambda r, c=c: c[r], at) for c in (scene, wrist))
     assert a > 0.8 and b < 0.4 and VW.verdict(a, b) == "ok" and VW.verdict(b, a).startswith("cameras swapped")
     assert VW.verdict(a, a).startswith("cameras alike") and VW.verdict(0.82, 0.94).startswith("no gripper camera") and VW.verdict(0.35, 0.1).startswith("scene camera moves") and VW.verdict(None, b).startswith("cameras not checked")
+    # a room camera named "wrist": still, but 0.10 less still than a wide room view; real wrist views stayed under 0.66 in 44 sets
+    assert all(VW.verdict(s_, w_).startswith("no gripper camera: the wrist view stands still") for s_, w_ in ((0.95, 0.84), (0.90, 0.79), (0.85, 0.70)))
+    assert VW.verdict(0.93, 0.66) == "ok" and VW.verdict(0.82, 0.26) == "ok"
     light = [np.clip(im.astype(int) + 20 * (k % 2), 0, 255).astype(np.uint8) for k, im in enumerate(scene)]
     assert VW.still_share(lambda r: light[r], at) > 0.7                         # a change of exposure is no motion
     assert VW.still_share(lambda r: None, at) is None and len(VW.moving_pairs(st * 0, ep)) == 0 and len(VW.moving_pairs(st[:1], ep[:1])) == 0
