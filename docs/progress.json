@@ -9,7 +9,7 @@
     "name is the full description shown in the details; short is the label under the stage track.",
     "runs (optional) draws brackets over the stage track: label, sub, from and to (stage numbers), now (true for the run in progress)."
   ],
-  "updated": "2027-01-02T06:10Z",
+  "updated": "2027-01-02T07:45Z",
   "current": 6,
   "next": "The 1.7B model for SO-100 and SO-101 arms is done and public on Hugging Face as tarat122/open-pi1-mini-so100: 75% of objects placed in the SO-101 simulator with no fine-tune, and closer to the recordings than our base run on arms it has never seen. After a fine-tune on just 3 demos of an arm, both models are level. Today we run four rounds of audits on the 4B code. The 4B main run starts in the next few days, once the audits and tests come back clean.",
   "current_run": null,
@@ -1623,8 +1623,14 @@
       {
         "name": "Final audits before the launch",
         "status": "now",
-        "progress": 0.1,
-        "note": "today: merge the last SO-100 data code, then four rounds of checks on the model, the training loop, resume and the data"
+        "progress": 0.35,
+        "note": "the last SO-100 data code is merged and passes all 150 tests; round 1 of 4 is done: no launch-blocking bug, two SO-100 sets with a reversed gripper found and dropped, small fixes now being tested"
+      },
+      {
+        "name": "Public SO-100 benchmarks",
+        "status": "now",
+        "progress": 0.2,
+        "note": "testing our SO-100 model on public simulator benchmarks (ManiSkill3 and SO-101 Bench), first without and then with a short fine-tune"
       }
     ]
   }
