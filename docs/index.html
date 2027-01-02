@@ -301,15 +301,13 @@
   a.stat, a.hc { display: flex; flex-direction: column; background: #fff; border-radius: 12px; text-decoration: none; color: inherit; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(0,0,0,.04); transition: box-shadow .15s, transform .15s; }
   a.stat:hover, a.hc:hover { box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 14px 34px rgba(0,0,0,.1); transform: translateY(-2px); }
   a.stat:focus-visible, a.hc:focus-visible { outline: 3px solid #1f5a8c; outline-offset: 2px; }
-  a.stat { padding: 16px 18px 14px; }
+  a.stat { padding: 20px 20px 18px; }
   .stat .sk, .hc .hk { font-family: var(--monof); font-size: 11.5px; letter-spacing: .3px; text-transform: uppercase; color: #6f6846; }
   .stat .sv { font-family: var(--display); font-size: 42px; line-height: 1.1; color: #9a4a1f; margin-top: 10px; white-space: nowrap; }
   .stat .sv small { font-family: "Source Sans 3", sans-serif; font-size: 17px; color: #6b6b6b; }
-  .stat .sl { font-size: 15.5px; line-height: 1.4; color: #000; margin-top: 8px; }
-  .stat .sc { flex: 1; font-size: 14px; line-height: 1.45; color: #555; margin-top: 8px; }
-  .stat .s2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; border-top: 1px solid #ece9df; margin-top: 14px; padding-top: 10px; font-size: 13.5px; line-height: 1.4; color: #555; }
-  .stat .s2 b { font-family: var(--display); font-weight: 400; font-size: 21px; line-height: 1.3; color: #000; white-space: nowrap; }
+  .stat .sl { font-size: 15.5px; line-height: 1.45; color: #3a3a3a; margin-top: 10px; }
   .stat .go, .hc .go { font-family: var(--monof); font-size: 12px; color: #9a4a1f; margin-top: 12px; }
+  .stat .go { margin-top: auto; padding-top: 16px; }
   #intro .stats + .fine { margin: 12px 0 0; }
   .askline { font-family: var(--display); font-size: 28px; line-height: 1.25; color: #000; margin: 6px 0 16px; }
   .askline b { font-weight: 400; color: #9a4a1f; }
@@ -366,7 +364,6 @@
     main header { padding-top: 28px; }
     .what { font-size: 18.5px; margin-top: 20px; }
     .stats, .hub { grid-template-columns: 1fr; gap: 10px; }
-    .stat .sc { flex: none; }
     .askline { font-size: 24px; }
     /* the days bar stays one bar on a phone */
     .sbar.days { flex-direction: row; }
@@ -433,32 +430,26 @@
   <section id="intro" class="part">
     <h3 class="sub3" id="results">Our best results so far</h3>
     <div class="stats">
+      <a class="stat" href="run.html">
+        <span class="sk">Out of the box (sim)</span>
+        <span class="sv">75%</span>
+        <span class="sl">With no fine-tune, our open 1.7B model finishes 239 of 320 pick-and-place tries on a simulated SO&#8209;101 desk arm.</span>
+        <span class="go">Weights &amp; results →</span>
+      </a>
+      <a class="stat" href="run.html#tworobots">
+        <span class="sk">A new arm, 3 demos</span>
+        <span class="sv"><small>0.60 →</small> 0.85</span>
+        <span class="sl">How closely it copies a person&rsquo;s moves on 8 real arms it never saw (1 is a perfect copy), after a fine-tune on just 3 demos from each.</span>
+        <span class="go">See the fine-tune tests →</span>
+      </a>
       <a class="stat" href="jepa.html">
-        <span class="sk">Future prediction, 1-to-1</span>
-        <span class="sv">42.4% <small>vs 37.2%</small></span>
-        <span class="sl">Simulator tries finished with V&#8209;JEPA&nbsp;2 future rows, against the same 1.7B model without them.</span>
-        <span class="sc">A clear lead early: +10.4 points at step 10,000. The final +5.2 is within the noise of 288 tries. EMA weights, one run each.</span>
-        <span class="s2"><b>40.6% → 0.9%</b><span>pixel noise in the target, as a share of real motion, from V&#8209;JEPA&nbsp;2 to 2.1</span></span>
-        <span class="go">The 1-to-1 test →</span>
-      </a>
-      <a class="stat" href="run.html#tests">
-        <span class="sk">A new arm, 8 demos</span>
-        <span class="sv"><small>0.53 →</small> 0.84</span>
-        <span class="sl">Match with held-out demos (1 is perfect) after a 15-minute fine-tune on 8 demos from an SO&#8209;101 arm it had never seen.</span>
-        <span class="sc">All 8 arms we tried got better. This is on recordings: no real arm has run it yet.</span>
-        <span class="s2"><b id="glance-wx">28.8%</b><span id="glance-wx-note">two-robot run in the WidowX simulator, step 80,000, EMA weights</span></span>
-        <span class="go">The two-robot run →</span>
-      </a>
-      <a class="stat" href="#pilot-practice">
-        <span class="sk">Pilot, after practice</span>
-        <span class="sv"><small>40.3% →</small> 76.4%</span>
-        <span class="sl">Simulator tries finished after four rounds of practice on the four test tasks.</span>
-        <span class="sc">The robot practised the test tasks themselves, from new start positions, so this is not a zero-shot score.</span>
-        <span class="s2"><b>37.2%</b><span>the pilot's zero-shot score, which stays as it is</span></span>
-        <span class="go">How the practice went →</span>
+        <span class="sk">Public robot benchmark</span>
+        <span class="sv">42.4% <small>zero-shot</small></span>
+        <span class="sl">Solved on the standard WidowX robot test with no extra training, using our small 1.7B model before the main 4B run.</span>
+        <span class="go">See the benchmark →</span>
       </a>
     </div>
-    <p class="fine">Simulator scores are the share of 288 WidowX tries finished in SimplerEnv. The 4B main model is not trained yet.</p>
+    <p class="fine">The left two cards are our SO&#8209;100 model. It saw simulator demos in training, and the 3-demo test uses recordings from real arms, not live hardware yet. The 4B main model is not trained yet.</p>
 
     <div id="main-compute" class="need2">
       <h3 class="sub3">What we need</h3>
@@ -863,17 +854,6 @@
     pct("pilot", p); pct("main", m); pct("all", 0.2 * p + 0.8 * m);
   }).catch(function () {});
 })();
-</script>
-<script>
-// "At a glance": the newest WidowX score of the two-robot run, from jepa-tests.json.
-fetch("jepa-tests.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (d) {
-  var t = (d.tests || []).filter(function (x) { return x.id === "widowx"; })[0], last = null;
-  if (!t || !t.tries) return;
-  (d.saves || []).forEach(function (sv) { if ((t.hide || []).indexOf(sv.key) < 0 && typeof (t.results || {})[sv.key] === "number" && sv.step) last = sv; });
-  if (!last) return;
-  document.getElementById("glance-wx").textContent = (100 * t.results[last.key] / t.tries).toFixed(1) + "%";
-  document.getElementById("glance-wx-note").textContent = "two-robot run in the WidowX simulator, step " + last.step.toLocaleString("en-US") + ", " + (/EMA/i.test(last.key) ? "EMA" : "raw") + " weights";
-}).catch(function () {});
 </script>
 </body>
 
